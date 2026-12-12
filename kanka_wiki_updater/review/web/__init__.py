@@ -610,6 +610,11 @@ def create_app():
         # Reset cancellation flag for this new sync run
         _sync_cancelled.clear()
 
+        # Per-run identifier recorded on per-entity sync outcomes
+        import datetime as _dt
+
+        run_id = _dt.datetime.now(_dt.timezone.utc).isoformat()
+
         progress = {}
         emitter = _SSECallbackEmitter(None)  # job_id set below after start_sync
 
@@ -652,6 +657,11 @@ def create_app():
                 if error_msg:
                     entry['error_message'] = error_msg
                 progress[key] = entry
+            # Persist the outcome so the Sync tab can offer regeneration of
+            # skipped entities even after a page reload.
+            _state.record_entity_result(
+                journal_name, entity_name, status, error_message=error_msg, run_id=run_id
+            )
             emitter.entity_progress(
                 status,
                 name=entity_name,
@@ -895,6 +905,11 @@ def create_app():
         # Reset cancellation flag for this retry run
         _sync_cancelled.clear()
 
+        # Per-run identifier recorded on per-entity sync outcomes
+        import datetime as _dt
+
+        run_id = _dt.datetime.now(_dt.timezone.utc).isoformat()
+
         progress = {}
         emitter = _SSECallbackEmitter(None)
 
@@ -924,6 +939,10 @@ def create_app():
                 if error_msg:
                     entry['error_message'] = error_msg
                 progress[key] = entry
+            # Persist the outcome (see run_sync for rationale).
+            _state.record_entity_result(
+                journal_name_, entity_name, status, error_message=error_msg, run_id=run_id
+            )
             emitter.entity_progress(
                 status,
                 name=entity_name,
@@ -1002,8 +1021,9 @@ def create_app():
                 tracker.load()
 
                 journal_data = None
+                # No `since` filter: the sync cursor may already have advanced
+                # past this journal, and a retry must still find it.
                 for j in client.get_journals(
-                    since=_state.get_last_sync(),
                     journal_types=pkg_config.SESSION_JOURNAL_TYPES or None,
                 ):
                     if j.get('name') == journal_name:
@@ -1102,6 +1122,121 @@ def create_app():
             }
 
         return jsonify({'job_id': job_id, 'status': 'running'})
+
+    @app.route('/api/sync/entity-results')
+    def sync_entity_results():
+        """Persisted per-entity sync outcomes (backs the Sync-tab skipped list)."""
+        status = request.args.get('status') or None
+        journal = request.args.get('journal') or None
+        try:
+            results = _state.get_entity_results(status=status, journal_name=journal)
+        except Exception as exc:
+            return jsonify({'error': str(exc)}), 500
+        return jsonify({'results': results})
+
+    @app.route('/api/sync/regenerate-entity', methods=['POST'])
+    def regenerate_entity():
+        """Regenerate a proposal for an entity the LLM skipped during sync.
+
+        Body: ``{'journal': '<name>'}`` (or ``journal_id``) and ``{'entity':
+        '<name>'}``.  Re-runs synopsis proposal generation with a gentle
+        reviewer-override note so the LLM proposes even minor updates; queues
+        the result for review.  Returns ``{'ok': True, 'status':
+        'queued'|'skipped'}`` or ``{'ok': False, 'error': ...}``.
+        """
+        body = request.get_json(silent=True) or {}
+        journal_name = (body.get('journal') or '').strip()
+        journal_id = body.get('journal_id')
+        entity_name = (body.get('entity') or '').strip()
+        if not entity_name or (not journal_name and journal_id in (None, '')):
+            return jsonify({'ok': False, 'error': 'Missing journal or entity name'}), 400
+
+        import datetime as _dt
+
+        run_id = _dt.datetime.now(_dt.timezone.utc).isoformat()
+
+        # Import here to avoid circular imports at module level (same pattern
+        # as the retry-journal endpoint above).
+        from kanka_wiki_updater.sync.ingest_journal import (
+            RelationTypeTracker,
+            build_entity_index,
+            find_mentioned_entities,
+        )
+        from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
+
+        client = KankaClient()
+
+        # --- Locate the source journal (no cursor filter: the journal may
+        #     predate lastSync, e.g. after a completed sync run) ----------
+        src_journal = None
+        if journal_id not in (None, ''):
+            try:
+                src_journal = client.get_journal(int(journal_id))
+            except Exception:
+                src_journal = None
+        if src_journal is None and journal_name:
+            try:
+                journals = client.get_journals(
+                    journal_types=pkg_config.SESSION_JOURNAL_TYPES or None
+                )
+            except Exception as exc:
+                return jsonify({'ok': False, 'error': f'Cannot contact Kanka: {exc}'}), 502
+            for j in journals:
+                if j.get('name') == journal_name:
+                    src_journal = j
+                    break
+        if not src_journal:
+            return jsonify({'ok': False, 'error': 'Journal not found'}), 404
+        jname = src_journal.get('name') or journal_name
+
+        # --- Resolve the entity by name (mentioned-in-journal first) -----
+        try:
+            index = build_entity_index(client)
+        except Exception as exc:
+            return jsonify({'ok': False, 'error': f'Cannot build entity index: {exc}'}), 502
+
+        target = None
+        try:
+            mentioned = find_mentioned_entities(src_journal.get('entry', '') or '', index)
+        except Exception:
+            mentioned = []
+        for eid in mentioned:
+            ent = index.get(eid)
+            if ent and (ent.get('name') or '').strip().lower() == entity_name.lower():
+                target = (eid, ent)
+                break
+        if target is None:
+            # Fallback: exact name match anywhere in the wiki.
+            for eid, ent in index.items():
+                if ent and (ent.get('name') or '').strip().lower() == entity_name.lower():
+                    target = (eid, ent)
+                    break
+        if target is None:
+            return jsonify({'ok': False, 'error': f'Entity "{entity_name}" not found'}), 404
+        eid, ent = target
+
+        # --- Regenerate with the gentle reviewer-override note -----------
+        tracker = RelationTypeTracker()
+        tracker.load()
+        result = build_synopsis_proposal(
+            eid, ent, src_journal, index, relation_tracker=tracker, force=True
+        )
+
+        if result is None:
+            _state.record_entity_result(jname, entity_name, 'skipped', run_id=run_id)
+            return jsonify({'ok': True, 'status': 'skipped', 'journal': jname, 'entity': entity_name})
+        if not isinstance(result, dict) or 'proposal_type' not in result:
+            err = (
+                result.get('_llm_error', 'Unexpected LLM output')
+                if isinstance(result, dict)
+                else 'Unexpected LLM output'
+            )
+            _state.record_entity_result(jname, entity_name, 'error', error_message=err, run_id=run_id)
+            return jsonify({'ok': False, 'status': 'error', 'error': err})
+
+        _state.record_entity_result(jname, entity_name, 'done', run_id=run_id)
+        _state.append_to_queue([result])
+        return jsonify({'ok': True, 'status': 'queued', 'journal': jname, 'entity': entity_name})
 
     return app
 

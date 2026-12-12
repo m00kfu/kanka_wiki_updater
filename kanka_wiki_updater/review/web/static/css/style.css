@@ -921,3 +921,14 @@ ul.journal-children .proposal-item.active {
   border-left-color: var(--amber);
   background: rgba(196,136,58,.06);
 }
+
+/* ── Skipped entities / regenerate (Sync tab) ─────────────── */
+.skipped-entities { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border); }
+.skipped-entities-header { font-size: var(--fs-sm); font-weight: 600; color: var(--text); margin-bottom: 6px; }
+.skipped-entities-empty { font-size: var(--fs-sm); color: var(--text-dim); padding: 6px 0; }
+.skipped-journal-group { margin-bottom: 10px; }
+.skipped-journal-title { font-size: var(--fs-xs); color: var(--text-dim); font-weight: 600; margin: 4px 0; }
+.skipped-entity-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--border); }
+.skipped-entity-info { flex: 1; min-width: 0; }
+.skipped-entity-name { font-size: var(--fs-sm); color: var(--text); }
+.skipped-entity-meta { font-size: var(--fs-xs); color: var(--text-dim); margin-top: 2px; }

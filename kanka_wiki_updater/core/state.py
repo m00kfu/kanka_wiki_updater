@@ -272,3 +272,66 @@ def unmark_journal_processed(journal_id=None, title=None):
             cur = conn.execute('DELETE FROM processed_journals WHERE title = ?', (title,))
             return cur.rowcount
     return 0
+
+
+# ---------------------------------------------------------------------------
+# Per-entity sync outcomes (sync_entity_results table)
+# ---------------------------------------------------------------------------
+
+
+def record_entity_result(journal_name, entity_name, status, error_message=None, run_id=None):
+    """Upsert the latest sync outcome for one (journal, entity) pair.
+
+    ``status`` is one of 'done', 'skipped', 'error'.  The web UI records this
+    during sync so the Sync tab can offer regeneration of entities the LLM
+    skipped (no proposal was queued for them) — even after a page reload.
+    """
+    import datetime as _dt
+
+    with db.transaction() as conn:
+        conn.execute(
+            '''INSERT INTO sync_entity_results
+                   (journal_name, entity_name, status, error_message, run_id, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT (journal_name, entity_name) DO UPDATE SET
+                   status        = excluded.status,
+                   error_message = excluded.error_message,
+                   run_id        = excluded.run_id,
+                   updated_at    = excluded.updated_at''',
+            (
+                journal_name,
+                entity_name,
+                status,
+                error_message,
+                run_id,
+                _dt.datetime.now(_dt.timezone.utc).isoformat(),
+            ),
+        )
+
+
+def get_entity_results(status=None, journal_name=None, limit=None):
+    """Persisted per-entity sync outcomes, newest first.
+
+    Returns a list of dicts with keys ``journal_name``, ``entity_name``,
+    ``status``, ``error_message``, ``run_id``, ``updated_at``.
+    """
+    sql = (
+        'SELECT journal_name, entity_name, status, error_message, run_id, updated_at '
+        'FROM sync_entity_results'
+    )
+    clauses, params = [], []
+    if status:
+        clauses.append('status = ?')
+        params.append(status)
+    if journal_name:
+        clauses.append('journal_name = ?')
+        params.append(journal_name)
+    if clauses:
+        sql += ' WHERE ' + ' AND '.join(clauses)
+    sql += ' ORDER BY updated_at DESC, journal_name, entity_name'
+    if limit:
+        sql += ' LIMIT ?'
+        params.append(int(limit))
+    with db.connect() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]

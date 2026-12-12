@@ -1329,3 +1329,168 @@ def test_trailing_space_after_deduplicated_journal_tag():
     # with a space after the first tag's closing bracket.
     proposed = result['proposed_entry']
     assert '[journal:9431667|<i>Session 5</i>] Alice saved' in proposed
+
+
+# --- Reviewer-override (force) prompt tests ---
+
+
+def _force_test_fixtures():
+    journal = {
+        'id': 789,
+        'name': 'Session note',
+        'date': '2024-01-01',
+        'entry': 'Alice saved the day.',
+        'created_at': '2024-01-02T10:00:00',
+    }
+    entity = {'kind': 'character', 'local_id': 1, 'name': 'Alice', 'entry': 'Old synopsis.', 'relations': []}
+    return entity, journal
+
+
+def test_resolve_entity_links_expands_id_only_links():
+    """ID-only entity links gain display names; display-text links and unknown
+    IDs are left untouched."""
+    from kanka_wiki_updater.sync.synopsis_generator import _resolve_entity_links
+
+    index = {
+        9851063: {'name': 'Wigluf'},
+        9851064: {'name': 'Hulda'},
+        9423629: {'name': 'Orlum'},
+    }
+    text = (
+        'two stone giants—[character:9851063] and [character:9851064]—plus '
+        '[character:9423629|Orlum] stays, and [character:99999999] unknown.'
+    )
+    result = _resolve_entity_links(text, index)
+    assert '[character:9851063|Wigluf]' in result
+    assert '[character:9851064|Hulda]' in result
+    # Links that already carry display text are untouched.
+    assert '[character:9423629|Orlum]' in result
+    # Unknown IDs are left as-is.
+    assert '[character:99999999]' in result
+    # String-keyed indexes also work.
+    assert '[character:9851063|Wigluf]' in _resolve_entity_links('[character:9851063]', {'9851063': {'name': 'Wigluf'}})
+    # Falsy index / empty text pass through.
+    assert _resolve_entity_links('[character:1]', None) == '[character:1]'
+    assert _resolve_entity_links('', index) == ''
+
+
+def test_build_prompts_expands_id_only_links_in_session_text():
+    """The LLM prompt shows the entity's name even when the journal links it
+    by ID only (the Hulda/Wigluf 'no mention' bug)."""
+    from kanka_wiki_updater.sync.synopsis_generator import _build_prompts
+
+    journal = {
+        'id': 187848,
+        'entity_id': 187848,
+        'name': '2026-07-25 - Too Many Cooks in the Kitchen',
+        'date': '2026-07-25',
+        'entry': 'they encounter two stone giants—[character:9851064] —sorting herbs',
+    }
+    entity = {'kind': 'character', 'local_id': 2548787, 'entity_id': 9851064, 'name': 'Hulda', 'entry': ''}
+    index = {9851064: {'name': 'Hulda'}}
+
+    session_text, user_prompt = _build_prompts(9851064, entity, journal, index)
+
+    assert '[character:9851064|Hulda]' in session_text
+    assert 'Hulda' in user_prompt
+
+
+def test_propose_update_force_appends_reviewer_override_note():
+    """force=True appends the gentle reviewer-override note to the prompt."""
+    from unittest.mock import patch
+
+    from kanka_wiki_updater.sync.synopsis_generator import (
+        _REVIEWER_OVERRIDE_NOTE,
+        _REVIEWER_OVERRIDE_NOTE_NO_SYNOPSIS,
+        propose_update,
+    )
+
+    entity, journal = _force_test_fixtures()
+
+    with patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
+        mock_chat.return_value = {
+            'updated_entry': 'New synopsis.',
+            'change_summary': '',
+            'relation_changes': [],
+        }
+        propose_update(1, entity, journal, {1: {'name': 'Alice'}}, force=True)
+
+    user_prompt = mock_chat.call_args_list[0].args[1]
+    assert _REVIEWER_OVERRIDE_NOTE in user_prompt
+    # Entity HAS a synopsis, so the no-synopsis variant must not be used.
+    assert _REVIEWER_OVERRIDE_NOTE_NO_SYNOPSIS not in user_prompt
+
+
+def test_force_empty_entry_uses_no_synopsis_override_note():
+    """An entity with no synopsis yet + force gets the stricter note that
+    explicitly overrides the system prompt's Rule 1 relevance filter."""
+    from unittest.mock import patch
+
+    from kanka_wiki_updater.sync.synopsis_generator import (
+        _REVIEWER_OVERRIDE_NOTE,
+        _REVIEWER_OVERRIDE_NOTE_NO_SYNOPSIS,
+        propose_update,
+    )
+
+    entity, journal = _force_test_fixtures()
+    entity['entry'] = ''  # newly introduced character, empty synopsis
+
+    with patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
+        mock_chat.return_value = {
+            'updated_entry': 'New synopsis.',
+            'change_summary': '',
+            'relation_changes': [],
+        }
+        propose_update(1, entity, journal, {1: {'name': 'Alice'}}, force=True)
+
+    user_prompt = mock_chat.call_args_list[0].args[1]
+    assert _REVIEWER_OVERRIDE_NOTE_NO_SYNOPSIS in user_prompt
+    # The generic note must not also be appended.
+    assert _REVIEWER_OVERRIDE_NOTE not in user_prompt
+    # The prompt still shows the empty-synopsis placeholder.
+    assert '(no synopsis yet)' in user_prompt
+
+
+def test_propose_update_without_force_has_no_override_note():
+    from unittest.mock import patch
+
+    from kanka_wiki_updater.sync.synopsis_generator import (
+        _REVIEWER_OVERRIDE_NOTE,
+        propose_update,
+    )
+
+    entity, journal = _force_test_fixtures()
+
+    with patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
+        mock_chat.return_value = {
+            'updated_entry': 'New synopsis.',
+            'change_summary': '',
+            'relation_changes': [],
+        }
+        propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+
+    user_prompt = mock_chat.call_args_list[0].args[1]
+    assert _REVIEWER_OVERRIDE_NOTE not in user_prompt
+
+
+def test_build_synopsis_proposal_force_flag_reaches_prompt():
+    """The force flag is honoured on the direct build_synopsis_proposal path."""
+    from unittest.mock import patch
+
+    from kanka_wiki_updater.sync.synopsis_generator import (
+        _REVIEWER_OVERRIDE_NOTE,
+        build_synopsis_proposal,
+    )
+
+    entity, journal = _force_test_fixtures()
+
+    with patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
+        mock_chat.return_value = {
+            'updated_entry': 'New synopsis.',
+            'change_summary': '',
+            'relation_changes': [],
+        }
+        build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}}, force=True)
+
+    user_prompt = mock_chat.call_args_list[0].args[1]
+    assert _REVIEWER_OVERRIDE_NOTE in user_prompt

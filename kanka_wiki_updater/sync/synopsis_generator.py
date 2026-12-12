@@ -172,7 +172,71 @@ def relation_summary(relations, index):
 # ---------------------------------------------------------------------------
 
 
-def _build_prompts(entity_id, entity, journal, index, display_name_map=None, known_types_list=''):
+# Appended to the user prompt when regenerating a proposal for an entity the
+# LLM skipped during ingest ("gentle force"): propose even minor updates if
+# the entity is meaningfully involved; skip only if truly absent.
+_REVIEWER_OVERRIDE_NOTE = (
+    '\n\nREVIEWER OVERRIDE: The campaign reviewer has flagged this entity as one '
+    'they believe should receive a synopsis update from this journal. If the '
+    'entity is meaningfully involved in or affected by the events below, propose '
+    'an update even if the changes are minor. Only return the current synopsis '
+    'unchanged if the entity is truly absent from, or completely unaffected by, '
+    'this journal.'
+)
+
+# Stricter variant used when regenerating an entity that has NO synopsis yet
+# (newly introduced characters): the generic note loses to the system prompt's
+# strict Rule 1 relevance filter, so this variant explicitly overrides Rule 1
+# for this entity and asks for an initial synopsis from any mention.
+_REVIEWER_OVERRIDE_NOTE_NO_SYNOPSIS = (
+    '\n\nREVIEWER OVERRIDE (this entity has no synopsis yet): The campaign '
+    'reviewer has flagged this entity as one that should receive an initial '
+    'synopsis from this journal. This explicitly overrides Rule 1\'s strict '
+    'relevance filter for this entity: if the session note mentions the entity '
+    'in ANY way — even a brief introduction or a passing mention — write a '
+    'short initial synopsis paragraph capturing only what the journal '
+    'establishes about them (who they are, where they were seen, what they did '
+    'or said, with whom). Do not return an empty updated_entry unless the '
+    'entity\'s name does not appear in the session note at all. Still obey '
+    'Rule 4 (no inventions): never add facts the journal does not state.'
+)
+
+
+# Matches ID-only entity links like [character:9851063] (no |Display text).
+# Links that already carry display text do NOT match, because the regex
+# requires ']' immediately after the digits.
+_ENTITY_LINK_ID_ONLY_RE = re.compile(
+    r'\[(entity|character|location|organisation|monster|deity|background|class|subrace|race):(\d+)\]'
+)
+
+
+def _resolve_entity_links(text, index):
+    """Expand ID-only entity links to include their display name.
+
+    Journals sometimes reference entities without display text
+    (``[character:9851063]`` instead of ``[character:9851063|Wigluf]``).
+    Without expansion the LLM never sees the entity's name in the session
+    text and honestly reports "no mention" — even though the link is right
+    there.  ``index`` is the entity_id-keyed mapping from
+    ``build_entity_index``.
+    """
+    if not text or not index:
+        return text
+
+    def _expand(match):
+        kind, eid = match.group(1), match.group(2)
+        ent = index.get(int(eid))
+        if ent is None:
+            ent = index.get(eid)
+        name = ent.get('name') if isinstance(ent, dict) else None
+        if name and name != '<UNKNOWN>':
+            return f'[{kind}:{eid}|{name}]'
+        return match.group(0)
+
+    return _ENTITY_LINK_ID_ONLY_RE.sub(_expand, text)
+
+
+def _build_prompts(entity_id, entity, journal, index, display_name_map=None, known_types_list='', force=False):
     """Build annotated session text and formatted user prompt for the LLM.
 
     Parameters
@@ -195,6 +259,10 @@ def _build_prompts(entity_id, entity, journal, index, display_name_map=None, kno
     # Strip old journal links before annotating — prevents corruption when the
     # old entry already has [journal:N|...] tags from previous sessions.
     clean_raw_text = JOURNAL_LINK_RE.sub('', raw_text) if raw_text else raw_text
+    # Expand ID-only entity links so the LLM can see which entities are
+    # mentioned — newly created entities are sometimes linked without
+    # display text, which would otherwise read as "not mentioned".
+    clean_raw_text = _resolve_entity_links(clean_raw_text, index)
     # Use the public-facing wiki page number (entity_id) for [journal:N] tags
     # so citations point to the source journal's shareable URL, not the internal DB ID.
     _journal_ref = str(journal.get('entity_id') or journal.get('id') or '')
@@ -219,6 +287,11 @@ def _build_prompts(entity_id, entity, journal, index, display_name_map=None, kno
         session_text=session_text,
         known_types_list=known_types_list if known_types_list else '(not yet tracked — run sync to discover types)',
     )
+    if force:
+        _has_synopsis = bool(strip_html(entity.get('entry') or '').strip())
+        user_prompt += (
+            _REVIEWER_OVERRIDE_NOTE if _has_synopsis else _REVIEWER_OVERRIDE_NOTE_NO_SYNOPSIS
+        )
     return session_text, user_prompt
 
 
@@ -523,7 +596,7 @@ def compute_new_attitude(current_score: int | None, delta: int) -> int:
     return max(-100, min(100, current_score + delta))
 
 
-def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, relation_tracker=None):
+def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, relation_tracker=None, force=False):
     """Build a synopsis update proposal for an entity based on a single journal entry.
 
     This is the shared core used by both ``sync_pipeline.propose_update()`` and
@@ -546,6 +619,11 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, 
     relation_tracker : RelationTypeTracker | None, optional
         If provided, known relation types are injected into prompts and proposed
         relation labels are validated against them.
+    force : bool, optional
+        If True, append a reviewer-override note to the prompt asking the LLM
+        to propose even minor updates (used when regenerating entities that
+        were skipped during ingest).  Still returns ``None`` if the LLM
+        considers the entity truly unaffected.
 
     Returns
     -------
@@ -564,6 +642,7 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, 
         index,
         display_name_map=display_name_map,
         known_types_list=known_types_list,
+        force=force,
     )
     if user_prompt is None:
         return None
@@ -618,6 +697,14 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, 
 
     no_text_change = normalize_text(proposed_text) == normalize_text(previous_text)
     if no_text_change:
+        if force:
+            # Diagnostic: forced regenerations should not fail silently.
+            _summary = (synopsis_result.get('change_summary') or '').strip()
+            _detail = f' — LLM said: "{_summary}"' if _summary else ''
+            print(
+                f'  · Force-regen for {entity["name"]}: LLM returned no change{_detail}',
+                file=sys.stderr,
+            )
         return None  # model decided nothing meaningfully changed
 
     synopsis_result['truncated'] = synopsis_result.get('truncated', False) or '[TRUNCATED:' in (
@@ -725,7 +812,7 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, 
 # ---------------------------------------------------------------------------
 
 
-def propose_update(entity_id, entity, journal, index, relation_tracker=None):
+def propose_update(entity_id, entity, journal, index, relation_tracker=None, force=False):
     """Thin wrapper for sync_pipeline compatibility.
 
     Calls ``build_synopsis_proposal()`` with the same parameters as before.
@@ -737,6 +824,7 @@ def propose_update(entity_id, entity, journal, index, relation_tracker=None):
         journal,
         index,
         relation_tracker=relation_tracker,
+        force=force,
     )
 
 

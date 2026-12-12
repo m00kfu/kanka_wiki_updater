@@ -1690,3 +1690,187 @@ class TestRevertRoutes:
         called = [c.args[1] for c in mock_client.update_entity_entry.call_args_list]
         assert called == [2, 1]
         assert state_mod.get_last_applied_batch() is None
+
+
+# ── Per-entity sync outcomes + regenerate endpoint ──────────────────────────
+
+
+class TestSyncEntityResults:
+    """GET /api/sync/entity-results and POST /api/sync/regenerate-entity."""
+
+    def _run_regenerate(self, app_with_queue, body, journals=None, index=None,
+                        mentioned=None, llm_result=None):
+        """POST /api/sync/regenerate-entity with all external deps mocked.
+
+        Returns (response, mock of build_synopsis_proposal).
+        """
+        mock_client = umock.MagicMock()
+        mock_client.get_journals.return_value = journals if journals is not None else []
+
+        proposal_mock = umock.MagicMock(return_value=llm_result)
+        with (
+            umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            umock.patch(
+                'kanka_wiki_updater.sync.ingest_journal.build_entity_index',
+                return_value=index if index is not None else {},
+            ),
+            umock.patch(
+                'kanka_wiki_updater.sync.ingest_journal.find_mentioned_entities',
+                return_value=mentioned if mentioned is not None else [],
+            ),
+            umock.patch('kanka_wiki_updater.sync.ingest_journal.RelationTypeTracker'),
+            umock.patch(
+                'kanka_wiki_updater.sync.synopsis_generator.build_synopsis_proposal',
+                proposal_mock,
+            ),
+        ):
+            resp = app_with_queue.post('/api/sync/regenerate-entity', json=body)
+        return resp, proposal_mock
+
+    # -- GET /api/sync/entity-results --
+
+    def test_get_entity_results_empty(self, app_with_queue):
+        resp = app_with_queue.get('/api/sync/entity-results')
+        assert resp.status_code == 200
+        assert resp.get_json() == {'results': []}
+
+    def test_get_entity_results_status_filter(self, app_with_queue):
+        from kanka_wiki_updater.core import state
+
+        state.record_entity_result('J1', 'A', 'skipped')
+        state.record_entity_result('J1', 'B', 'done')
+        resp = app_with_queue.get('/api/sync/entity-results?status=skipped')
+        data = resp.get_json()
+        assert len(data['results']) == 1
+        assert data['results'][0]['entity_name'] == 'A'
+
+    # -- POST /api/sync/regenerate-entity --
+
+    def test_regenerate_missing_params_400(self, app_with_queue):
+        resp = app_with_queue.post('/api/sync/regenerate-entity', json={})
+        assert resp.status_code == 400
+        resp = app_with_queue.post(
+            '/api/sync/regenerate-entity', json={'journal': 'J'}
+        )
+        assert resp.status_code == 400
+        resp = app_with_queue.post(
+            '/api/sync/regenerate-entity', json={'entity': 'A'}
+        )
+        assert resp.status_code == 400
+
+    def test_regenerate_unknown_journal_404(self, app_with_queue):
+        resp, _ = self._run_regenerate(
+            app_with_queue, {'journal': 'Nope', 'entity': 'A'}, journals=[]
+        )
+        assert resp.status_code == 404
+
+    def test_regenerate_unknown_entity_404(self, app_with_queue):
+        journal = {'id': 5, 'name': 'J', 'entry': 'text about Alice'}
+        resp, mock_build = self._run_regenerate(
+            app_with_queue,
+            {'journal': 'J', 'entity': 'Ghost'},
+            journals=[journal],
+            index={1: {'name': 'Alice', 'entry': 'x'}},
+        )
+        assert resp.status_code == 404
+        mock_build.assert_not_called()
+
+    def test_regenerate_queued(self, app_with_queue):
+        proposal = {
+            'proposal_type': 'update',
+            'entity_name': 'Hulda',
+            'entity_kind': 'character',
+            'entity_id': '1',
+            'entity_local_id': 1,
+            'source_journal': 'J',
+            'previous_entry': 'old',
+            'proposed_entry': 'new',
+        }
+        journal = {'id': 5, 'name': 'J', 'entry': 'Hulda was there.'}
+        index = {1: {'name': 'Hulda', 'entry': 'old'}}
+        resp, mock_build = self._run_regenerate(
+            app_with_queue,
+            {'journal': 'J', 'entity': 'Hulda'},
+            journals=[journal],
+            index=index,
+            mentioned=[1],
+            llm_result=proposal,
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data['ok'] is True
+        assert data['status'] == 'queued'
+        # Gentle-force mode was requested.
+        assert mock_build.call_args.kwargs['force'] is True
+        # Proposal was queued for review.
+        queue = _load_queue_from_file()
+        assert any(p.get('entity_name') == 'Hulda' for p in queue)
+        # Outcome persisted as done.
+        from kanka_wiki_updater.core import state
+
+        results = state.get_entity_results(journal_name='J')
+        assert len(results) == 1
+        assert results[0]['status'] == 'done'
+
+    def test_regenerate_still_skipped(self, app_with_queue):
+        journal = {'id': 5, 'name': 'J', 'entry': 'text'}
+        index = {1: {'name': 'Hulda', 'entry': 'old'}}
+        resp, _ = self._run_regenerate(
+            app_with_queue,
+            {'journal': 'J', 'entity': 'Hulda'},
+            journals=[journal],
+            index=index,
+            mentioned=[1],
+            llm_result=None,
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data['ok'] is True
+        assert data['status'] == 'skipped'
+        # Nothing queued; the mock queue still holds exactly its 2 seeds.
+        assert len(_load_queue_from_file()) == 2
+        from kanka_wiki_updater.core import state
+
+        results = state.get_entity_results(journal_name='J')
+        assert results[0]['status'] == 'skipped'
+
+    def test_regenerate_llm_error(self, app_with_queue):
+        journal = {'id': 5, 'name': 'J', 'entry': 'text'}
+        index = {1: {'name': 'Hulda', 'entry': 'old'}}
+        resp, _ = self._run_regenerate(
+            app_with_queue,
+            {'journal': 'J', 'entity': 'Hulda'},
+            journals=[journal],
+            index=index,
+            mentioned=[1],
+            llm_result={'_llm_error': 'boom'},
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data['ok'] is False
+        assert data['status'] == 'error'
+        assert data['error'] == 'boom'
+        from kanka_wiki_updater.core import state
+
+        results = state.get_entity_results(journal_name='J')
+        assert results[0]['status'] == 'error'
+        assert results[0]['error_message'] == 'boom'
+
+    def test_regenerate_entity_fallback_name_match(self, app_with_queue):
+        """Entity not in the mentioned list but an exact name match in the
+        wiki index still resolves and regenerates."""
+        proposal = {'proposal_type': 'update', 'entity_name': 'Hulda'}
+        journal = {'id': 5, 'name': 'J', 'entry': 'text'}
+        index = {7: {'name': 'Hulda', 'entry': 'old'}}
+        resp, mock_build = self._run_regenerate(
+            app_with_queue,
+            {'journal': 'J', 'entity': 'Hulda'},
+            journals=[journal],
+            index=index,
+            mentioned=[],
+            llm_result=proposal,
+        )
+        assert resp.status_code == 200
+        assert resp.get_json()['status'] == 'queued'
+        # Resolved via the index fallback (local id 7).
+        assert mock_build.call_args.args[0] == 7

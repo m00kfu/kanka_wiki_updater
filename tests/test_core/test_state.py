@@ -301,3 +301,56 @@ def test_corrupt_db_raises_on_get_last_sync(tmp_path, monkeypatch):
 
     with pytest.raises((sqlite3.DatabaseError, sqlite3.OperationalError)):
         state.get_last_sync()
+
+
+# ── Per-entity sync outcomes (sync_entity_results) ─────────────────────────
+
+
+def test_get_entity_results_empty(state_db):
+    assert state.get_entity_results() == []
+
+
+def test_record_and_get_entity_result(state_db):
+    state.record_entity_result('Session 12', 'Hulda', 'skipped')
+    results = state.get_entity_results()
+    assert len(results) == 1
+    r = results[0]
+    assert r['journal_name'] == 'Session 12'
+    assert r['entity_name'] == 'Hulda'
+    assert r['status'] == 'skipped'
+    assert r['error_message'] is None
+    assert r['run_id'] is None
+    assert r['updated_at']
+
+
+def test_record_entity_result_upsert_same_key(state_db):
+    """Same (journal, entity) pair upserts instead of duplicating."""
+    state.record_entity_result('Session 12', 'Hulda', 'skipped')
+    state.record_entity_result('Session 12', 'Hulda', 'done', run_id='run-1')
+    results = state.get_entity_results(journal_name='Session 12')
+    assert len(results) == 1
+    assert results[0]['status'] == 'done'
+    assert results[0]['run_id'] == 'run-1'
+
+
+def test_record_entity_result_error_message(state_db):
+    state.record_entity_result('J', 'A', 'error', error_message='boom')
+    r = state.get_entity_results()[0]
+    assert r['status'] == 'error'
+    assert r['error_message'] == 'boom'
+
+
+def test_get_entity_results_filter_status_and_journal(state_db):
+    state.record_entity_result('J1', 'A', 'skipped')
+    state.record_entity_result('J1', 'B', 'done')
+    state.record_entity_result('J2', 'C', 'skipped')
+    skipped = state.get_entity_results(status='skipped')
+    assert sorted(r['entity_name'] for r in skipped) == ['A', 'C']
+    j1_skipped = state.get_entity_results(status='skipped', journal_name='J1')
+    assert [r['entity_name'] for r in j1_skipped] == ['A']
+
+
+def test_get_entity_results_limit(state_db):
+    for i in range(5):
+        state.record_entity_result('J', f'E{i}', 'skipped')
+    assert len(state.get_entity_results(limit=3)) == 3

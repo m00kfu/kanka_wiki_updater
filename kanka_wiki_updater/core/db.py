@@ -46,6 +46,16 @@ CREATE TABLE IF NOT EXISTS known_relation_types (
     label   TEXT PRIMARY KEY,
     count   INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS sync_entity_results (
+    journal_name  TEXT NOT NULL,
+    entity_name   TEXT NOT NULL,
+    status        TEXT NOT NULL,
+    error_message TEXT,
+    run_id        TEXT,
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (journal_name, entity_name)
+);
 """
 
 
@@ -125,7 +135,7 @@ def init_db():
 
 
 def reset_db():
-    """Drop all six tables.  Used by Phase 3's ``reset_to_first``."""
+    """Drop all seven tables.  Used by Phase 3's ``reset_to_first``."""
     with connect() as conn:
         conn.execute('DROP TABLE IF EXISTS proposals')
         conn.execute('DROP TABLE IF EXISTS tree_state')
@@ -133,6 +143,7 @@ def reset_db():
         conn.execute('DROP TABLE IF EXISTS applied_batches')
         conn.execute('DROP TABLE IF EXISTS processed_journals')
         conn.execute('DROP TABLE IF EXISTS known_relation_types')
+        conn.execute('DROP TABLE IF EXISTS sync_entity_results')
 
 
 def close_all():

@@ -1,6 +1,7 @@
 let selectedIndex = null;
 let currentTab = 'new'; // default tab
 var appliedJournals = null; // cache for /api/revert/journals (Sync tab)
+var skippedEntities = null; // cache for /api/sync/entity-results?status=skipped (Sync tab)
 let treeState = { per_tab: {} }; // per-tab expand + last selection (stable ID)
 var saveTreeTimeout = null;
 var treeStateVersion = 0; // bumped by loadProposals to prevent stale saveTreeState writes
@@ -266,7 +267,7 @@ function switchTab(tab) {
   saveTreeState();
   currentTab = tab;
   selectedIndex = null;
-  if (tab === 'sync') loadAppliedJournals();
+  if (tab === 'sync') { loadAppliedJournals(); loadSkippedEntities(); }
   if (!treeState.per_tab[currentTab]) {
     treeState.per_tab[currentTab] = { expanded: [], selected_id: null };
   }
@@ -544,6 +545,7 @@ function renderSyncContent(content) {
       '<p>Run the sync pipeline to scan journal entries and extract entity updates.</p>' +
       '<p style="margin-top:8px;font-size:12px;">Entities will appear here in real-time as they are processed.</p></div>';
     html += appliedChangesSectionHtml();
+    html += skippedEntitiesSectionHtml();
     content.innerHTML = html;
     return;
   }
@@ -630,6 +632,7 @@ function renderSyncContent(content) {
   }
 
   html += appliedChangesSectionHtml();
+  html += skippedEntitiesSectionHtml();
 
   html += '</div>'; // close sync-progress-container
   content.innerHTML = html;
@@ -706,6 +709,74 @@ function loadAppliedJournals() {
     appliedJournals = result.journals || [];
     if (currentTab === 'sync') _renderSyncContent();
   });
+}
+
+// ── Skipped entities / regenerate ───────────────────────
+
+function loadSkippedEntities() {
+  apiCall('/api/sync/entity-results?status=skipped', 'GET').then(function(result) {
+    if (!result) return;
+    skippedEntities = result.results || [];
+    if (currentTab === 'sync') _renderSyncContent();
+  });
+}
+
+function skippedEntitiesSectionHtml() {
+  var html = '<div class="skipped-entities">' +
+    '<div class="skipped-entities-header">&#9193; Skipped entities</div>';
+
+  if (!skippedEntities) {
+    html += '<div class="skipped-entities-empty">Loading&hellip;</div></div>';
+    return html;
+  }
+  if (skippedEntities.length === 0) {
+    html += '<div class="skipped-entities-empty">No entities were skipped by the latest syncs.</div></div>';
+    return html;
+  }
+
+  // Group by journal (results come newest-first; keep insertion order)
+  var groups = {};
+  var order = [];
+  for (var i = 0; i < skippedEntities.length; i++) {
+    var r = skippedEntities[i];
+    if (!groups[r.journal_name]) { groups[r.journal_name] = []; order.push(r.journal_name); }
+    groups[r.journal_name].push(r);
+  }
+
+  for (var g = 0; g < order.length; g++) {
+    var jn = order[g];
+    html += '<div class="skipped-journal-group">' +
+      '<div class="skipped-journal-title">' + escapeJsHtml(jn) + '</div>';
+    var rows = groups[jn];
+    for (var k = 0; k < rows.length; k++) {
+      html += '<div class="skipped-entity-row">' +
+        '<div class="skipped-entity-info">' +
+          '<div class="skipped-entity-name">' + escapeJsHtml(rows[k].entity_name) + '</div>' +
+          '<div class="skipped-entity-meta">skipped ' + formatAppliedTimestamp(rows[k].updated_at) + '</div>' +
+        '</div>' +
+        '<button class="btn btn-secondary btn-regen-entity" onclick="regenerateSkippedEntity(\'' +
+          escapeJs(jn) + '\', \'' + escapeJs(rows[k].entity_name) + '\')">Regenerate</button>' +
+      '</div>';
+    }
+    html += '</div>';
+  }
+  html += '</div>';
+  return html;
+}
+
+async function regenerateSkippedEntity(journalName, entityName) {
+  var result = await apiCall('/api/sync/regenerate-entity', 'POST', {journal: journalName, entity: entityName});
+  if (!result) return;
+  if (result.ok && result.status === 'queued') {
+    showToast('Proposal queued for ' + entityName + ' \u2014 see the New tab', 'success');
+    loadSkippedEntities();
+    loadProposals();
+  } else if (result.ok && result.status === 'skipped') {
+    showToast('LLM still sees no meaningful change for ' + entityName, 'warning');
+    loadSkippedEntities();
+  } else {
+    showToast('Regeneration failed: ' + (result.error || 'request error'), 'error');
+  }
 }
 
 async function revertJournal(journalKey) {
@@ -1861,6 +1932,9 @@ async function runSync() {
     }
 
     showCompletionSummary(totalEntities, doneCount, skippedCount, errorCount, 0);
+
+    // Refresh the persisted skipped-entities panel (Sync tab)
+    loadSkippedEntities();
 
     // Refresh proposals from server to fill in full data
     loadProposals();
