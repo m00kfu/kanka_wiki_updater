@@ -67,7 +67,7 @@ kanka_wiki_updater/
 │   └── colors.py           # ANSI color helpers for CLI output
 ├── llm/                    # LLM provider abstraction
 │   ├── client.py           # Sends prompts to OpenAI-compatible /v1/chat/completions
-│   └── providers.py        # LM Studio, Google Gemini, and OpenCode Zen implementations
+│   └── providers.py        # LM Studio, Strata, Google Gemini, and OpenCode Zen implementations
 ├── sync/                   # Sync pipeline
 │   ├── ingest_journal.py   # [backend only — never run directly] fetch journals → identify entities → LLM per entity → queue proposals
 │   ├── sync_engine.py      # Apply proposals to Kanka: create/update/delete entities & relations
@@ -93,7 +93,7 @@ kanka_wiki_updater/
 | `core/kanka_client.py` | Thin HTTP wrapper around Kanka API v1 (characters, locations, relations, journals). Throttled requests. |
 | `core/mentions.py` | Entity resolution: parses `[entity:N]` wiki links + fuzzy name-match fallback for plain-text mentions. |
 | `llm/client.py` | Sends prompts to OpenAI-compatible `/v1/chat/completions`. Parses JSON with `json_repair` fallback. |
-| `llm/providers.py` | Provider implementations: LM Studio, Google Gemini, OpenCode Zen. Re-exports `chat_json()`. |
+| `llm/providers.py` | Provider implementations: LM Studio, Strata, Google Gemini, OpenCode Zen. Re-exports `chat_json()`. |
 | `sync/ingest_journal.py` | **Ingest core:** entity index → fetch journals → identify entities → LLM per entity → queue proposals. Idempotent via processed-journal tracking. |
 | `sync/sync_engine.py` | Apply proposals to Kanka: wiki-link parsing, exact/fuzzy matching, new entity creation, synopsis updates, relation CRUD with reverse-direction conflict detection. |
 | `sync/sync_orchestrator.py` | Job lifecycle management: start/cancel/status APIs with per-entity progress tracking. Used by review_web Sync tab. |
@@ -116,7 +116,7 @@ kanka_wiki_updater/
 - **Relation ID quirks:** Kanka's API doesn't always return an `id` per relation in list responses. If create/update/delete relations misbehave, print a raw relation object and adjust the code accordingly (see README notes).
 - **Rate limits:** default 1 request every 2.1 s (`KANKA_REQUEST_INTERVAL`). Subscribers can lower this; upgraders get ~90/min.
 - **Revert limitations:** reverted batches leave journals marked as "processed" — re-running `ingest_journal` won't regenerate those proposals unless you remove the journal IDs from `data/processed_journals.json`. Only the most recent unreverted batch is undoable; pre-revert-tool runs lack sufficient detail.
-- **LLM providers:** defaults to LM Studio (local OpenAI-compatible server). Set `LMSTUDIO_MODEL` for LM Studio, set `LLM_PROVIDER=gemini` plus `GEMINI_API_KEY` + `GEMINI_MODEL` in `.env` to use Google Gemini, or set `LLM_PROVIDER=opencode` plus `OPENCODE_API_KEY` (+ optional `OPENCODE_MODEL`) for OpenCode Zen. Provider logic lives in `llm/providers.py`. If you see JSON parsing failures, try a model that's better at structured output, or lower `temperature`.
+- **LLM providers:** defaults to LM Studio (local OpenAI-compatible server). Set `LMSTUDIO_MODEL` for LM Studio, set `LLM_PROVIDER=strata` plus `STRATA_BASE_URL` (the `/v1` URL printed by Strata) for a local Strata server — optionally `STRATA_MODEL` (empty = auto-detect the loaded model from `GET /v1/models`) and `STRATA_API_KEY` (only if the server was started with a key) — set `LLM_PROVIDER=gemini` plus `GEMINI_API_KEY` + `GEMINI_MODEL` in `.env` to use Google Gemini, or set `LLM_PROVIDER=opencode` plus `OPENCODE_API_KEY` (+ optional `OPENCODE_MODEL`) for OpenCode Zen. Provider logic lives in `llm/providers.py`. If you see JSON parsing failures, try a model that's better at structured output, or lower `temperature`.
 - **Batch limit:** `JOURNAL_BATCH_LIMIT` controls how many journals are processed per sync run. Defaults to 1 when multiple journal types are configured; unset for unlimited.
 
 ## External references
@@ -131,7 +131,7 @@ kanka_wiki_updater/
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **kanka_wiki_updater** (1721 symbols, 2806 relationships, 79 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **kanka_wiki_updater** (1449 symbols, 3381 relationships, 125 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
 > Index stale? Run `node .gitnexus/run.cjs analyze` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? `npx gitnexus analyze` (npm 11 crash → `npm i -g gitnexus`; #1939).
 

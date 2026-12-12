@@ -1,9 +1,10 @@
 """
 LLM provider implementations for the Kanka wiki updater pipeline.
 
-Supports LM Studio (local OpenAI-compatible server), Google Gemini via API, and
-OpenCode Zen (cloud OpenAI-compatible API). Provider-specific HTTP logic lives here;
-llm_client.py re-exports chat_json() so existing callers don't need to change their imports.
+Supports LM Studio and Strata (local OpenAI-compatible servers), Google Gemini
+via API, and OpenCode Zen (cloud OpenAI-compatible API). Provider-specific HTTP
+logic lives here; llm_client.py re-exports chat_json() so existing callers
+don't need to change their imports.
 """
 
 import json
@@ -193,6 +194,133 @@ def lmstudio_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
     return _extract_json(content, finish_reason=finish_reason)
 
 
+# Cache of auto-detected Strata model IDs, keyed by base URL, so discovery
+# (GET /v1/models) happens at most once per server per process.
+_strata_model_cache: dict = {}
+
+
+def _strata_headers():
+    """Build request headers for Strata, including optional Bearer auth."""
+    headers = {}
+    if config.STRATA_API_KEY:
+        headers['Authorization'] = f'Bearer {config.STRATA_API_KEY}'
+    return headers
+
+
+def _resolve_strata_model():
+    """Determine the Strata model ID to use.
+
+    Uses STRATA_MODEL when set; otherwise queries GET /v1/models and picks the
+    loaded model (Strata typically runs exactly one model per server). Results
+    are cached per base URL so discovery happens at most once per process.
+    """
+    if config.STRATA_MODEL:
+        return config.STRATA_MODEL
+
+    cache_key = config.STRATA_BASE_URL
+    if cache_key in _strata_model_cache:
+        return _strata_model_cache[cache_key]
+
+    try:
+        resp = requests.get(f'{config.STRATA_BASE_URL}/models', headers=_strata_headers(), timeout=10)
+        resp.raise_for_status()
+        models = resp.json().get('data', [])
+    except requests.exceptions.RequestException as e:
+        raise LLMError(
+            f'Could not reach the Strata server at {config.STRATA_BASE_URL} to discover the model ID. '
+            'Check that Strata is running and that STRATA_BASE_URL is correct, or set STRATA_MODEL '
+            'explicitly in .env to skip auto-detection.'
+        ) from e
+
+    if not isinstance(models, list):
+        models = []
+    loaded = [m for m in models if isinstance(m, dict) and (m.get('status') or {}).get('value') == 'loaded']
+    candidates = loaded or [m for m in models if isinstance(m, dict) and m.get('id')]
+    if not candidates:
+        raise LLMError(
+            f'Strata server at {config.STRATA_BASE_URL} returned no models. Load a model in Strata, '
+            'or set STRATA_MODEL explicitly in .env.'
+        )
+
+    model_id = candidates[0]['id']
+    _strata_model_cache[cache_key] = model_id
+    return model_id
+
+
+def strata_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
+    """Send a request to a local Strata server (OpenAI-compatible API).
+
+    Strata runs one model tuned to the local hardware and serves it over an
+    OpenAI-compatible endpoint. The model ID is taken from STRATA_MODEL, or
+    auto-detected from GET /v1/models when unset. An API key is only sent when
+    STRATA_API_KEY is configured (keyless local servers are the norm).
+    """
+    model = _resolve_strata_model()
+    try:
+        resp = requests.post(
+            f'{config.STRATA_BASE_URL}/chat/completions',
+            headers=_strata_headers(),
+            json={
+                'model': model,
+                'temperature': temperature,
+                'max_tokens': max_tokens or config.LLM_MAX_TOKENS,
+                'messages': [
+                    {'role': 'system', 'content': system_prompt},
+                    {'role': 'user', 'content': user_prompt},
+                ],
+            },
+            timeout=config.LLM_TIMEOUT_SECONDS,
+        )
+    except requests.exceptions.Timeout as e:
+        raise LLMError(
+            f"Strata didn't respond within {config.LLM_TIMEOUT_SECONDS}s. This usually "
+            f'just means generation is legitimately slower than that on your hardware/model '
+            f'combo (especially with a large max_tokens or a reasoning model) -- raise '
+            f"LLM_TIMEOUT_SECONDS in your .env. If it's timing out on every single request "
+            f"rather than just occasionally, check Strata's own logs for how long a "
+            f'typical response is actually taking.'
+        ) from e
+    except requests.exceptions.ConnectionError as e:
+        raise LLMError(
+            f'Could not connect to the Strata server at {config.STRATA_BASE_URL}. '
+            'Make sure Strata is running and that STRATA_BASE_URL points at its API '
+            'endpoint (the URL ending in /v1 printed by your Strata launch script).'
+        ) from e
+
+    if resp.status_code == 401:
+        raise LLMError(
+            'Strata rejected the API key (401). If your server was started with an API key '
+            '(--api-key or STRATA_API_KEY on the server side), set the same value as '
+            'STRATA_API_KEY in your .env file.'
+        )
+
+    resp.raise_for_status()
+    data = resp.json()
+    choice = data['choices'][0]
+    message = choice.get('message', {})
+    content = (message.get('content') or '').strip()
+    finish_reason = choice.get('finish_reason')
+
+    if not content:
+        reasoning = message.get('reasoning_content') or message.get('reasoning') or ''
+        if finish_reason == 'length':
+            raise LLMError(
+                'Model returned no content -- it hit the token limit '
+                f'(max_tokens={max_tokens or config.LLM_MAX_TOKENS}) before producing an '
+                "answer. If this is a reasoning/'thinking' model, raise LLM_MAX_TOKENS in "
+                "your .env or disable thinking in Strata's model settings."
+            )
+        if reasoning:
+            raise LLMError(
+                'Model produced reasoning text but no final answer '
+                f'(finish_reason={finish_reason}). It likely needs thinking '
+                'disabled, or a stop sequence/template fix in Strata.'
+            )
+        raise LLMError(f'Model returned empty content (finish_reason={finish_reason}).')
+
+    return _extract_json(content, finish_reason=finish_reason)
+
+
 def opencode_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
     """Send a request to OpenCode Zen's OpenAI-compatible API."""
     api_key = config.OPENCODE_API_KEY
@@ -330,8 +458,8 @@ def gemini_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
 def chat_json(system_prompt, user_prompt, temperature=None, max_tokens=None):
     """Route a chat request to the configured provider and extract JSON.
 
-    This is the only function callers should import -- it dispatches to either
-    LM Studio or Gemini based on LLM_PROVIDER in config.
+    This is the only function callers should import -- it dispatches to LM
+    Studio, Strata, Gemini, or OpenCode Zen based on LLM_PROVIDER in config.
     """
     if config.LLM_PROVIDER == 'gemini':
         temp = temperature if temperature is not None else config.GEMINI_TEMPERATURE
@@ -341,6 +469,10 @@ def chat_json(system_prompt, user_prompt, temperature=None, max_tokens=None):
         temp = temperature if temperature is not None else 0.2
         tokens = max_tokens if max_tokens is not None else config.LLM_MAX_TOKENS
         return opencode_chat(system_prompt, user_prompt, temp, tokens)
+    elif config.LLM_PROVIDER == 'strata':
+        temp = temperature if temperature is not None else 0.2
+        tokens = max_tokens if max_tokens is not None else config.LLM_MAX_TOKENS
+        return strata_chat(system_prompt, user_prompt, temp, tokens)
     else:
         temp = temperature if temperature is not None else 0.2
         tokens = max_tokens if max_tokens is not None else config.LLM_MAX_TOKENS

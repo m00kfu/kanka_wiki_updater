@@ -32,6 +32,14 @@ KANKA_BASE_URL = os.environ.get('KANKA_BASE_URL', 'https://api.kanka.io/1.0/')
 LMSTUDIO_BASE_URL = os.environ.get('LMSTUDIO_BASE_URL', 'http://localhost:1234/v1')
 LMSTUDIO_MODEL = os.environ.get('LMSTUDIO_MODEL', 'local-model')
 
+# Strata local server settings. Strata also exposes an OpenAI-compatible API.
+# Only used when LLM_PROVIDER == "strata".
+STRATA_BASE_URL = os.environ.get('STRATA_BASE_URL', 'http://localhost:8080/v1')
+# Leave empty to auto-detect the loaded model from the server's GET /v1/models.
+STRATA_MODEL = os.environ.get('STRATA_MODEL', '')
+# Optional: only needed when the Strata server was started with an API key.
+STRATA_API_KEY = os.environ.get('STRATA_API_KEY', '')
+
 # Comma-separated journal types to ingest (e.g. "Session,One Shot,Draft").
 # Leave empty or unset to fetch ALL journal types without filtering.
 # Falls back to the old SESSION_JOURNAL_TYPE name for backward compatibility.
@@ -57,7 +65,8 @@ LLM_MAX_TOKENS = int(os.environ.get('LLM_MAX_TOKENS', '4096'))
 # timeout errors consistently rather than occasionally.
 LLM_TIMEOUT_SECONDS = int(os.environ.get('LLM_TIMEOUT_SECONDS', '600'))
 
-# Which LLM provider to use: "lmstudio" (local server) or "gemini" (Google API).
+# Which LLM provider to use: "lmstudio" or "strata" (local OpenAI-compatible
+# servers), "gemini" (Google API), or "opencode" (OpenCode Zen).
 LLM_PROVIDER = os.environ.get('LLM_PROVIDER', 'lmstudio')
 
 # Gemini-specific settings. Only required when LLM_PROVIDER == "gemini".

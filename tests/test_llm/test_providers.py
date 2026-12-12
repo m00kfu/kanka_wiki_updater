@@ -10,6 +10,7 @@ from kanka_wiki_updater.llm.providers import (
     chat_json,
     gemini_chat,
     lmstudio_chat,
+    strata_chat,
 )
 
 
@@ -269,6 +270,181 @@ class TestLmStudioChat:
 
         result = lmstudio_chat('system prompt', 'user prompt')
         assert result == {'updated_entry': 'Test'}
+
+
+class TestStrataChat:
+    """Tests for the Strata provider (local OpenAI-compatible server)."""
+
+    @pytest.fixture(autouse=True)
+    def restore_strata_config(self):
+        import kanka_wiki_updater.core.config as config_mod
+        import kanka_wiki_updater.llm.providers as llm_mod
+
+        self._orig_base = config_mod.STRATA_BASE_URL
+        self._orig_model = config_mod.STRATA_MODEL
+        self._orig_key = config_mod.STRATA_API_KEY
+        self._orig_provider = config_mod.LLM_PROVIDER
+        llm_mod._strata_model_cache.clear()
+        yield
+        config_mod.STRATA_BASE_URL = self._orig_base
+        config_mod.STRATA_MODEL = self._orig_model
+        config_mod.STRATA_API_KEY = self._orig_key
+        config_mod.LLM_PROVIDER = self._orig_provider
+        llm_mod._strata_model_cache.clear()
+
+    @staticmethod
+    def _chat_response(content='{"updated_entry": "Test"}', finish_reason='stop'):
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            'choices': [
+                {
+                    'message': {'content': content},
+                    'finish_reason': finish_reason,
+                }
+            ],
+        }
+        return mock_response
+
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_strata_chat_success_with_explicit_model(self, mock_post):
+        """Successful Strata response returns parsed JSON; no auth header when keyless."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.STRATA_MODEL = 'my-local-model'
+        mock_post.return_value = self._chat_response()
+
+        result = strata_chat('system prompt', 'user prompt')
+        assert result == {'updated_entry': 'Test'}
+
+        headers = mock_post.call_args.kwargs.get('headers') or {}
+        assert 'Authorization' not in headers
+        sent = mock_post.call_args.kwargs['json']
+        assert sent['model'] == 'my-local-model'
+        assert sent['messages'][0] == {'role': 'system', 'content': 'system prompt'}
+
+    @patch('kanka_wiki_updater.llm.providers.requests.get')
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_strata_chat_autodetects_loaded_model(self, mock_post, mock_get):
+        """Without STRATA_MODEL, the loaded model is discovered via GET /v1/models."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.STRATA_MODEL = ''
+        mock_get_response = MagicMock()
+        mock_get_response.json.return_value = {
+            'data': [
+                {'id': 'not-loaded-model', 'status': {'value': 'unloaded'}},
+                {'id': 'qwen-loaded-model', 'status': {'value': 'loaded'}},
+            ],
+        }
+        mock_get.return_value = mock_get_response
+        mock_post.return_value = self._chat_response(content='{"updated_entry": "Auto"}')
+
+        result = strata_chat('system', 'user')
+        assert result == {'updated_entry': 'Auto'}
+        assert mock_post.call_args.kwargs['json']['model'] == 'qwen-loaded-model'
+
+        # Discovery is cached: a second call does not hit GET /v1/models again.
+        strata_chat('system', 'user')
+        assert mock_get.call_count == 1
+
+    @patch('kanka_wiki_updater.llm.providers.requests.get')
+    def test_strata_chat_autodetect_unreachable_server(self, mock_get):
+        """Discovery failure raises a helpful LLMError."""
+        import requests as requests_lib
+
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.STRATA_MODEL = ''
+        mock_get.side_effect = requests_lib.exceptions.ConnectionError('connection refused')
+
+        with pytest.raises(LLMError, match='Could not reach the Strata server'):
+            strata_chat('system', 'user')
+
+    @patch('kanka_wiki_updater.llm.providers.requests.get')
+    def test_strata_chat_autodetect_no_models(self, mock_get):
+        """Empty model list raises a helpful LLMError."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.STRATA_MODEL = ''
+        mock_get_response = MagicMock()
+        mock_get_response.json.return_value = {'data': []}
+        mock_get.return_value = mock_get_response
+
+        with pytest.raises(LLMError, match='returned no models'):
+            strata_chat('system', 'user')
+
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_strata_chat_sends_bearer_auth_when_key_set(self, mock_post):
+        """STRATA_API_KEY is sent as a Bearer token."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.STRATA_MODEL = 'my-local-model'
+        config_mod.STRATA_API_KEY = 'secret-key'
+        mock_post.return_value = self._chat_response(content='{"updated_entry": "Auth"}')
+
+        result = strata_chat('system', 'user')
+        assert result == {'updated_entry': 'Auth'}
+        headers = mock_post.call_args.kwargs.get('headers') or {}
+        assert headers.get('Authorization') == 'Bearer secret-key'
+
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_strata_chat_401_error(self, mock_post):
+        """A 401 response explains how to configure STRATA_API_KEY."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.STRATA_MODEL = 'my-local-model'
+        mock_response = MagicMock()
+        mock_response.status_code = 401
+        mock_post.return_value = mock_response
+
+        with pytest.raises(LLMError, match='STRATA_API_KEY'):
+            strata_chat('system', 'user')
+
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_strata_chat_connection_error(self, mock_post):
+        """Connection failure raises a helpful LLMError."""
+        import requests as requests_lib
+
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.STRATA_MODEL = 'my-local-model'
+        mock_post.side_effect = requests_lib.exceptions.ConnectionError('connection refused')
+
+        with pytest.raises(LLMError, match='Could not connect to the Strata server'):
+            strata_chat('system', 'user')
+
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_strata_chat_reasoning_model_empty_content(self, mock_post):
+        """Reasoning-only output with finish_reason=stop raises a helpful error."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.STRATA_MODEL = 'my-local-model'
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            'choices': [
+                {
+                    'message': {'content': '', 'reasoning_content': 'thinking...'},
+                    'finish_reason': 'stop',
+                }
+            ],
+        }
+        mock_post.return_value = mock_response
+
+        with pytest.raises(LLMError, match='reasoning text but no final answer'):
+            strata_chat('system', 'user')
+
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_dispatcher_routes_to_strata(self, mock_post):
+        """chat_json dispatches to strata_chat when LLM_PROVIDER=strata."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.LLM_PROVIDER = 'strata'
+        config_mod.STRATA_MODEL = 'my-local-model'
+        mock_post.return_value = self._chat_response(content='{"updated_entry": "Strata"}')
+
+        result = chat_json('system', 'user')
+        assert result == {'updated_entry': 'Strata'}
+        assert mock_post.call_args.args[0] == f'{config_mod.STRATA_BASE_URL}/chat/completions'
 
 
 class TestChatJsonDispatcher:
