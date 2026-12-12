@@ -544,8 +544,8 @@ function renderSyncContent(content) {
     html += '<div style="padding:40px 20px;text-align:center;color:var(--text-dim);font-size:13px;">' +
       '<p>Run the sync pipeline to scan journal entries and extract entity updates.</p>' +
       '<p style="margin-top:8px;font-size:12px;">Entities will appear here in real-time as they are processed.</p></div>';
-    html += appliedChangesSectionHtml();
     html += skippedEntitiesSectionHtml();
+    html += appliedChangesSectionHtml();
     content.innerHTML = html;
     return;
   }
@@ -631,8 +631,8 @@ function renderSyncContent(content) {
     html += '<div class="sync-empty-hint">Waiting for first entities...</div>';
   }
 
-  html += appliedChangesSectionHtml();
   html += skippedEntitiesSectionHtml();
+  html += appliedChangesSectionHtml();
 
   html += '</div>'; // close sync-progress-container
   content.innerHTML = html;
@@ -755,7 +755,7 @@ function skippedEntitiesSectionHtml() {
           '<div class="skipped-entity-meta">skipped ' + formatAppliedTimestamp(rows[k].updated_at) + '</div>' +
         '</div>' +
         '<button class="btn btn-secondary btn-regen-entity" onclick="regenerateSkippedEntity(\'' +
-          escapeJs(jn) + '\', \'' + escapeJs(rows[k].entity_name) + '\')">Regenerate</button>' +
+          escapeJs(jn) + '\', \'' + escapeJs(rows[k].entity_name) + '\', this)">Regenerate</button>' +
       '</div>';
     }
     html += '</div>';
@@ -764,9 +764,16 @@ function skippedEntitiesSectionHtml() {
   return html;
 }
 
-async function regenerateSkippedEntity(journalName, entityName) {
+async function regenerateSkippedEntity(journalName, entityName, btn) {
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="btn-spinner"></span>Regenerating\u2026';
+  }
   var result = await apiCall('/api/sync/regenerate-entity', 'POST', {journal: journalName, entity: entityName});
-  if (!result) return;
+  if (!result) {
+    _restoreRegenButton(btn);
+    return;
+  }
   if (result.ok && result.status === 'queued') {
     showToast('Proposal queued for ' + entityName + ' \u2014 see the New tab', 'success');
     loadSkippedEntities();
@@ -776,7 +783,14 @@ async function regenerateSkippedEntity(journalName, entityName) {
     loadSkippedEntities();
   } else {
     showToast('Regeneration failed: ' + (result.error || 'request error'), 'error');
+    _restoreRegenButton(btn);
   }
+}
+
+function _restoreRegenButton(btn) {
+  if (!btn) return;
+  btn.disabled = false;
+  btn.textContent = 'Regenerate';
 }
 
 async function revertJournal(journalKey) {
@@ -1098,7 +1112,7 @@ async function approveAll() {
   if (selectedIndex === null) return;
   if (editingField) await saveEdit();
   var oldIndex = selectedIndex;
-  showLoading('Approving all proposals...', 'This may take a moment while changes are synced to Kanka.');
+  showLoading('Approving proposal...', 'This may take a moment while changes are synced to Kanka.');
   apiCall('/api/proposals/' + selectedIndex + '/status', 'POST', {status: 'approved_all'})
     .then(async function(data) {
       hideLoading();
@@ -1125,7 +1139,7 @@ async function approveAll() {
           showToast('Kanka sync failed: ' + data.sync.message, 'error');
         }
       } else {
-        showToast('Approved all', 'success');
+        showToast('Proposal approved', 'success');
       }
     })
     .catch(function() { hideLoading(); });
@@ -1997,6 +2011,31 @@ function loadProposals() {
           proposals[pi] = match || serverMap[pKey][0];  // fallback to first for non-placeholders
         }
       }
+    }
+
+    // Append server proposals that have no local counterpart (e.g. ones
+    // created by entity regeneration while this page was open).  Without
+    // this, brand-new proposals only appear after a manual page refresh.
+    var localKeys = {};
+    for (var lk = 0; lk < proposals.length; lk++) {
+      localKeys[proposals[lk].entity_name.toLowerCase() + '::' + resolvePlaceholderJournal(proposals[lk])] = true;
+    }
+    for (var sj = 0; sj < proposalsData.length; sj++) {
+      var sp = proposalsData[sj];
+      var spKey = sp.entity_name.toLowerCase();
+      if (localKeys[spKey + '::' + sp.source_journal]) continue;
+      // Skip if an unresolved placeholder for the same entity exists —
+      // the server may still be catching up (SSE lags behind disk writes).
+      var hasPlaceholder = false;
+      for (var ph = 0; ph < proposals.length; ph++) {
+        if (proposals[ph]._sync_placeholder && proposals[ph].entity_name.toLowerCase() === spKey) {
+          hasPlaceholder = true;
+          break;
+        }
+      }
+      if (hasPlaceholder) continue;
+      proposals.push(sp);
+      localKeys[spKey + '::' + sp.source_journal] = true;
     }
 
     // Auto-expand journal groups for pending proposals on the 'new' tab.

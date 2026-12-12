@@ -932,3 +932,14 @@ ul.journal-children .proposal-item.active {
 .skipped-entity-info { flex: 1; min-width: 0; }
 .skipped-entity-name { font-size: var(--fs-sm); color: var(--text); }
 .skipped-entity-meta { font-size: var(--fs-xs); color: var(--text-dim); margin-top: 2px; }
+.btn-spinner {
+  display: inline-block;
+  width: 11px; height: 11px;
+  border: 2px solid var(--border);
+  border-top-color: var(--amber);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+  margin-right: 6px;
+  vertical-align: -1px;
+}
+.btn-regen-entity:disabled { opacity: 0.65; cursor: default; transform: none; }
