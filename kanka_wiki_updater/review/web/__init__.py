@@ -761,6 +761,223 @@ def create_app():
             )
         return jsonify({'active': bool(jobs), 'jobs': jobs})
 
+    @app.route('/api/sync/retry-journal', methods=['POST'])
+    def retry_journal():
+        """Re-run a single journal entry through the sync pipeline.
+
+        Useful when an entity in that journal had an error — runs only
+        that journal (bypasses the processed-journal filter) so the user
+        can fix transient LLM/API failures without re-running everything.
+        """
+        body = request.get_json()
+        journal_name = (body or {}).get('journal', '').strip()
+        if not journal_name:
+            return jsonify({'error': 'Missing journal name'}), 400
+
+        # Reset cancellation flag for this retry run
+        _sync_cancelled.clear()
+
+        progress = {}
+        emitter = _SSECallbackEmitter(None)
+
+        def on_entity_started(entity_name, journal_name_):
+            key = (journal_name_, entity_name)
+            with _sync_lock:
+                entry = progress.get(key, {})
+                entry['status'] = 'processing'
+                entry['_processed'] = True
+                progress[key] = entry
+            emitter.entity_progress('processing', name=entity_name, journal_name=journal_name_)
+
+        def on_llm_result(entity_name, journal_name_, ok, data):
+            key = (journal_name_, entity_name)
+            if isinstance(data, dict) and data.get('_no_proposal'):
+                status = 'skipped'
+                error_msg = None
+            elif not ok:
+                status = 'error'
+                error_msg = (data.get('_llm_error') or str(data)) if data else 'LLM call failed'
+            else:
+                status = 'done'
+                error_msg = None
+            with _sync_lock:
+                entry = progress.get(key, {})
+                entry['status'] = status
+                if error_msg:
+                    entry['error_message'] = error_msg
+                progress[key] = entry
+            emitter.entity_progress(
+                status,
+                name=entity_name,
+                journal_name=journal_name_,
+                error_message=error_msg,
+            )
+
+        def on_proposal_queued(proposal):
+            emitter.proposal_pushed({
+                'type': proposal.get('proposal_type', 'update'),
+                'name': proposal.get('entity_name', ''),
+                'kind': proposal.get('entity_kind', ''),
+                'suggested_type': proposal.get('suggested_type', ''),
+                'status': 'pending',
+                'journal': journal_name,
+            })
+
+        def on_new_entity_suggestion(suggestion, jn):
+            key = (jn, suggestion.get('entity_name', ''))
+            with _sync_lock:
+                entry = progress.get(key, {})
+                entry['status'] = 'done'
+                entry['_new_entity_queued'] = True
+                progress[key] = entry
+            emitter.proposal_pushed({
+                'type': suggestion.get('proposal_type', 'new_entity'),
+                'name': suggestion.get('entity_name', ''),
+                'kind': suggestion.get('suggested_type', ''),
+                'suggested_type': suggestion.get('suggested_type', ''),
+                'status': 'pending',
+                'journal': jn,
+            })
+
+        def on_journal_completed(jn, entities_processed, suggestions_count):
+            keys_to_done = []
+            with _sync_lock:
+                for key in list(progress.keys()):
+                    if key[0] == jn and progress[key]['status'] in ('pending', 'processing'):
+                        entry = progress[key]
+                        entry['status'] = 'done'
+                        keys_to_done.append(key)
+            for key in keys_to_done:
+                emitter.entity_progress('done', name=key[1], journal_name=jn)
+
+        callbacks = {
+            'entity_started': on_entity_started,
+            'llm_result': on_llm_result,
+            'proposal_queued': on_proposal_queued,
+            'new_entity_suggestion': on_new_entity_suggestion,
+            'journal_completed': on_journal_completed,
+            'sync_started': lambda total_journals, est: emitter.status_change('running'),
+            'sync_completed': lambda tp, tne: None,
+            'journal_entities_discovered': lambda jn, names: None,
+        }
+
+        def _retry_thread():
+            try:
+                client = KankaClient()
+                # Import here to avoid circular imports at module level
+                from kanka_wiki_updater.sync.ingest_journal import (
+                    build_entity_index,
+                    find_mentioned_entities,
+                    propose_new_entities,
+                    propose_update,
+                    RelationTypeTracker,
+                    _build_journal_url,
+                )
+                index = build_entity_index(client)
+                known_names = set(index.keys())
+                tracker = RelationTypeTracker()
+                tracker.load()
+
+                journal_data = None
+                for j in client.get_journals(
+                    since=_state.get_last_sync(),
+                    journal_types=pkg_config.SESSION_JOURNAL_TYPES or None,
+                ):
+                    if j.get('name') == journal_name:
+                        journal_data = j
+                        break
+
+                if journal_data is None:
+                    emitter.status_change('error')
+                    return
+
+                # Emit discovery for all entities in this journal
+                mentioned = find_mentioned_entities(journal_data.get('entry', ''), index)
+                new_candidates = propose_new_entities(journal_data, known_names)
+                entity_names = [c['entity_name'] for c in new_candidates] + [
+                    index[eid]['name'] for eid in mentioned if eid in index
+                ]
+                callbacks['journal_entities_discovered'](journal_name, entity_names)
+
+                # New entities first
+                journal_entity_count = 0
+                if new_candidates:
+                    for candidate in new_candidates:
+                        _state.append_to_queue([candidate])
+                        known_names.add(candidate['entity_name'])
+                        callbacks['new_entity_suggestion'](candidate, journal_name)
+                        callbacks['llm_result'](candidate['entity_name'], journal_name, True, candidate)
+
+                # Existing entities
+                for eid in mentioned:
+                    if _sync_cancelled.is_set():
+                        break
+                    try:
+                        entity = index[eid]
+                    except KeyError:
+                        continue
+                    callbacks['entity_started'](entity['name'], journal_name)
+                    try:
+                        proposal = propose_update(eid, entity, journal_data, index, relation_tracker=tracker)
+                    except Exception as exc:
+                        print(f'  ! Error processing {entity["name"]}: {exc}', file=sys.stderr)
+                        proposal = {'_llm_error': str(exc)}
+
+                    if isinstance(proposal, dict) and 'proposal_type' in proposal:
+                        _state.append_to_queue([proposal])
+                        callbacks['proposal_queued'](proposal)
+                        journal_entity_count += 1
+                        callbacks['llm_result'](entity['name'], journal_name, True, proposal)
+                    elif isinstance(proposal, dict) and '_llm_error' in proposal:
+                        error_proposal = {
+                            'proposal_type': 'update',
+                            'entity_id': eid,
+                            'entity_kind': entity['kind'],
+                            'entity_local_id': entity['local_id'],
+                            'entity_name': entity['name'],
+                            'source_journal': journal_name,
+                            '_journal_id': journal_data['id'],
+                            '_source_journal_url': _build_journal_url(journal_data['id']),
+                            'previous_entry': entity['entry'] or '',
+                            'proposed_entry': '',
+                            'change_summary': '',
+                            'relation_changes': [],
+                            'uncertain': [],
+                            'truncated': False,
+                            '_llm_error': proposal['_llm_error'],
+                            'status': 'pending',
+                        }
+                        _state.append_to_queue([error_proposal])
+                        callbacks['proposal_queued'](error_proposal)
+                        journal_entity_count += 1
+                        callbacks['llm_result'](entity['name'], journal_name, False, proposal)
+                    else:
+                        callbacks['llm_result'](entity['name'], journal_name, True, {'_no_proposal': True})
+
+                callbacks['journal_completed'](journal_name, journal_entity_count, len(new_candidates))
+                emitter.status_change('completed')
+            except Exception as exc:
+                print(f'[RETRY ERROR] {exc}', file=sys.stderr)
+                import traceback
+                traceback.print_exc(file=sys.stderr)
+                emitter.status_change('error')
+
+        thread = threading.Thread(target=_retry_thread, daemon=True)
+        thread.start()
+
+        buffer = deque(maxlen=500)
+        job_id = f'retry-{journal_name}'
+        with _sync_lock:
+            _sync_jobs[job_id] = {
+                'status': 'running',
+                'started_at': time.time(),
+                'finished_at': None,
+                'progress': progress,
+                'buffer': buffer,
+            }
+
+        return jsonify({'job_id': job_id, 'status': 'running'})
+
     return app
 
 

@@ -710,6 +710,38 @@ kbd {
 .entity-card.status-skipped    { color: var(--text-dim); opacity: 0.55; }
 .entity-card.status-error      { color: var(--red); cursor: default; }
 
+/* Retry buttons */
+.btn-retry-entity {
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: transparent;
+  border: 1px solid var(--red);
+  color: var(--red);
+  cursor: pointer;
+  transition: all 0.12s;
+  line-height: 1;
+}
+.btn-retry-entity:hover {
+  background: rgba(212,96,90,.12);
+  transform: scale(1.1);
+}
+
+.btn-retry-journal {
+  font-size: var(--fs-xs); /* 12px */
+  padding: 3px 10px;
+  border-radius: 4px;
+  background: transparent;
+  border: 1px solid var(--amber);
+  color: var(--amber);
+  cursor: pointer;
+  transition: all 0.12s;
+  line-height: 1;
+}
+.btn-retry-journal:hover {
+  background: rgba(196,136,58,.12);
+}
+
 /* Inline error indicator & expandable detail */
 .error-indicator {
   font-size: var(--fs-xs); /* 12px */

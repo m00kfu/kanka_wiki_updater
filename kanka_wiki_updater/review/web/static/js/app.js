@@ -9,6 +9,7 @@ let diffViewMode = 'unified'; // or 'side-by-side'
 let currentSyncJob = null; // {job_id, status}
 let syncEventSource = null; // EventSource reference for proper cleanup
 let _syncEnded = false;     // guard: prevent auto-reconnect after 'end' event
+let retryEventSource = null; // EventSource for journal retry SSE
 
 // ── Relation type autocomplete state ───────────────────────
 var knownRelationTypes = [];   // global cache for autocomplete
@@ -572,10 +573,22 @@ function renderSyncContent(content) {
       if (entities[eIdx].status === 'done') doneCount++;
     }
 
+    // Check if any entity in this journal has an error
+    var hasError = false;
+    for (var eIdx2 = 0; eIdx2 < entities.length; eIdx2++) {
+      if (entities[eIdx2].error_message && entities[eIdx2].status === 'error') {
+        hasError = true;
+        break;
+      }
+    }
+
     html += '<div class="journal-group">' +
       '<div class="journal-group-header">&#128203; ' + escapeJsHtml(journalName) +
-        '<span class="group-progress">(' + entities.length + ' entity' + (entities.length !== 1 ? 'ies' : '') + ', ' + doneCount + '/' + entities.length + ' done)</span>' +
-      '</div>' +
+        '<span class="group-progress">(' + entities.length + ' entity' + (entities.length !== 1 ? 'ies' : '') + ', ' + doneCount + '/' + entities.length + ' done)</span>';
+    if (hasError) {
+      html += ' <button class="btn btn-retry-journal" onclick="retryJournal(\'' + escapeJs(journalName) + '\')" title="Re-run sync for this journal">&#8635; Re-sync</button>';
+    }
+    html += '</div>' +
       '<div class="entity-cards">';
 
     for (var e = 0; e < entities.length; e++) {
@@ -595,8 +608,14 @@ function renderSyncContent(content) {
 
       html += '<div class="entity-card status-' + ent.status + '">' +
           '<span class="entity-icon">' + icon + '</span>' +
-          escapeJsHtml(ent.name) + errorHtml +
-        '</div>';
+          escapeJsHtml(ent.name) + errorHtml;
+
+      // Show re-sync button for entities with errors
+      if (ent.error_message && ent.status === 'error') {
+        html += ' <button class="btn btn-retry-entity" onclick="retryJournal(\'' + escapeJs(journalName) + '\')" title="Re-run sync for this journal">&#8635;</button>';
+      }
+
+      html += '</div>';
     }
 
     html += '</div></div>'; // close entity-cards, journal-group
@@ -1405,6 +1424,101 @@ function toggleErrorDetail(e) {
 function closeErrorDetail(errId) {
   var detail = document.getElementById(errId);
   if (detail) detail.style.display = 'none';
+}
+
+// ── Journal retry (re-run a single journal through the pipeline) ───────────
+
+async function retryJournal(journalName) {
+  if (!confirm('Re-run sync for "' + journalName + '"?\nThis will re-process all entities in this journal.')) return;
+
+  // Close any existing retry SSE connection
+  if (retryEventSource) {
+    retryEventSource.close();
+    retryEventSource = null;
+  }
+
+  showLoading('Re-syncing journal...', 'Processing: ' + journalName);
+
+  var result = await apiCall('/api/sync/retry-journal', 'POST', {journal: journalName});
+  if (!result || !result.job_id) {
+    hideLoading();
+    showToast('Failed to start retry', 'error');
+    return;
+  }
+
+  // Connect to SSE stream for this retry job
+  retryEventSource = new EventSource('/api/sync/output?job_id=' + encodeURIComponent(result.job_id));
+
+  retryEventSource.addEventListener('entity_progress', function(e) {
+    var data;
+    try { data = JSON.parse(e.data); } catch (_) { return; }
+    if (!data.name || !data.journal_name) return;
+    _addJournalGroup(data.journal_name);
+    var key = data.journal_name + '::' + data.name;
+    syncEntities[key] = {
+      name: data.name,
+      journal_name: data.journal_name,
+      status: data.status || 'processing',
+      error_message: data.error_message || null,
+    };
+    _renderSyncContent();
+  });
+
+  retryEventSource.addEventListener('proposal_pushed', function(e) {
+    var data;
+    try { data = JSON.parse(e.data); } catch (_) { return; }
+    if (!data.name || !data.type) return;
+    // Update proposals list in background
+    loadProposals();
+  });
+
+  retryEventSource.addEventListener('status_change', function(e) {
+    var data;
+    try { data = JSON.parse(e.data); } catch (_) { return; }
+    if (data.status === 'running') {
+      // Update badge in-place
+      var header = document.querySelector('.sync-header');
+      if (header) {
+        var badge = header.querySelector('.sync-status-badge');
+        if (badge) {
+          badge.className = 'sync-status-badge running';
+          badge.innerHTML = '<span class="badge-dot"></span> RUNNING';
+        }
+      }
+    } else if (data.status === 'completed' || data.status === 'error') {
+      stopElapsedTimer();
+      var header = document.querySelector('.sync-header');
+      if (header) {
+        var badge = header.querySelector('.sync-status-badge');
+        if (badge) {
+          badge.className = 'sync-status-badge ' + data.status;
+          badge.innerHTML = '<span class="badge-dot"></span> ' + data.status.toUpperCase();
+        }
+      }
+    }
+  });
+
+  retryEventSource.addEventListener('end', function() {
+    if (retryEventSource) {
+      retryEventSource.close();
+      retryEventSource = null;
+    }
+    hideLoading();
+    _renderSyncContent();
+    // Refresh proposals from server to pick up any new ones
+    loadProposals();
+    showToast('Journal re-sync complete', 'success');
+  });
+
+  retryEventSource.onerror = function() {
+    if (retryEventSource) {
+      retryEventSource.close();
+      retryEventSource = null;
+    }
+    hideLoading();
+    _renderSyncContent();
+    showToast('Connection lost during re-sync', 'error');
+  };
 }
 
 // ── Sync pipeline runner (typed SSE dispatch) ─────────────
