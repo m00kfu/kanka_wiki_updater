@@ -1,5 +1,7 @@
 # Plan: Editable Relation Types with Autocomplete
 
+> **Status:** ✅ Shipped (verified in code + test suite, archived 2026-12-12)
+
 ## Overview
 
 Replace plain-text relation type display in existing cards and the "add new" form with `<input>` + `<datalist>` autocomplete widgets, fed by `GET /api/known-relation-types`. When a user types a value not in the known list, it's auto-registered via `POST /api/known-relation-types` on save.

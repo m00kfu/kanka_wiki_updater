@@ -1,5 +1,7 @@
 # Plan: Regenerate proposals for skipped entities
 
+> **Status:** ✅ Shipped (verified in code + test suite, archived 2026-12-12)
+
 ## Context
 
 In the latest journal sync, two characters (Hulda, Wigluf) were **skipped**: the LLM

@@ -1,8 +1,10 @@
 # Plan: journal revert should force a true re-sync
 
+> **Status:** ✅ Shipped (verified in code + test suite, archived 2026-12-12)
+
 ## Context
 
-The journal-granularity revert (plan/revert-from-ui.md, shipped) currently ends a revert by
+The journal-granularity revert (2026-12-12-revert-from-ui.md, shipped) currently ends a revert by
 moving the journal's **applied** proposals back to `pending` ("New" tab) for re-approval. The
 proposals are then stale artifacts of the old LLM run: they carry the old `previous_entry`, old
 relations, and were generated against a pre-revert understanding of the journal.
