@@ -1,7 +1,7 @@
 # Kanka Wiki Updater
 
 Reads new session-note journals from your Kanka campaign, asks a local LLM
-(via LM Studio, Google Gemini, or OpenCode Zen) to propose updated character/location synopses and
+(via LM Studio, Strata, Google Gemini, or OpenCode Zen) to propose updated character/location synopses and
 relationship changes, and queues those proposals for you to review before
 anything is published back to the wiki.
 
@@ -11,22 +11,23 @@ anything is published back to the wiki.
    out which characters/locations each one mentions (via Kanka's
    `[entity:N]` link syntax, with a fuzzy name-match fallback for plain
    prose mentions), and asks the LLM to propose an updated synopsis +
-   relationship changes for each one mentioned. Proposals are written to
-   `pending_changes.json` in the data directory (default:
-   `~/.local/share/kanka_wiki_updater/`, configurable via `DATA_DIR`) —
-   **nothing is sent to Kanka yet**.
+   relationship changes for each one mentioned. Proposals are stored in the
+   SQLite database in the data directory (default:
+   `~/.local/share/kanka_wiki_updater/kanka_wiki_updater.db`, configurable via `DATA_DIR`)
+   — **nothing is sent to Kanka yet**.
 2. `kanka_wiki_updater/review/web/` serves the review UI (template + static assets under `review/web/templates/` and `review/web/static/`) where you can
    approve, reject, or edit them inline. New-entity suggestions
    (proper nouns mentioned in a session note that don't match any existing
    character/location) are reviewed first, so approving one makes it
    available as a relation target for proposals reviewed right after it.
    Approved changes are PATCHed/POSTed to Kanka immediately.
-3. `kanka_wiki_updater/cli/revert.py` undoes everything applied to Kanka in its most recent
-   review run, in reverse order — restoring synopses, undoing relation
-   create/update/delete actions, and deleting any newly-created entity
-   (after first undoing anything that pointed at it).
+3. `kanka_wiki_updater/cli/revert.py` undoes applied changes in reverse order — restoring synopses, undoing relation
+   create/update/delete actions, and deleting any newly-created entity (after first undoing anything that pointed at it).
+   By default it undoes the single most recent unreverted batch; with `--journal <id-or-title>` it undoes *every*
+   unreverted change from one journal, deletes that journal's queued proposals, and un-marks the journal as processed
+   so the next sync regenerates genuinely fresh proposals for it.
 4. `kanka_wiki_updater/cli/reset_to_first.py` performs a nuclear undo: resets all entities back to their
-   earliest recorded `previous_entry` from the pending queue.
+   earliest recorded `previous_entry`, preserving the verbatim `previous_entry_full` so citation tags survive.
 
 ## Setup
 
@@ -49,7 +50,8 @@ From the project root:
 ```bash
 python -m kanka_wiki_updater.review.web       # web-based review UI at http://127.0.0.1:5555 (includes sync trigger)
 python -m kanka_wiki_updater.cli revert       # undo the most recent review run, if needed
-python -m kanka_wiki_updater.cli reset        # nuclear undo to first recorded state (--dry-run)
+python -m kanka_wiki_updater.cli revert --journal "2026-07-25 - Too Many Cooks"   # undo one journal's changes + re-sync it
+python -m kanka_wiki_updater.cli reset -y     # nuclear undo to first recorded state (auto-confirms)
 ```
 
 Or install the package and use the CLI entry point:
@@ -62,20 +64,22 @@ kanka-wiki-updater reset
 
 Run `review.web` after each session — click **Sync** in the Sync tab to fetch new journals,
 generate proposals, and queue them for review. It only looks at journals updated since the last run
-(tracked in `sync_state.json` in the data directory), so it's safe to run repeatedly without
+(tracked in the database's `meta` table), so it's safe to run repeatedly without
 reprocessing old notes.
 
-The web review UI (`review_web`) offers a three-tab interface:
-- **New** — new-entity suggestions reviewed first (so approving one makes it available as a relation target for subsequent proposals), then pending updates
+The web review UI (`review.web`) offers a three-tab interface:
+- **New** — journal-tree grouping; new-entity suggestions reviewed first (so approving one makes it available as a relation target for subsequent proposals), then pending updates
 - **Reviewed** — applied and rejected proposals, with diff view (unified or side-by-side)
-- **Sync** — run the sync pipeline from the browser with live SSE output streaming, per-entity progress tracking, and cancel support
+- **Sync** — run the sync pipeline from the browser with live SSE output streaming, per-entity progress tracking, cancel support, per-journal retry, and an **Applied changes** panel for journal-granularity revert (with cross-journal conflict warnings)
 
 Keyboard shortcuts: `n`/`p` navigate proposals, `e` edit synopsis, `a` approve all, `s` approve synopsis only, `r` reject, `g` regenerate, `q` close tab.
 
 If a review run published something you didn't mean to (or you just want
-to compare before/after), `revert` will show you exactly what that run
-changed and ask for confirmation before undoing all of it. It only goes back
-one run, and won't redo something already reverted — see the docstring at
+to compare before/after), revert will show you exactly what changed and ask for
+confirmation before undoing it. The default scope is the most recent unreverted
+batch; `--journal` (or the Sync tab's Applied changes panel) reverts every
+unreverted change from one journal and queues it for a fresh re-sync. It won't
+redo something already reverted — see the docstring at
 the top of `revert.py` for the exact rules and limitations.
 
 The web review UI includes a **regenerate** button on truncated or uncertain
@@ -98,19 +102,23 @@ proposals as "Synopsis Only" (syncs just the synopsis without relation changes).
   intentionally conservative; tune `threshold` there if it's over- or
   under-matching.
 - **LLM provider**: defaults to LM Studio (local OpenAI-compatible server).
-  Set `LMSTUDIO_MODEL` for LM Studio, set `LLM_PROVIDER=gemini` plus
+  Set `LMSTUDIO_MODEL` for LM Studio, set `LLM_PROVIDER=strata` plus `STRATA_BASE_URL` (the `/v1` URL
+  Strata prints on startup) for a local Strata server, set `LLM_PROVIDER=gemini` plus
   `GEMINI_API_KEY` + `GEMINI_MODEL` in `.env` to use Google Gemini, or set
   `LLM_PROVIDER=opencode` plus `OPENCODE_API_KEY` (+ optional `OPENCODE_MODEL`) for OpenCode Zen.
   Provider logic lives in `llm/providers.py`. If you see JSON parsing failures, try a model that's
   better at structured output, or lower `temperature`. The web UI also supports regenerating truncated proposals (click the regenerate button to re-run through the LLM with 2× token budget).
+  Every LLM call logs its real token usage to stderr (`[llm] provider=... prompt_tokens=... completion_tokens=... finish_reason=...`) — use it to size `LLM_MAX_TOKENS`.
 - **Sync cancellation**: during a sync run from the web UI, click "Cancel" to stop processing
   further journals. In-flight LLM calls will complete but subsequent journals won't start.
 - **Relation types**: the project ships with a built-in list of common
   relation labels (`sync/relation_types.py`). On first run it seeds these
-  from defaults; approved new types are persisted in
-  `data/known_relation_types.json` and used for fuzzy matching when the LLM
+  from defaults; approved new types are persisted in the database's
+  `known_relation_types` table and used for fuzzy matching when the LLM
   proposes an unfamiliar label. The review UI highlights unknown types with
   suggestions.
+- **Synopsis-only mode**: set `GENERATE_RELATIONS=false` in `.env` to skip
+  relation extraction entirely (synopses only).
 - **Starting attitudes**: `sync/default_attitudes.py` provides suggested
   starting attitude values (−80 to +85) per relation type, which guide the
   LLM when creating brand-new relations. You can edit this file to adjust

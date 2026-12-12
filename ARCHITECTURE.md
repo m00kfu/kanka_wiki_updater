@@ -1,6 +1,6 @@
 # Architecture — Kanka Wiki Updater
 
-> Code Intelligence Graph: **932 nodes | 1,565 edges | 41 clusters | 45 execution flows**
+> Code Intelligence Graph: **1449 symbols | 3381 relationships | 125 execution flows**
 
 ## Overview
 
@@ -8,125 +8,138 @@ This tool automates the maintenance of a [Kanka](https://kanka.io) RPG campaign 
 
 ```
 ┌──────────────┐    ┌───────────────┐    ┌──────────────┐    ┌──────────────┐
-│  ingest/     │───▶│   review_web  │───▶│  kanka_client│───▶│ KANKA API    │
-│  sync engine │    │ Flask UI :5555│    │              │    │ v1           │
-│ propose      │◀───│ approve/reject│◀───│ HTTP wrapper │    └──────────────┘
-│ changes to   │    └───────┬───────┘    └──────────────┘               ▲
-│ pending_     │         apply                                          │
-│ changes.json │                                              revert  ▼
-└───────┬──────┘                                                    ┌──────────┐
-        │                                                           │ revert.py│
-        └──────────────────────────────────────────────────────────▶│          │
-                                                                    └──────────┘
+│  sync/       │───▶│  review/web/  │───▶│ kanka_client │───▶│ KANKA API    │
+│  ingest      │    │  Flask UI :5555│   │              │    │ v1           │
+│  proposes    │◀───│ approve/reject│◀───│ HTTP wrapper │    └──────────────┘
+│  changes     │    └───────┬───────┘    └──────────────┘               ▲
+│             │         apply                                          │
+│  SQLite DB  │                                              revert     │
+│  proposals  │                                                    ▼    │
+└──────┬───────┘    ┌──────────────┐    ┌──────────────┐    ┌──────────┐
+       │            │  applied-log │───▶│  cli/revert  │───▶│ Kanka    │
+       └───────────▶│  (SQLite)    │    │  batch/journal│   │          │
+                    └──────────────┘    └──────────────┘    └──────────┘
 ```
 
-**Core principle: nothing auto-publishes.** The sync pipeline writes proposals to `data/pending_changes.json`. Changes reach Kanka only through `review_web.py` (web UI) or `sync_engine.apply_proposal()` after human approval. A separate `revert.py` tool undoes the most recent unreverted batch, and `reset_to_first.py` provides a nuclear undo to first recorded state.
+**Core principle: nothing auto-publishes.** The sync pipeline writes proposals to the SQLite `proposals` table. Changes reach Kanka only through `review/web/` (web UI) or `sync_engine.apply_proposal()` after human approval. `cli/revert.py` undoes the most recent unreverted batch — or every unreverted change from one journal — and `cli/reset_to_first.py` provides a nuclear undo to first recorded state.
 
 ## Functional Areas
 
-### 1. Configuration — `config.py`
-Loads `.env` settings: required `KANKA_TOKEN`, `KANKA_CAMPAIGN_ID`; optional `LMSTUDIO_MODEL`, rate limits, batch size, LLM timeout/token budget. Uses `python-dotenv`.
+### 1. Configuration — `core/config.py`
+Loads `.env` settings (via `python-dotenv`): required `KANKA_TOKEN`, `KANKA_CAMPAIGN_ID`. Optional: `DATA_DIR` (default `~/.local/share/kanka_wiki_updater`), `SESSION_JOURNAL_TYPES` (comma-separated journal type filter), `GENERATE_RELATIONS` (false = synopsis-only mode), `JOURNAL_BATCH_LIMIT`, `KANKA_REQUEST_INTERVAL`, `LLM_PROVIDER` + per-provider settings, `LLM_MAX_TOKENS`, `LLM_TIMEOUT_SECONDS`.
 
-### 2. Kanka API Client — `kanka_client.py`
-Thin HTTP wrapper around Kanka API v1. Exposes a `KankaClient` class with methods for fetching characters, locations, relations, and journal entries. Throttles requests (~1/2s default).
+### 2. Database — `core/db.py` + `core/state.py`
+All state lives in one SQLite database at `{DATA_DIR}/kanka_wiki_updater.db` with six tables:
 
-### 3. Entity Mentions — `mentions.py`
+| Table | Contents |
+|---|---|
+| `proposals` | The pending review queue (proposal JSON payloads + status) |
+| `tree_state` | Journal-tree expansion state for the New tab UI |
+| `meta` | Key/value metadata incl. sync cursor and `schema_version` |
+| `applied_batches` | Audit log of applied changes (run_id, timestamp, entries JSON, reverted flag) |
+| `processed_journals` | Idempotency guard: journal IDs already ingested |
+| `known_relation_types` | Approved relation type labels for autocomplete/fuzzy matching |
+
+- **`db.py`** — connection lifecycle: `connect()`, `init_db()` (schema + version seed), `reset_db()` (drops all six tables), `transaction()`, `close_all()`. Schema is initialized on web server startup.
+- **`state.py`** — state API: sync cursor (`get_last_sync`/`set_last_sync`), queue (`load_queue`, `save_queue`, `update_queue`, `append_to_queue`), applied-log (`log_applied_batch`, `get_last_applied_batch`, `get_applied_batches`, `mark_batch_reverted`), processed journals (`mark_journal_processed`, `unmark_journal_processed`, `get_processed_journal_ids`).
+
+### 3. Kanka API Client — `core/kanka_client.py`
+Thin HTTP wrapper around Kanka API v1. `KankaClient` methods for characters, locations, organizations, creatures, relations, and journals; `create_organization` for new-entity proposals. Throttles requests (~1/2.1s default).
+
+### 4. Entity Mentions — `core/mentions.py`
 Entity resolution utilities:
 - **`strip_html()`** — strips HTML tags from synopsis text
 - **`linked_entity_ids()`** — parses `[entity:N]` wiki links in text
 - **`fuzzy_name_matches()`** — plain-text names that match known entities (first-word matching)
 - **`find_unlinked_mentions()`** — detects unlinked plain-text mentions as warnings
 - **`auto_link_entry()`** / **`add_missing_entity_tags()`** — auto-link entity names in proposed text
+- **`normalize_text()`** — whitespace/accent normalization used for comparison and revert-chain validation
 
-### 4. Progress Tracking — `progress.py`
+### 5. Progress Tracking — `core/progress.py`
 In-memory tracker with Unicode progress bar using `\r` carriage return for in-place terminal updates (disabled on Windows).
 
-### 5. LLM Integration — `llm_client.py`, `llm_providers.py`
-- **`llm_client.py`** re-exports `chat_json(prompt)` as a convenience entry point
-- **`llm_providers.py`** provides provider implementations: `lmstudio_chat()` for LM Studio's OpenAI-compatible server, `gemini_chat()` for Google Gemini, and `opencode_chat()` for OpenCode Zen. The dispatcher `chat_json()` routes based on the `LLM_PROVIDER` env var (choices: `"lmstudio"`, `"gemini"`, `"opencode"`). Parses JSON output with `json_repair` fallback.
+### 6. LLM Integration — `llm/client.py`, `llm/providers.py`
+- **`llm/client.py`** re-exports `chat_json(prompt)` as a convenience entry point
+- **`llm/providers.py`** provides provider implementations: `lmstudio_chat()` (LM Studio's OpenAI-compatible server), `strata_chat()` (local Strata server, model auto-detection via `GET /v1/models`), `gemini_chat()` (Google Gemini), and `opencode_chat()` (OpenCode Zen). The dispatcher `chat_json()` routes based on the `LLM_PROVIDER` env var (`"lmstudio"`, `"strata"`, `"gemini"`, `"opencode"`). Parses JSON output with `json_repair` fallback (`_extract_json`), detects truncated responses (`_looks_truncated`), and logs real per-call token usage to stderr (`_log_usage`).
 
-### 6. Synopsis Generation — `synopsis_generator.py`
-Shared LLM-driven synopsis generation used by both ingest_journal and review_web:
+### 7. Synopsis Generation — `sync/synopsis_generator.py`
+Shared LLM-driven synopsis generation used by both ingest_journal and the review UI:
 - **`build_synopsis_proposal()`** — core function: builds prompts, calls the LLM, parses response, normalises paragraphs, deduplicates journal tags, injects `<i>` italics into citation tags
 - **`propose_update()`** — thin wrapper for ingest_journal compatibility
-- **`build_entity_index()`** — one-pass index of all characters/locations/organizations/creatures keyed by entity_id (shared with review_web)
+- **`build_entity_index()`** — one-pass index of all characters/locations/organizations/creatures keyed by entity_id
 - **`relation_summary()`** — human-readable relation summary for LLM prompts
-- **`_annotate_journals()`** / **`_normalize_proposed()`** / **`_deduplicate_journal_tags()`** / **`_inject_journal_italics()`** — internal helpers
+- **`JOURNAL_LINK_RE`** — regex for `[journal:N|...]` citation tags (shared with revert/backfill logic)
 - **`_is_known_entity()`** — filters false-positive new-entity suggestions (accent-insensitive, substring/fuzzy matching)
 
-### 7. Prompt Templates — `prompts.py`
+### 8. Prompt Templates — `core/prompts.py`
 System and user prompt templates for synopsis updates and new-entity detection. Strict JSON schema enforcement: no markdown fences, escaped quotes/backslashes. Preserves `[entity:N]` wiki link tokens character-for-character.
 
-### 8. Ingest Engine — `ingest_journal.py` (shared core)
-The shared ingestion logic used by both CLI and web backends. Orchestrates the full fetch→analyze→propose cycle:
+### 9. Ingest Engine — `sync/ingest_journal.py`
+The shared ingestion core (backend only — never run directly). Orchestrates the full fetch→analyze→propose cycle:
 
-1. **`build_entity_index()`** — gathers all known characters/locations + their current synopses and relations into an in-memory index
+1. **`build_entity_index()`** — gathers all known entities + their current synopses and relations into an in-memory index
 2. Fetches journals since last sync cursor via `KankaClient.get_journals()`
 3. **`find_mentioned_entities()`** — parses `[entity:N]` links + fuzzy name matches per journal
-4. For each mentioned entity, calls the LLM through **`propose_update()`** to generate a revised synopsis and relation changes
+4. For each mentioned entity, calls the LLM through **`propose_update()`** to generate a revised synopsis and relation changes (skipped entirely in `GENERATE_RELATIONS=false` mode)
 5. Applies relation changes locally so subsequent journals see updated drafts (**"memory index"** carry-forward)
 6. Identifies new entities via **`propose_new_entities()`**
-7. Writes all proposals to `data/pending_changes.json`
+7. Appends all proposals to the SQLite `proposals` table
 
-Idempotent: tracks processed journal IDs in `data/processed_journals.json`. Uses pluggable callbacks for progress reporting.
+Idempotent: tracks processed journal IDs in the `processed_journals` table. Uses pluggable callbacks for progress reporting.
 
-### 9. Sync Orchestrator — `sync_orchestrator.py` (job lifecycle)
-Manages sync job lifecycle for background execution (used by web UI). Provides:
+### 10. Sync Orchestrator — `sync/sync_orchestrator.py` (job lifecycle)
+Manages sync job lifecycle for background execution (used by web UI):
 - **`start_sync(callbacks, cancelled_event, limit)`** — runs ingest in a daemon thread, returns a job ID
 - **`cancel_sync(job_id)`** — marks a running job as cancelled
 - **`get_job_status(job_id)`** / **`list_jobs()`** — query job status and progress
-- Thread-safe job state protected by `_lock`; per-job entity progress tracking via `_set_entity_status()`
+- Thread-safe job state protected by `_lock`; per-job entity progress tracking
 
-### 10. Sync Engine — `sync_engine.py` (apply to Kanka)
+### 11. Sync Engine — `sync/sync_engine.py` (apply to Kanka)
 Business logic for pushing proposals back to the Kanka API:
 - **`resolve_entity(client, name, entity_index_cache)`** — resolves an entity name to its ID via wiki-link parsing, exact match, substring match, or fuzzy matching
-- **`build_entity_index(client)`** — one-pass index of characters + locations keyed by `entity_id`
-- **`apply_proposal(client, proposal, entity_index_cache)`** — applies a single proposal: creates new entities (character/location/organization/creature), updates synopsis text, and handles relation create/update/delete with conflict detection for reverse-direction duplicates
+- **`build_entity_index(client)`** — one-pass index keyed by `entity_id`
+- **`apply_proposal(client, proposal, entity_index_cache)`** — applies a single proposal: creates new entities (character/location/organization/creature), updates synopsis text, and handles relation create/update/delete with conflict detection for reverse-direction duplicates. Records `relation_results` (including the actual relation owner for reciprocals) and `created_*` keys on applied entries so batches are fully revertible.
 
-### 11. Sync Events — `sync_events.py` (event type constants)
-Defines the contract between any frontend (web, TUI) and `ingest_journal.run_ingest()`:
+### 12. Sync Events — `sync/sync_events.py` (event type constants)
+Defines the contract between the web frontend and `ingest_journal.run_ingest()`:
 - Event types: `EVENT_ENTITY_PROGRESS`, `EVENT_PROPOSAL_PUSHED`, `EVENT_STATUS_CHANGE`, `EVENT_SYNC_START`, `EVENT_SYNC_COMPLETE`
 - Entity statuses: `'pending'`, `'processing'`, `'done'`, `'skipped'`, `'error'`
 
-### 12. Web Review — `review_web.py` (Flask UI)
-Web-based review UI at `http://127.0.0.1:5555`:
-- **Review tab** — browse, filter, edit proposals inline; manage relations via modals; regenerate truncated proposals
-- **Sync tab** — run sync pipeline from browser with SSE output streaming and cancel support
-- Uses `sync_orchestrator.start_sync()` for background execution with per-entity progress tracking
-- Reads/writes `data/pending_changes.json` via `queue_manager`
-- Entity name editing and type selector in the web UI
+### 13. Relation Support — `sync/relation_conflicts.py`, `sync/relation_types.py`, `sync/default_attitudes.py`
+- **`relation_conflicts.py`**: `resolve_creates_to_updates()` (converts 'create' to 'update' when a prior relation exists), `detect_cross_proposal_conflicts()` (competing proposals for the same owner→target pair), `apply_resolutions()`
+- **`relation_types.py`**: tracks known relation types, fuzzy matching, symmetric/inverse mappings; seeds from defaults on first run; approved types persist to the `known_relation_types` table
+- **`default_attitudes.py`**: suggested starting attitude values (−80 to +85) per relation type, used as LLM prompt guidelines
+
+### 14. Queue Manager — `review/queue_manager.py`
+Queue I/O and in-memory manipulation over the SQLite `proposals` table:
+- **I/O**: `load_queue()`, `save_queue()`, `get_tracker()`
+- **In-memory helpers**: `edit_proposal_text()`, `update_status()`
+- **Relation CRUD**: `add_relation_change()`, `delete_relation_change()`, `update_relation_change()`
+- **Types**: `add_known_relation_type()`
+
+### 15. Web Review — `review/web/` (Flask UI)
+Web-based review UI at `http://127.0.0.1:5555`, three tabs:
+- **New** — journal-tree grouping (`/api/tree-state`); new-entity suggestions first, then pending updates
+- **Reviewed** — applied/rejected proposals with unified/side-by-side diff views
+- **Sync** — run sync from the browser with SSE output streaming (`/api/sync/run`, `/api/sync/output`), per-entity progress, cancel (`/api/sync/cancel`), per-journal retry (`/api/sync/retry-journal`), and an **Applied changes** panel (`/api/revert/journals`, `/api/revert/journal`) for journal-granularity revert with cross-journal conflict warnings
+
+Other routes: proposal status/edit/relation/sync/regenerate endpoints, `/api/entities`, `/api/known-relation-types`. Uses `sync_orchestrator.start_sync()` for background execution.
 
 > **Note:** The standalone CLI review tool (`review.py`) has been removed. All review is done through the web UI.
 
-### 13. Queue Manager — `queue_manager.py`
-Queue I/O and in-memory manipulation for `pending_changes.json`:
-- **File I/O**: `load_queue()`, `save_queue()` — read/write the pending changes file
-- **In-memory helpers**: `edit_proposal_text()`, `update_status()` — update proposal text or status
-- **Relation CRUD**: `add_relation_change()`, `delete_relation_change()`, `update_relation_change()` — manage relation change entries
+### 16. Revert — `cli/revert.py`
+Two scopes, both undoing in reverse-apply order (relations + synopses first, new-entity deletions last):
+- **Default**: undo the single most recent *unreverted* batch (`get_last_applied_batch()` → reverse each entry → `mark_batch_reverted()`).
+- **`--journal <id-or-title>`** (`revert_journal()`): undo *every* unreverted change originating from one journal, newest batch first (`collect_journal_batches()`); then `purge_journal_proposals()` deletes that journal's queued proposals and `unmark_journal_processed()` lets the next sync regenerate genuinely fresh proposals. The web UI surfaces cross-journal conflict warnings (entities also touched by other unreverted batches) before applying.
 
-### 14. Revert — `revert.py`
-One-step undo of the most recent unreverted review batch:
-- Reverses relation changes (create→delete, update→restore previous, delete→recreate) in reverse order
-- Then reverts synopsis edits to their pre-batch state
-- New-entity deletions happen last
-- Only works on batches with structured revert logs
+Reverts restore `previous_entry_full` (verbatim text with citation tags) when available.
 
-### 15. Reset to First — `reset_to_first.py`
-Nuclear undo: reads `pending_changes.json`, deduplicates by entity name (first occurrence wins), and PATCHes each unique entity's synopsis back to its earliest recorded `previous_entry`. Supports `--dry-run` mode.
+### 17. Reset to First — `cli/reset_to_first.py`
+Nuclear undo: reads the applied log, deduplicates by entity name (first occurrence wins), and PATCHes each unique entity's synopsis back to its earliest recorded `previous_entry`, preserving the verbatim `previous_entry_full` so citation tags survive. Supports `--dry-run` (module entry point) and `-y/--yes` auto-confirm (CLI subcommand).
 
-### 16. Relation Conflicts — `relation_conflicts.py`
-Detects and resolves conflicts in proposed relation changes:
-- **`resolve_creates_to_updates()`** — converts 'create' actions to 'update' when a prior relation already exists (with conflict dict for label mismatches)
-- **`detect_cross_proposal_conflicts()`** — flags competing proposals for the same owner→target pair
-- **`apply_resolutions()`** — convenience wrapper running both checks
-
-### 17. State Management — `state.py`
-Plain JSON files under `data/`:
-- **Sync cursor** (`get_last_sync()`) — tracks the last successfully processed journal position
-- **Pending queue** (`load_queue()` / `save_queue()` / `append_to_queue()`) — manages `pending_changes.json`
-- **Applied log** (`log_applied_batch()`, `get_last_applied_batch()`) — records run_id, title, timestamp; supports revert flag
-- **Processed journal IDs** (`mark_journal_processed()`, `get_processed_journal_ids()`) — idempotency guard
-- **Batch tracking** (`mark_batch_reverted()`) — marks batches as reverted so they're excluded from future reverts
+### 18. Maintenance Scripts — `scripts/`
+One-off data migrations, not part of the package:
+- **`backfill_previous_entry_full.py`** — fills `previous_entry_full` into legacy applied entries via the validated chain rule (`normalize_text(strip(Eₙ₋₁.proposed_entry)) == normalize_text(Eₙ.previous_entry)`), mirroring values into the `proposals` table. Idempotent; dry-run by default (`--apply` to write).
 
 ## Key Execution Flows
 
@@ -137,105 +150,101 @@ ingest_journal.run_ingest(client, callbacks, limit, cancelled_event)
   ├── KankaClient.get_journals(since=cursor)  → KANKA API (fetch new journals since cursor)
   └── for each journal:
         find_mentioned_entities(journal_text)   → mentions.py
-          ├── strip_html()                     → mentions.py
-          ├── linked_entity_ids(text, index)   → mentions.py ([entity:N] parsing)
-          └── fuzzy_name_matches(text, index)  → mentions.py (plain-text fallback)
+          ├── strip_html() / linked_entity_ids() / fuzzy_name_matches()
         propose_new_entities(journal, names)    → LLM new-entity scan
         for each mentioned entity:
           callbacks['entity_started'](name, jnl)
           propose_update(entity_id, entity, journal, index)
-            └── chat_json(system_prompt + user_prompt)  → llm_providers.py:chat_json()
-                 ├── lmstudio_chat() or gemini_chat() or opencode_chat()   → LM Studio / Gemini / OpenCode
+            └── chat_json(system_prompt + user_prompt)  → llm/providers.py:chat_json()
+                 ├── lmstudio_chat() | strata_chat() | gemini_chat() | opencode_chat()
                  └── _extract_json(raw_response)        → json_repair fallback
           callbacks['llm_result'](name, jnl, ok, data)
           apply_relation_changes_locally(draft)    → memory index carry-forward
-  ├── state.append_to_queue(proposals)           → state.py (write pending_changes.json)
+  ├── state.append_to_queue(proposals)           → state.py (SQLite proposals table)
+  ├── state.mark_journal_processed(...)          → idempotency guard
   └── callbacks['sync_completed'](total_proposals, total_new_entities)
 ```
 
 ### Flow B: Web Review & Apply
 ```
-review_web.py:main (Flask app :5555)
-  ├── GET /              → review tab (browse/filter proposals)
-  ├── GET /api/proposals          → load queue via queue_manager.load_queue()
-  ├── POST /api/proposals/:id/status  → update status via queue_manager.update_status()
-  ├── PUT /api/proposals/:id/edit   → edit text via queue_manager.edit_proposal_text()
-  ├── POST /api/proposals/:id/relation → CRUD relations via queue_manager
-  ├── POST /api/proposals/:id/sync      → apply via sync_engine.apply_proposal()
-  ├── POST /api/proposals/:id/regenerate→ re-run truncated proposal via LLM (2× tokens)
-  └── resolve_name_to_id(name, index) ← sync_engine.resolve_entity()
+review/web/__init__.py (Flask app :5555)
+  ├── GET /                          → three-tab UI (New / Reviewed / Sync)
+  ├── GET /api/proposals            → load queue via queue_manager.load_queue()
+  ├── POST /api/proposals/<i>/status → update_status()
+  ├── POST /api/proposals/<i>/edit   → edit_proposal_text()
+  ├── POST /api/proposals/<i>/relation → relation CRUD
+  ├── POST /api/proposals/<i>/sync   → apply via sync_engine.apply_proposal()
+  ├── POST /api/proposals/<i>/regenerate → re-run truncated proposal via LLM (2× tokens)
+  └── GET/POST /api/tree-state      → journal-tree expansion state
 ```
 
 ### Flow C: Sync Pipeline (background job)
 ```
-sync_orchestrator:start_sync(callbacks, cancelled_event, limit)
+sync_orchestrator.start_sync(callbacks, cancelled_event, limit)
   ├── creates daemon thread → _sync_thread()
-  │     └── ingest_journal.run_ingest(client, callbacks, limit, cancelled_event)
-  │           ├── build_entity_index()                    → kanka_client
-  │           ├── KankaClient.get_journals(since=cursor)  → KANKA API
-  │           └── for each journal:
-  │                 find_mentioned_entities(journal_text)   → mentions.py
-  │                 propose_new_entities(journal, names)    → LLM scan
-  │                 for each mentioned entity:
-  │                   callbacks['entity_started'](name, jnl)
-  │                   propose_update(entity_id, entity, journal, index)
-  │                     └── chat_json(system_prompt + user_prompt) → llm_providers.py
-  │                   callbacks['llm_result'](name, jnl, ok, data)
-  │                 state.append_to_queue(new_candidates)
-  │               callbacks['journal_completed'](jnl, n_ent, n_sug)
-  │           └── callbacks['sync_completed'](total_proposals, total_new_entities)
-  ├── get_job_status(job_id) → {'status': 'running'|'completed'|'error'|'cancelled', ...}
-  └── cancel_sync(job_id)    → sets status to 'cancelled'
+  │     └── ingest_journal.run_ingest(...)        [see Flow A]
+  ├── POST /api/sync/run        → start job, stream via /api/sync/output (SSE)
+  ├── GET  /api/sync/status     → {'status': 'running'|'completed'|'error'|'cancelled', ...}
+  ├── POST /api/sync/cancel     → sets status to 'cancelled'
+  └── POST /api/sync/retry-journal → re-ingest a single failed/skipped journal
 ```
 
-### Flow D: Revert
+### Flow D: Revert (batch scope)
 ```
-revert.py:main
-  ├── get_last_applied_batch()     → state.py (find latest unreverted batch)
+cli/revert.py:main()
+  ├── state.get_last_applied_batch()   → most recent unreverted batch
   └── for each change in reverse:
-        revert_relation_result(change)
-          ├── _rel_target(entity, rel_type)   → find relation object
-          ├── _rel_id(relations, target)      → find by name match
-          └── KankaClient.delete_relation() / create_relation()  → undo
-        revert_update_entry(change)           → restore previous synopsis text
-        revert_new_entity_entry(change)       → delete newly created entity
-  └── mark_batch_reverted(run_id)             → state.py (mark as reverted)
+        revert_relation_result(entity_id, rr, client)  → undo create/update/delete
+        revert_update_entry(entry, client)             → restore previous synopsis text
+        revert_new_entity_entry(entry, client)         → delete newly created entity
+  └── state.mark_batch_reverted(run_id)
 ```
 
-### Flow E: Reset to First
+### Flow E: Revert (journal scope)
 ```
-reset_to_first.py:main([--dry-run])
-  ├── load pending_changes.json
-  ├── deduplicate by entity_name (first occurrence = oldest version)
+cli/revert.py --journal <id-or-title>   (or POST /api/revert/journal)
+  ├── collect_journal_batches(journal_key)  → all unreverted batches touching this journal
+  ├── revert each batch newest-first        [see Flow D mechanics]
+  ├── purge_journal_proposals(journal_key) → delete that journal's queue proposals
+  ├── state.unmark_journal_processed(...)  → next sync regenerates fresh proposals
+  └── (web) cross-journal conflict warnings for entities touched by other unreverted batches
+```
+
+### Flow F: Reset to First
+```
+cli/reset_to_first.py:main(dry_run, auto_confirm)
+  ├── load applied log, deduplicate by entity_name (first occurrence = oldest version)
   └── for each unique entity:
         KankaClient.update_entity_entry(kind, local_id, previous_entry)
+        (preserves previous_entry_full verbatim so citations survive)
 ```
 
 ## Module Dependency Graph
 
 ```
 config.py          ← .env (python-dotenv, os)
+db.py              ← config.py (DATA_DIR), sqlite3
+state.py           ← db.py (proposals/tree_state/meta/applied_batches/processed_journals)
 kanka_client.py    ← config.py (KANKA_TOKEN, KANKA_CAMPAIGN_ID)
 progress.py        ← stdlib only
 mentions.py        ← stdlib only (regex, html.parser)
 prompts.py         ← stdlib only (string constants)
 
-llm_providers.py   ← config.py, requests, stdlib (lmstudio_chat, gemini_chat, opencode_chat)
-llm_client.py      ← llm_providers.py  (re-exports chat_json, LLMError)
-synopsis_generator.py ← mentions.py, prompts.py, llm_client.py, config
+providers.py       ← config.py, requests, stdlib (lmstudio/strata/gemini/opencode chat fns)
+client.py (llm)    ← providers.py  (re-exports chat_json, LLMError)
+synopsis_generator.py ← mentions.py, prompts.py, llm/client.py, config
 
-ingest_journal.py   ← synopsis_generator.py, kanka_client.py, config, state, mentions
+ingest_journal.py    ← synopsis_generator.py, kanka_client.py, config, state, mentions
 sync_orchestrator.py ← ingest_journal.py, kanka_client.py, config (threading, job lifecycle)
-sync_engine.py      ← kanka_client.py, config (apply proposals to Kanka)
-sync_events.py      ← stdlib only (event type constants)
-queue_manager.py    ← state.py, config (pending_changes.json I/O + in-memory helpers)
+sync_engine.py       ← kanka_client.py, config (apply proposals to Kanka)
+sync_events.py       ← stdlib only (event type constants)
+queue_manager.py     ← state.py, config (proposals table I/O + in-memory helpers)
 relation_conflicts.py ← stdlib only (conflict detection/resolution)
-review_web.py       ← synopsis_generator.py, mentions.py, kanka_client.py,
-                      queue_manager.py, sync_engine.py, sync_orchestrator.py, flask
-revert.py           ← kanka_client.py
-reset_to_first.py   ← kanka_client.py, config
-
-state.py            ← stdlib only (json, pathlib)
+review/web/          ← synopsis_generator.py, mentions.py, kanka_client.py,
+                      queue_manager.py, sync_engine.py, sync_orchestrator.py, state, flask
+cli/revert.py        ← kanka_client.py, state.py
+cli/reset_to_first.py ← kanka_client.py, config, state.py
+scripts/backfill_previous_entry_full.py ← state/config, mentions, synopsis_generator (JOURNAL_LINK_RE)
 ```
 
 ## Mermaid Architecture Diagram
@@ -245,113 +254,114 @@ graph TB
     subgraph External["External Services"]
         KANKA[Kanka API v1<br/>characters, locations,<br/>relations, journals]
         LMSTUDIO[LM Studio Server<br/>OpenAI-compatible /v1/chat/completions]
+        STRATA[Strata Server<br/>local OpenAI-compatible]
         GEMINI[Google Gemini API]
-        OPCODE[OpenCode Zen API<br/>opencode.ai/zen/v1]    end
-
-    subgraph Config["Configuration Layer"]
-        CONFIG[config.py<br/>.env loader<br/>KANKA_TOKEN, KANKA_CAMPAIGN_ID,<br/>LMSTUDIO_MODEL, rate limits]
+        OPCODE[OpenCode Zen API<br/>opencode.ai/zen/v1]
     end
 
-    subgraph DataLayer["Data Persistence"]
-        PENDING[data/pending_changes.json<br/>proposal queue]
-        PROCESSED[data/processed_journals.json<br/>idempotency journal IDs]
-        APPLIED[data/applied_batches.json<br/>audit log with run_id/revert flag]
-        SYNC_CURSOR[data/sync_state.json<br/>last sync position]
+    subgraph Config["Configuration Layer"]
+        CONFIG[core/config.py<br/>.env loader<br/>KANKA_TOKEN, KANKA_CAMPAIGN_ID,<br/>DATA_DIR, providers, batch limits]
+    end
+
+    subgraph DataLayer["Data Persistence — SQLite kanka_wiki_updater.db"]
+        DB[core/db.py<br/>connect, init_db, reset_db,<br/>transaction, close_all]
+        PROPOSALS[(proposals<br/>review queue)]
+        TREETREE[(tree_state<br/>journal-tree UI state)]
+        META[(meta<br/>sync cursor, schema_version)]
+        APPLIED[(applied_batches<br/>audit log + revert flag)]
+        PROCESSED[(processed_journals<br/>idempotency)]
+        KNOWNTYPES[(known_relation_types)]
+        STATE[core/state.py<br/>state API over all tables]
+        DB --> PROPOSALS
+        DB --> TREETREE
+        DB --> META
+        DB --> APPLIED
+        DB --> PROCESSED
+        DB --> KNOWNTYPES
     end
 
     subgraph Core["Core Modules"]
-        CLIENT[kanka_client.py<br/>KankaClient class<br/>HTTP wrapper, rate limiting]
-        MENTIONS[mentions.py<br/>strip_html, linked_entity_ids,<br/>fuzzy_name_matches,<br/>find_unlinked_mentions,<br/>auto_link_entry]
-        PROGRESS[progress.py<br/>ProgressTracker<br/>Unicode progress bar]
-        PROMPTS[prompts.py<br/>SYSTEM_PROMPT / USER_PROMPT<br/>strict JSON schema templates]
+        CLIENT[core/kanka_client.py<br/>KankaClient<br/>HTTP wrapper, throttling]
+        MENTIONS[core/mentions.py<br/>strip_html, linked_entity_ids,<br/>fuzzy_name_matches,<br/>normalize_text]
+        PROGRESS[core/progress.py<br/>ProgressTracker]
+        PROMPTS[core/prompts.py<br/>strict JSON templates]
     end
 
     subgraph LLM["LLM Integration"]
-        LLMPROVIDERS[llm_providers.py<br/>lmstudio_chat(), gemini_chat(),<br/>opencode_chat()<br/>chat_json() dispatcher]
-        LLMCLIENT[llm_client.py<br/>re-exports chat_json, LLMError]
+        PROVIDERS[llm/providers.py<br/>lmstudio_chat, strata_chat,<br/>gemini_chat, opencode_chat<br/>chat_json dispatcher, usage logging]
+        LLMCLIENT[llm/client.py<br/>re-exports chat_json, LLMError]
     end
 
     subgraph SynopsisGen["Synopsis Generation"]
-        SYNOPSIS[synopsis_generator.py<br/>build_synopsis_proposal(),<br/>propose_update(), build_entity_index()<br/>relation_summary(), _annotate_journals()]
+        SYNOPSIS[sync/synopsis_generator.py<br/>build_synopsis_proposal,<br/>propose_update, build_entity_index,<br/>JOURNAL_LINK_RE]
     end
 
     subgraph Pipeline["Sync Engine"]
-        INGEST[ingest_journal.py<br/>shared ingest core<br/>run_ingest(), find_mentioned_entities(),<br/>propose_new_entities(), apply_relation_changes_locally()]
-        ORCHESTRATE[sync_orchestrator.py<br/>job lifecycle<br/>start_sync(), cancel_sync(), get_job_status()<br/>threading, progress tracking]
-        APPLY[sync_engine.py<br/>apply to Kanka<br/>resolve_entity(), build_entity_index(),<br/>apply_proposal()]  
-        EVENTS[sync_events.py<br/>event type constants<br/>ENTITY_STATUSES]    end
+        INGEST[sync/ingest_journal.py<br/>run_ingest, find_mentioned_entities,<br/>propose_new_entities]
+        ORCHESTRATE[sync/sync_orchestrator.py<br/>start_sync, cancel_sync,<br/>get_job_status, threading]
+        APPLY[sync/sync_engine.py<br/>resolve_entity, apply_proposal,<br/>relation_results + created_* recording]
+        EVENTS[sync/sync_events.py<br/>event type constants]
+    end
 
     subgraph Review["Review Layer"]
-        WEBReview[review_web.py<br/>Flask UI :5555<br/>tabbed: Review + Sync tabs<br/>SSE streaming, inline edit,<br/>relation modals, queue_manager]  
-      end
+        WEB[review/web/<br/>Flask UI :5555<br/>New / Reviewed / Sync tabs<br/>SSE, Applied changes panel,<br/>journal revert + retry]
+        QM[review/queue_manager.py<br/>load/save queue, edit/status,<br/>relation CRUD, known types]
+    end
 
-    subgraph Queue["Queue Management"]
-        QM[queue_manager.py<br/>load_queue(), save_queue()<br/>edit_proposal_text(), update_status()<br/>add/delete/update_relation_change()]
-      end
+    subgraph Conflicts["Relation Support"]
+        RC[sync/relation_conflicts.py]
+        RT[sync/relation_types.py]
+        DA[sync/default_attitudes.py]
+    end
 
-    subgraph Conflicts["Relation Conflicts"]
-        RC[relation_conflicts.py<br/>resolve_creates_to_updates()<br/>detect_cross_proposal_conflicts()<br/>apply_resolutions()]
-      end
-
-    subgraph Reset["Reset / Undo"]
-        REVERTMODULE[revert.py<br/>one-step undo of batch<br/>relation reversal → synopsis restore → entity delete]
-        RESETFIRST[reset_to_first.py<br/>nuclear undo to first state<br/>--dry-run support]
-      end
+    subgraph Undo["Reset / Undo"]
+        REVERTMODULE[cli/revert.py<br/>batch or --journal scope<br/>purge proposals + unmark journal]
+        RESETFIRST[cli/reset_to_first.py<br/>nuclear undo, keeps citations<br/>--dry-run / -y]
+        BACKFILL[scripts/backfill_previous_entry_full.py<br/>one-off previous_entry_full migration]
+    end
 
     %% Config dependencies
     CLIENT --> CONFIG
-    LLMPROVIDERS --> CONFIG
-    LLMCLIENT -.->|re-exports| LLMPROVIDERS
+    PROVIDERS --> CONFIG
+    DB --> CONFIG
+    LLMCLIENT -.->|re-exports| PROVIDERS
 
     %% Pipeline dependencies
-    INGEST --> BINDEX
-    INGEST --> FINDMEN
-    INGEST --> PROPOSE
-    INGEST --> RELLOCAL
-    INGEST --> NEWENT
     INGEST --> CLIENT
     INGEST --> SYNOPSIS
+    INGEST --> MENTIONS
+    INGEST --> STATE
     ORCHESTRATE --> INGEST
-    ORCHESTRATE --> CLIENT
-    LLMCLIENT -.->|calls| LLMPROVIDERS
+    APPLY --> CLIENT
+    APPLY --> EVENTS
 
-    BINDEX --> CLIENT
-    FINDMEN --> MENTIONS
-    PROPOSE --> LLMCLIENT
-    PROPOSE --> PROMPTS
-    NEWENT --> CLIENT
+    %% Synopsis + LLM
     SYNOPSIS --> LLMCLIENT
     SYNOPSIS --> PROMPTS
     SYNOPSIS --> MENTIONS
 
     %% Review dependencies
-    WEBReview --> SYNOPSIS
-    WEBReview --> CLIENT
-    WEBReview --> MENTIONS
-    WEBReview --> QM
-    WEBReview --> APPLY
-    WEBReview --> ORCHESTRATE
-    WEBReview -.->|approve→write| PENDING
-
-    %% Queue, conflicts, reset dependencies
+    WEB --> SYNOPSIS
+    WEB --> CLIENT
+    WEB --> QM
+    WEB --> APPLY
+    WEB --> ORCHESTRATE
+    WEB --> STATE
     QM --> STATE
-    RC --> SYNOPSIS
-    APPLY --> CLIENT
-    APPLY --> QM
-    REVERTMODULE --> CLIENT
-    RESETFIRST --> CLIENT
 
-    %% Data layer connections
-    INGEST -.->|read/write| PROCESSED
-    INGEST -.->|update cursor| SYNC_CURSOR
-    WEBReview -.->|read queue| PENDING
-    WEBReview -.->|write queue| PENDING
-    REVERTMODULE -.->|read audit + mark reverted| APPLIED
+    %% Undo dependencies
+    REVERTMODULE --> CLIENT
+    REVERTMODULE --> STATE
+    RESETFIRST --> CLIENT
+    RESETFIRST --> STATE
+    BACKFILL --> STATE
 
     %% External connections
     CLIENT --> KANKA
-    LLMPROVIDERS --> LMSTUDIO
-    LLMPROVIDERS --> GEMINI
+    PROVIDERS --> LMSTUDIO
+    PROVIDERS --> STRATA
+    PROVIDERS --> GEMINI
+    PROVIDERS --> OPCODE
 
     %% Styling
     classDef external fill:#f0f0f0,stroke:#999,stroke-dasharray:5 5
@@ -360,39 +370,36 @@ graph TB
     classDef data fill:#fff3cd,stroke:#ffc107
     classDef llm fill:#e2d5f1,stroke:#6f42c1
     classDef pipeline fill:#d0f0f0,stroke:#0891b2
-    classDef queue fill:#fef3c7,stroke:#d97706
-    classDef conflicts fill:#fce7f3,stroke:#db2777
-    classDef reset fill:#fee2e2,stroke:#dc2626
+    classDef undo fill:#fee2e2,stroke:#dc2626
 
-    class KANKA,LMSTUDIO,GEMINI external
+    class KANKA,LMSTUDIO,STRATA,GEMINI,OPCODE external
     class CLIENT,MENTIONS,PROGRESS,PROMPTS core
-    class WEBReview review
-    class PENDING,PROCESSED,APPLIED,SYNC_CURSOR data
-    class LLMPROVIDERS,LLMCLIENT llm
-    class SYNOPSIS synopsis
+    class WEB,QM review
+    class DB,STATE,PROPOSALS,TREETREE,META,APPLIED,PROCESSED,KNOWNTYPES data
+    class PROVIDERS,LLMCLIENT llm
     class INGEST,ORCHESTRATE,APPLY,EVENTS pipeline
-    class QM queue
-    class RC conflicts
-    class REVERTMODULE,RESETFIRST reset
+    class REVERTMODULE,RESETFIRST,BACKFILL undo
 ```
 
 ## Data Flow Summary
 
-1. **Sync** (`ingest_journal.run_ingest()`) reads Kanka characters/locations → fetches new journals since last cursor → for each journal, finds mentioned entities (wiki links + fuzzy names) → calls LLM to propose synopsis updates and relation changes per entity → applies relation drafts locally so subsequent proposals see updated context → writes all proposals to `pending_changes.json`. Web UI triggers this via `sync_orchestrator.start_sync()` in a background thread with SSE progress streaming.
+1. **Sync** (`ingest_journal.run_ingest()`) reads Kanka characters/locations → fetches new journals since last cursor → for each journal, finds mentioned entities (wiki links + fuzzy names) → calls LLM to propose synopsis updates and relation changes per entity → applies relation drafts locally so subsequent proposals see updated context → appends proposals to the SQLite `proposals` table and marks journals processed. Web UI triggers this via `sync_orchestrator.start_sync()` in a background thread with SSE progress streaming.
 
-2. **Review** (`review_web.py`) loads the pending queue → shows new-entity suggestions first, then diffs → human approves/rejects each via web UI → approved changes are applied via `sync_engine.apply_proposal()` directly to Kanka API + logged as an audit batch.
+2. **Review** (`review/web/`) loads the pending queue → shows new-entity suggestions first, then diffs → human approves/rejects each via web UI → approved changes are applied via `sync_engine.apply_proposal()` directly to the Kanka API and logged as an audit batch (with `relation_results`, `created_*`, and verbatim `previous_entry_full` for full revert fidelity).
 
-3. **Revert** (`revert.py`) finds the most recent unreverted batch → reverses relation operations in reverse order (create→delete, update→restore, delete→recreate) → restores synopsis text to pre-batch state → deletes newly created entities → marks batch as reverted.
+3. **Revert** (`cli/revert.py`) undoes the most recent unreverted batch — or every unreverted change from one journal (`--journal` / Sync tab Applied changes panel) — reversing relation operations in reverse order, restoring synopsis text (verbatim `previous_entry_full` when available), and deleting newly created entities. Journal-scope reverts also purge that journal's queued proposals and un-mark it as processed so the next sync regenerates it.
 
-4. **Reset to First** (`reset_to_first.py`) reads `pending_changes.json`, deduplicates by entity name (first occurrence = oldest version), and PATCHes each unique entity's synopsis back to its earliest recorded `previous_entry`. Nuclear undo option.
+4. **Reset to First** (`cli/reset_to_first.py`) reads the applied log, deduplicates by entity name (first occurrence = oldest version), and PATCHes each unique entity's synopsis back to its earliest recorded `previous_entry`, preserving citation tags. Nuclear undo option.
 
 ## Key Constraints & Gotchas
 
-- **Idempotency**: processed journal IDs prevent duplicate proposals on re-run
+- **Idempotency**: processed journal IDs (SQLite `processed_journals` table) prevent duplicate proposals on re-run
 - **Memory index carry-forward**: when multiple journals mention the same entity in one sync run, each proposal's `proposed_entry` is carried forward so subsequent journals see the latest draft (not the stale Kanka copy)
 - **In-fiction date sorting**: journals are sorted by their in-fiction date, not creation timestamp
 - **Nothing auto-publishes**: pipeline only writes proposals; human review gates all Kanka API writes
-- **Revert limitation**: `revert.py` only does one-step undo of the most recent unreverted batch; reverted batches leave journals marked "processed"
+- **Citation preservation**: applied entries record `previous_entry_full` (verbatim, with `[journal:N|...]` tags) alongside the citation-stripped `previous_entry`; revert/reset prefer the verbatim form. Legacy entries without it fall back to stripped text (wipes citations); `scripts/backfill_previous_entry_full.py` recovers chain-provable ones
+- **Revert scopes**: default revert = most recent unreverted batch only; `--journal` = every unreverted change from one journal + purge + unmark. Batches applied before the revert tool existed lack sufficient detail to undo automatically
 - **Rate limits**: default 1 request / 2.1s (`KANKA_REQUEST_INTERVAL`); adjust via env var
 - **Background sync jobs**: web UI runs sync in daemon threads with per-entity progress tracking and cancellation support via `sync_orchestrator`
 - **Relation conflict detection**: `relation_conflicts.py` detects label mismatches (existing relation vs proposed) and cross-proposal conflicts (same owner→target pair in multiple proposals)
+- **Synopsis-only mode**: `GENERATE_RELATIONS=false` skips relation extraction entirely

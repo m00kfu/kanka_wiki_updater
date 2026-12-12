@@ -6,8 +6,11 @@
 pip install -r requirements.txt        # once: requests, python-dotenv, json_repair, colorama, ruff, pytest, flask
 python -m kanka_wiki_updater.review.web                   # web-based review UI at http://127.0.0.1:5555 (includes sync trigger)
 python -m kanka_wiki_updater.cli revert                   # undo the most recent unreverted review batch
-python -m kanka_wiki_updater.cli reset [--dry-run]        # nuclear undo to first recorded state
+python -m kanka_wiki_updater.cli revert --journal ID-OR-TITLE   # undo every unreverted change from one journal
+python -m kanka_wiki_updater.cli reset [-y]              # nuclear undo to first recorded state (-y auto-confirms)
 ```
+
+The `reset_to_first` module itself also supports `--dry-run` (`python -m kanka_wiki_updater.cli.reset_to_first --dry-run`); the CLI subcommand only exposes `-y/--yes`.
 
 Or install as a package and use the entry point:
 ```bash
@@ -55,15 +58,16 @@ I/O-heavy modules (kanka_client, sync_engine, ingest_journal) use pytest-mock to
 kanka_wiki_updater/
 ├── cli/                    # CLI entry points (revert, reset)
 │   ├── __main__.py         # argparse dispatcher → subcommand handlers
-│   ├── revert.py           # undo last applied batch
+│   ├── revert.py           # undo last applied batch, or every change from one journal (--journal)
 │   └── reset_to_first.py   # nuclear undo to first journal state
 ├── core/                   # Core business logic
 │   ├── config.py           # .env loading; required: KANKA_TOKEN, KANKA_CAMPAIGN_ID
+│   ├── db.py               # SQLite lifecycle: connect/init_db/reset_db/transaction (DB at {DATA_DIR}/kanka_wiki_updater.db)
 │   ├── kanka_client.py     # HTTP wrapper around Kanka API v1 (throttled ~1 req/2.1s)
 │   ├── mentions.py         # Entity resolution: [entity:N] links + fuzzy name matching
 │   ├── progress.py         # In-memory progress tracker with Unicode bar
 │   ├── prompts.py          # System/user prompt templates for LLM calls
-│   ├── state.py            # JSON state files under data/: sync cursor, pending queue, applied-log
+│   ├── state.py            # SQLite state API: sync cursor, pending queue, applied-log, processed journals
 │   └── colors.py           # ANSI color helpers for CLI output
 ├── llm/                    # LLM provider abstraction
 │   ├── client.py           # Sends prompts to OpenAI-compatible /v1/chat/completions
@@ -85,6 +89,8 @@ kanka_wiki_updater/
 └── tests/                  # pytest suite (see below)
 ```
 
+Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfill_previous_entry_full.py`, which backfilled `previous_entry_full` into legacy applied entries) and historical planning docs in `plan/`, `docs/`, `.docs/` (not living documentation).
+
 ### Key modules
 
 | Module | Purpose |
@@ -101,21 +107,24 @@ kanka_wiki_updater/
 | `sync/relation_conflicts.py`    | Detect/resolve conflicts in proposed relations |
 | `sync/default_attitudes.py`     | Starting attitude values per relation type (guideline for LLM prompts) |
 | `sync/relation_types.py`        | Track known relation types, fuzzy matching, symmetric/inverse mappings |
-| `review/queue_manager.py` | Queue I/O and in-memory manipulation: load/save `pending_changes.json`, edit proposal text/status/relation changes. |
-| `review/web/__init__.py` | Flask app factory at http://127.0.0.1:5555 — three tabs: New (pending new-entities first, then updates), Reviewed (applied/rejected with unified/side-by-side diff), Sync (SSE streaming, per-entity progress, cancel). Supports inline editing, relation type autocomplete, regenerate, and synopsis-only approval. |
-| `cli/revert.py` | Undoes the most recent unreverted batch in reverse order: relations + synopses first, new-entity deletions last. One-step undo only. |
-| `cli/reset_to_first.py` | Nuclear undo: resets all entities to their earliest recorded `previous_entry`. |
-| `core/state.py` | Plain JSON state files under `data/`: sync cursor, pending queue, applied-log (with run_id/revert flag), processed journal IDs. |
+| `review/queue_manager.py` | Queue I/O and in-memory manipulation over the SQLite `proposals` table: edit proposal text/status/relation changes, track known relation types. |
+| `review/web/__init__.py` | Flask app factory at http://127.0.0.1:5555 — three tabs: New (journal-tree grouping, pending new-entities first, then updates), Reviewed (applied/rejected with unified/side-by-side diff), Sync (SSE streaming, per-entity progress, cancel, retry-journal, and an Applied changes panel with journal-granularity revert). Supports inline editing, relation type autocomplete, regenerate, and synopsis-only approval. |
+| `cli/revert.py` | Undoes applied changes in reverse order: relations + synopses first, new-entity deletions last. Default scope = most recent unreverted batch; `--journal <id-or-title>` reverts every unreverted change from one journal (newest batch first), deletes that journal's queue proposals, and un-marks it as processed so the next sync regenerates fresh proposals. The web Sync tab surfaces cross-journal conflict warnings for entities touched by other unreverted batches. |
+| `cli/reset_to_first.py` | Nuclear undo: resets all entities to their earliest recorded `previous_entry`, preserving the verbatim `previous_entry_full` so citation tags survive. Supports `--dry-run` (module) and `-y/--yes` (CLI). |
+| `core/state.py` | State API over the SQLite DB at `{DATA_DIR}/kanka_wiki_updater.db`: sync cursor (`get/set_last_sync`), pending queue (`load_queue`, `save_queue`, `update_queue`, `append_to_queue`), applied-log (`log_applied_batch`, `get_last_applied_batch`, `get_applied_batches`, `mark_batch_reverted`), processed journals (`mark/unmark_journal_processed`, `get_processed_journal_ids`). |
+| `core/db.py` | SQLite connection management: `connect()`, `init_db()` (schema + version), `reset_db()` (drops all six tables), `transaction()`, `close_all()`. Tables: proposals, tree_state, meta, applied_batches, processed_journals, known_relation_types. |
 
 ## Gotchas & constraints
 
-- **Nothing auto-publishes.** The pipeline only writes proposals to `pending_changes.json`. Changes reach Kanka only through the web UI (`review/web/__init__.py`) or `sync_engine.apply_proposal()` after human approval.
+- **Nothing auto-publishes.** The pipeline only writes proposals to the SQLite `proposals` table. Changes reach Kanka only through the web UI (`review/web/__init__.py`) or `sync_engine.apply_proposal()` after human approval.
 - **Journal date sorting:** journals are sorted by in-fiction date (`date` field or calendar fields), not creation timestamp, so synopses build chronologically even if sessions were logged out of order.
 - **In-memory carry-forward:** when multiple journals mention the same entity in one sync run, each proposal's `proposed_entry` is carried forward into the memory index so subsequent journals see the latest draft (not the stale Kanka copy). The real Kanka is untouched until review.
 - **Entity creation during review:** approving a new-entity suggestion makes that entity immediately available as a relation target for update proposals reviewed later in the same session. If `sync_engine` can't read back an `entity_id` from Kanka's response, it won't resolve as a relation target this run — raw response is printed.
 - **Relation ID quirks:** Kanka's API doesn't always return an `id` per relation in list responses. If create/update/delete relations misbehave, print a raw relation object and adjust the code accordingly (see README notes).
 - **Rate limits:** default 1 request every 2.1 s (`KANKA_REQUEST_INTERVAL`). Subscribers can lower this; upgraders get ~90/min.
-- **Revert limitations:** reverted batches leave journals marked as "processed" — re-running `ingest_journal` won't regenerate those proposals unless you remove the journal IDs from `data/processed_journals.json`. Only the most recent unreverted batch is undoable; pre-revert-tool runs lack sufficient detail.
+- **Revert scopes & limitations:** default `revert` undoes only the most recent unreverted batch; `revert --journal` covers every unreverted change from one journal and un-marks that journal as processed (next sync regenerates it). Journal-granularity revert warns about entities also touched by other unreverted batches. Batches applied before the revert tool existed lack the detail (prior relation state, created entity IDs) to undo automatically.
+- **Citation preservation:** applied entries record `previous_entry_full` (verbatim Kanka text including `[journal:N|...]` citation tags) alongside the citation-stripped `previous_entry`, so revert/reset restore citations. Legacy entries applied before this existed fall back to the stripped text (wipes citations); `scripts/backfill_previous_entry_full.py` recovers the chain-provable ones. Entries whose previous state can't be proven (manual Kanka edits, ingest-order gaps) keep the stripped fallback.
+- **Synopsis-only mode:** `GENERATE_RELATIONS=false` (or `0`) skips relation extraction — synopses only. Default: true.
 - **LLM providers:** defaults to LM Studio (local OpenAI-compatible server). Set `LMSTUDIO_MODEL` for LM Studio, set `LLM_PROVIDER=strata` plus `STRATA_BASE_URL` (the `/v1` URL printed by Strata) for a local Strata server — optionally `STRATA_MODEL` (empty = auto-detect the loaded model from `GET /v1/models`) and `STRATA_API_KEY` (only if the server was started with a key) — set `LLM_PROVIDER=gemini` plus `GEMINI_API_KEY` + `GEMINI_MODEL` in `.env` to use Google Gemini, or set `LLM_PROVIDER=opencode` plus `OPENCODE_API_KEY` (+ optional `OPENCODE_MODEL`) for OpenCode Zen. Provider logic lives in `llm/providers.py`. If you see JSON parsing failures, try a model that's better at structured output, or lower `temperature`.
 - **Batch limit:** `JOURNAL_BATCH_LIMIT` controls how many journals are processed per sync run. Defaults to 1 when multiple journal types are configured; unset for unlimited.
 
@@ -127,6 +136,7 @@ kanka_wiki_updater/
 
 - The LLM system prompt enforces strict JSON output (no markdown fences, escaped quotes/backslashes). If parsing fails frequently: switch to a model with better structured-output capability or lower `temperature`. All providers use the same format; just set the appropriate `LLM_PROVIDER` and API key.
 - For reasoning/"thinking" models: increase `LLM_MAX_TOKENS` and `LLM_TIMEOUT_SECONDS` — hidden chain-of-thought consumes tokens and time. This applies to all providers.
+- Every LLM call logs real token usage to stderr (`[llm] provider=... model=... prompt_tokens=... completion_tokens=... finish_reason=...`). Size `LLM_MAX_TOKENS` from observed data (~1.5–2× the max `completion_tokens` you see); `finish_reason=length` means the cap is too low.
 
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
