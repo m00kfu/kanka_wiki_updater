@@ -7,7 +7,6 @@ from kanka_wiki_updater.sync.synopsis_generator import (
     compute_new_attitude,
 )
 
-
 # ── _rel_target tests ────────────────────────────────────────────────
 
 
@@ -91,8 +90,8 @@ def test_zero_delta_preserves_current_score():
 
 
 def test_clamp_to_upper_bound():
-    assert compute_new_attitude(90, 25) == 100   # clamped from 115
-    assert compute_new_attitude(85, 15) == 100   # exactly at boundary
+    assert compute_new_attitude(90, 25) == 100  # clamped from 115
+    assert compute_new_attitude(85, 15) == 100  # exactly at boundary
 
 
 def test_clamp_to_lower_bound():

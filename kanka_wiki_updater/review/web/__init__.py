@@ -30,34 +30,51 @@ if __name__ == '__main__' and __package__ is None:
 from flask import Flask, jsonify, render_template, request  # noqa: E402
 
 try:
-    from ..core import config as pkg_config, db as _db, state as _state
+    from ..core import config as pkg_config
+    from ..core import db as _db
+    from ..core import state as _state
 except ImportError:
-    from kanka_wiki_updater.core import config as pkg_config, db as _db, state as _state
+    from kanka_wiki_updater.core import config as pkg_config
+    from kanka_wiki_updater.core import db as _db
+    from kanka_wiki_updater.core import state as _state
 
-# Backend modules — thin routes call these for all business logic
+# Backend modules — thin routes call these for all business logic.
+# EVENT_SYNC_* below are explicit re-exports: the SSE schema contract asserted by tests.
 try:
     from .. import queue_manager
-    from ..sync import sync_engine, synopsis_generator, sync_events, sync_orchestrator
+    from ..cli import revert as revert_core
+    from ..sync import sync_engine, sync_orchestrator, synopsis_generator
     from ..sync.sync_events import (
+        ENTITY_STATUSES,
         EVENT_ENTITY_PROGRESS,
         EVENT_PROPOSAL_PUSHED,
         EVENT_STATUS_CHANGE,
-        EVENT_SYNC_COMPLETE,
-        EVENT_SYNC_START,
-        ENTITY_STATUSES,
     )
+    from ..sync.sync_events import (
+        EVENT_SYNC_COMPLETE as EVENT_SYNC_COMPLETE,
+    )
+    from ..sync.sync_events import (
+        EVENT_SYNC_START as EVENT_SYNC_START,
+    )
+
     _start_sync = sync_orchestrator.start_sync
 except ImportError:
+    from kanka_wiki_updater.cli import revert as revert_core
     from kanka_wiki_updater.review import queue_manager
-    from kanka_wiki_updater.sync import sync_engine, synopsis_generator, sync_events, sync_orchestrator
+    from kanka_wiki_updater.sync import sync_engine, sync_orchestrator, synopsis_generator
     from kanka_wiki_updater.sync.sync_events import (
+        ENTITY_STATUSES,
         EVENT_ENTITY_PROGRESS,
         EVENT_PROPOSAL_PUSHED,
         EVENT_STATUS_CHANGE,
-        EVENT_SYNC_COMPLETE,
-        EVENT_SYNC_START,
-        ENTITY_STATUSES,
     )
+    from kanka_wiki_updater.sync.sync_events import (
+        EVENT_SYNC_COMPLETE as EVENT_SYNC_COMPLETE,
+    )
+    from kanka_wiki_updater.sync.sync_events import (
+        EVENT_SYNC_START as EVENT_SYNC_START,
+    )
+
     _start_sync = sync_orchestrator.start_sync
 
 # KankaClient imported at module level so tests can mock it directly.
@@ -68,6 +85,20 @@ except ImportError:
     from kanka_wiki_updater.core.kanka_client import KankaClient
 
 _sync_lock = threading.Lock()
+
+
+def _revert_identity(entry):
+    """Stable identity of the entity a batch entry touches: (kind, local_id).
+
+    Used for journal-revert conflict detection. Entries without a local id
+    (old batches) fall back to the entity name.
+    """
+    kind = entry.get('entity_kind') or entry.get('created_kind') or entry.get('suggested_type')
+    lid = entry.get('entity_local_id') or entry.get('created_local_id')
+    if lid is None:
+        lid = f'name:{entry.get("entity_name")}'
+    return (kind, str(lid))
+
 
 # Web-specific job tracking state (SSE streaming) — NOT moved to backend modules.
 # Each entry has the orchestrator's base keys plus 'buffer' for SSE frames.
@@ -188,14 +219,14 @@ def create_app():
     """Create and configure the Flask application."""
     _db.init_db()  # ensure tables exist before any route runs
     _here = os.path.dirname(os.path.abspath(__file__))
-    app = Flask(__name__,
-                template_folder='templates',
-                static_folder=os.path.join(_here, 'static'))
+    app = Flask(__name__, template_folder='templates', static_folder=os.path.join(_here, 'static'))
 
     @app.route('/')
     def index():
         data = queue_manager.load_queue()
-        return render_template('index.html', PROPOSALS=data['proposals'], KANKA_CAMPAIGN_ID=pkg_config.KANKA_CAMPAIGN_ID)
+        return render_template(
+            'index.html', PROPOSALS=data['proposals'], KANKA_CAMPAIGN_ID=pkg_config.KANKA_CAMPAIGN_ID
+        )
 
     @app.route('/api/proposals')
     def get_proposals():
@@ -229,11 +260,22 @@ def create_app():
             with _sync_lock:
                 client = KankaClient()
                 sync_result = sync_engine.apply_proposal(client, queue[index], {})
-            # Reload after potential modifications (created_local_id etc.)
+            # apply_proposal mutated this dict in place (created_local_id,
+            # relation_results, ...). The reload below fetches a fresh copy
+            # from SQLite, so carry those mutations over — otherwise the
+            # revert tooling loses the very data it needs to undo the apply.
+            applied = queue[index]
             data = queue_manager.load_queue()
             queue = data['proposals']
             proposal = queue[index]
+            for key in ('created_local_id', 'created_kind', 'created_entity_id', 'relation_results'):
+                if key in applied:
+                    proposal[key] = applied[key]
             if not sync_result['ok']:
+                # Persist partial mutations (e.g. created_* from a successful
+                # entity creation whose relations then failed) so a later
+                # revert can still undo them. Status stays unchanged.
+                _state.save_queue(data)
                 return jsonify(
                     {
                         'proposal': proposal,
@@ -334,8 +376,77 @@ def create_app():
             'warnings': sync_result.get('warnings', []),
             'proposal': queue[index],
         }
+        if sync_result.get('ok'):
+            # Record the batch so the change is revertable (this route used
+            # to apply changes without logging a batch at all).
+            _state.log_applied_batch([queue[index]])
         # Mark as applied after successful sync; caller should also update local state via /status
         _state.save_queue(data)
+        return jsonify(result)
+
+    # ── Journal revert API ──────────────────────────────────
+
+    @app.route('/api/revert/journals')
+    def revert_journals():
+        """Per-journal summary of unreverted applied changes (Sync tab).
+
+        Each journal: title, change/batch counts, entity names, first/last
+        applied timestamps, and ``conflicts`` -- entities also touched by
+        *other* unreverted journal batches. Reverting a journal with
+        conflicts rolls those entities back to a stale synopsis (non-LIFO);
+        the UI warns but does not block.
+        """
+        groups = revert_core.collect_journal_batches()
+        touched = {}
+        for key, g in groups.items():
+            per_group = {}
+            for e in g['entries']:
+                ident = _revert_identity(e)
+                per_group[ident] = e.get('entity_name') or ident[1]
+            touched[key] = per_group
+        journals = []
+        for key, g in groups.items():
+            mine = touched.get(key, {})
+            other_idents = set()
+            for other_key, per_group in touched.items():
+                if other_key != key:
+                    other_idents.update(per_group)
+            conflicts = [
+                {'kind': ident[0], 'local_id': ident[1], 'name': name}
+                for ident, name in sorted(mine.items())
+                if ident in other_idents
+            ]
+            journals.append(
+                {
+                    'journal_key': g['journal_key'],
+                    'journal_id': g['journal_id'],
+                    'title': g['title'],
+                    'change_count': g['change_count'],
+                    'batch_count': len(g['batches']),
+                    'entity_names': sorted({e.get('entity_name') for e in g['entries'] if e.get('entity_name')}),
+                    'first_applied': g['first_applied'],
+                    'last_applied': g['last_applied'],
+                    'conflicts': conflicts,
+                }
+            )
+        return jsonify({'journals': journals})
+
+    @app.route('/api/revert/journal', methods=['POST'])
+    def revert_journal_route():
+        """Revert every unreverted change from one journal, delete its queue
+        proposals, and un-mark it as processed so the next sync regenerates
+        fresh proposals (revert_journal does all three)."""
+        body = request.get_json(silent=True) or {}
+        journal_key = body.get('journal_key')
+        if not journal_key:
+            return jsonify({'error': 'journal_key is required'}), 400
+
+        with _sync_lock:
+            if not revert_core.collect_journal_batches(journal_key):
+                return jsonify({'error': f'No unreverted changes found for journal "{journal_key}"'}), 404
+            client = KankaClient()
+            result = revert_core.revert_journal(journal_key, client, collect=True)
+        result['warnings'] = [m for r in result['results'] for m in r['messages'] if m.startswith('!')]
         return jsonify(result)
 
     # ── Known relation types API ────────────────────────────────
@@ -356,7 +467,7 @@ def create_app():
         for etype, fetch_fn in types_map.items():
             try:
                 items = fetch_fn()
-                for item in (items or []):
+                for item in items or []:
                     entities.append({'id': item.get('id'), 'name': item.get('name', '')})
             except Exception as exc:
                 # Skip this type on failure — don't block others
@@ -367,10 +478,12 @@ def create_app():
     def get_known_types():
         """Return known relation types sorted by frequency."""
         tracker = queue_manager.get_tracker()
-        return jsonify({
-            'types': tracker.get_sorted_labels(),
-            'counts': dict(tracker.known_types),
-        })
+        return jsonify(
+            {
+                'types': tracker.get_sorted_labels(),
+                'counts': dict(tracker.known_types),
+            }
+        )
 
     @app.route('/api/known-relation-types', methods=['POST'])
     def add_known_type():
@@ -380,8 +493,6 @@ def create_app():
         if not label:
             return jsonify({'error': 'No label provided'}), 400
         queue_manager.add_known_relation_type(label)
-        # Reload the tracker so subsequent calls see the new type
-        tracker = queue_manager.get_tracker()
         return jsonify({'ok': True, 'type': label})
 
     @app.route('/api/proposals/<int:index>/regenerate', methods=['POST'])
@@ -422,7 +533,10 @@ def create_app():
 
         tracker = queue_manager.get_tracker()
         result = synopsis_generator.regenerate_proposal(
-            client, proposal, force=force, relation_tracker=tracker,
+            client,
+            proposal,
+            force=force,
+            relation_tracker=tracker,
         )
 
         if not result['ok']:
@@ -430,7 +544,7 @@ def create_app():
             err = result['error'].lower()
             if 'no meaningful change' in err or 'llm no longer suggests' in err:
                 code = 409
-            elif ('lacks' in err or 'cannot fetch' in err or 'cannot contact' in err):
+            elif 'lacks' in err or 'cannot fetch' in err or 'cannot contact' in err:
                 code = 400
             elif 'not found' in err:
                 code = 404
@@ -546,14 +660,16 @@ def create_app():
             )
 
         def on_proposal_queued(proposal):
-            emitter.proposal_pushed({
-                'type': proposal.get('proposal_type', 'update'),
-                'name': proposal.get('entity_name', ''),
-                'kind': proposal.get('entity_kind', ''),
-                'suggested_type': proposal.get('suggested_type', ''),
-                'status': 'pending',
-                'journal': proposal.get('source_journal', ''),
-            })
+            emitter.proposal_pushed(
+                {
+                    'type': proposal.get('proposal_type', 'update'),
+                    'name': proposal.get('entity_name', ''),
+                    'kind': proposal.get('entity_kind', ''),
+                    'suggested_type': proposal.get('suggested_type', ''),
+                    'status': 'pending',
+                    'journal': proposal.get('source_journal', ''),
+                }
+            )
 
         def on_new_entity_suggestion(suggestion, journal_name):
             # New entities are "done" as soon as they're queued — no LLM
@@ -566,14 +682,16 @@ def create_app():
                 entry['status'] = 'done'
                 entry['_new_entity_queued'] = True
                 progress[key] = entry
-            emitter.proposal_pushed({
-                'type': suggestion.get('proposal_type', 'new_entity'),
-                'name': suggestion.get('entity_name', ''),
-                'kind': suggestion.get('suggested_type', ''),
-                'suggested_type': suggestion.get('suggested_type', ''),
-                'status': 'pending',
-                'journal': journal_name,
-            })
+            emitter.proposal_pushed(
+                {
+                    'type': suggestion.get('proposal_type', 'new_entity'),
+                    'name': suggestion.get('entity_name', ''),
+                    'kind': suggestion.get('suggested_type', ''),
+                    'suggested_type': suggestion.get('suggested_type', ''),
+                    'status': 'pending',
+                    'journal': journal_name,
+                }
+            )
 
         def on_journal_completed(journal_name, entities_processed, suggestions_count):
             keys_to_done = []
@@ -814,14 +932,16 @@ def create_app():
             )
 
         def on_proposal_queued(proposal):
-            emitter.proposal_pushed({
-                'type': proposal.get('proposal_type', 'update'),
-                'name': proposal.get('entity_name', ''),
-                'kind': proposal.get('entity_kind', ''),
-                'suggested_type': proposal.get('suggested_type', ''),
-                'status': 'pending',
-                'journal': journal_name,
-            })
+            emitter.proposal_pushed(
+                {
+                    'type': proposal.get('proposal_type', 'update'),
+                    'name': proposal.get('entity_name', ''),
+                    'kind': proposal.get('entity_kind', ''),
+                    'suggested_type': proposal.get('suggested_type', ''),
+                    'status': 'pending',
+                    'journal': journal_name,
+                }
+            )
 
         def on_new_entity_suggestion(suggestion, jn):
             key = (jn, suggestion.get('entity_name', ''))
@@ -830,14 +950,16 @@ def create_app():
                 entry['status'] = 'done'
                 entry['_new_entity_queued'] = True
                 progress[key] = entry
-            emitter.proposal_pushed({
-                'type': suggestion.get('proposal_type', 'new_entity'),
-                'name': suggestion.get('entity_name', ''),
-                'kind': suggestion.get('suggested_type', ''),
-                'suggested_type': suggestion.get('suggested_type', ''),
-                'status': 'pending',
-                'journal': jn,
-            })
+            emitter.proposal_pushed(
+                {
+                    'type': suggestion.get('proposal_type', 'new_entity'),
+                    'name': suggestion.get('entity_name', ''),
+                    'kind': suggestion.get('suggested_type', ''),
+                    'suggested_type': suggestion.get('suggested_type', ''),
+                    'status': 'pending',
+                    'journal': jn,
+                }
+            )
 
         def on_journal_completed(jn, entities_processed, suggestions_count):
             keys_to_done = []
@@ -866,13 +988,14 @@ def create_app():
                 client = KankaClient()
                 # Import here to avoid circular imports at module level
                 from kanka_wiki_updater.sync.ingest_journal import (
+                    RelationTypeTracker,
+                    _build_journal_url,
                     build_entity_index,
                     find_mentioned_entities,
                     propose_new_entities,
                     propose_update,
-                    RelationTypeTracker,
-                    _build_journal_url,
                 )
+
                 index = build_entity_index(client)
                 known_names = set(index.keys())
                 tracker = RelationTypeTracker()
@@ -939,6 +1062,7 @@ def create_app():
                             '_journal_id': journal_data['id'],
                             '_source_journal_url': _build_journal_url(journal_data['id']),
                             'previous_entry': entity['entry'] or '',
+                            'previous_entry_full': entity['entry'] or '',
                             'proposed_entry': '',
                             'change_summary': '',
                             'relation_changes': [],
@@ -959,6 +1083,7 @@ def create_app():
             except Exception as exc:
                 print(f'[RETRY ERROR] {exc}', file=sys.stderr)
                 import traceback
+
                 traceback.print_exc(file=sys.stderr)
                 emitter.status_change('error')
 

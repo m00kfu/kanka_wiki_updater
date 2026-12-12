@@ -19,10 +19,10 @@ if __name__ == '__main__' and __package__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 try:
-    from ..core import colors, config
+    from ..core import colors
     from ..core.kanka_client import KankaClient
 except ImportError:
-    from kanka_wiki_updater.core import colors, config
+    from kanka_wiki_updater.core import colors
     from kanka_wiki_updater.core.kanka_client import KankaClient
 
 
@@ -62,6 +62,9 @@ def main(dry_run: bool = False, auto_confirm: bool = False):
             'entity_local_id': local_id,
             'entity_kind': kind,
             'previous_entry': prev,
+            # Verbatim text (citation tags included) when recorded -- the
+            # stripped previous_entry would wipe journal citations.
+            'previous_entry_full': entry.get('previous_entry_full') or prev,
             'source_journal': entry.get('source_journal', '?'),
         }
 
@@ -111,7 +114,11 @@ def main(dry_run: bool = False, auto_confirm: bool = False):
             continue
 
         try:
-            client.update_entity_entry(api_kind, entry['entity_local_id'], entry['previous_entry'])
+            client.update_entity_entry(
+                api_kind,
+                entry['entity_local_id'],
+                entry['previous_entry_full'] or entry['previous_entry'],
+            )
             reset_count += 1
             if dry_run:
                 print(colors.green(f'  [DRY-RUN] Would reset {name} to previous state.'))

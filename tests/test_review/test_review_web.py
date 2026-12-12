@@ -1,9 +1,9 @@
 """Tests for review_web.py — Flask app factory, API routes, data handling."""
 
-import json
 from unittest import mock as umock
 
 import pytest
+
 
 # Reusable helper: load queue from temp file (avoids importing _load_queue which was extracted)
 def _load_queue_from_file():
@@ -13,8 +13,8 @@ def _load_queue_from_file():
     index into it directly (e.g. ``queue[1]['status']``).
     """
     from kanka_wiki_updater.review.queue_manager import load_queue as _lmq
-    return _lmq()['proposals']
 
+    return _lmq()['proposals']
 
 
 # ── Fixtures moved to conftest.py (project-wide) ───────────────────────
@@ -283,7 +283,7 @@ class TestApiSyncOutput:
         assert data['active'] is False
 
 
-@pytest.mark.skip(reason="Frontend HTML/JS removed during refactor")
+@pytest.mark.skip(reason='Frontend HTML/JS removed during refactor')
 class TestSyncTabHtml:
     def test_index_contains_sync_tab_button(self, app_with_queue):
         """GET / returns HTML referencing the JS that renders the Sync tab button."""
@@ -308,7 +308,7 @@ class TestSyncTabHtml:
         assert 'entity-card' in js and 'journal-group' in js
 
 
-@pytest.mark.skip(reason="Frontend HTML/JS removed during refactor")
+@pytest.mark.skip(reason='Frontend HTML/JS removed during refactor')
 class TestSyncJavaScript:
     def _get_js(self, app_with_queue):
         """Helper to fetch the external JS file content."""
@@ -332,7 +332,7 @@ class TestSyncJavaScript:
         assert 'syncEntities' in js and 'syncJournalOrder' in js
 
 
-@pytest.mark.skip(reason="Frontend HTML/JS removed during refactor")
+@pytest.mark.skip(reason='Frontend HTML/JS removed during refactor')
 class TestSwitchTabCancelEdit:
     def _get_js(self, app_with_queue):
         """Helper to fetch the external JS file content."""
@@ -350,7 +350,6 @@ class TestSwitchTabCancelEdit:
         assert 'selectedIndex = null' in js
 
 
-@pytest.mark.skip(reason="Frontend HTML/JS removed during refactor")
 class TestNewlineEscaping:
     def _get_js(self, app_with_queue):
         """Helper to fetch the external JS file content."""
@@ -396,7 +395,7 @@ class TestNewlineEscaping:
             elif js[j] == '}':
                 brace_count -= 1
                 if brace_count == 0:
-                    func_body = js[i:j+1]
+                    func_body = js[i : j + 1]
                     break
         else:
             func_body = js[i:]
@@ -405,7 +404,7 @@ class TestNewlineEscaping:
 
     def test_proposal_with_newlines_does_not_break_html(self, tmp_path):
         """Proposals containing newlines in entity names/synopses render safely."""
-        import json as json_mod
+        from kanka_wiki_updater.core import config, state
 
         queue = [
             {
@@ -418,22 +417,23 @@ class TestNewlineEscaping:
                 'status': 'pending',
             }
         ]
-        from kanka_wiki_updater.core import state
-        state.save_queue(queue)
-
-        from kanka_wiki_updater.review.web import create_app
 
         original_data_dir = config.DATA_DIR
         config.DATA_DIR = str(tmp_path)
 
         try:
+            from kanka_wiki_updater.review.web import create_app
+
+            # create_app() initialises the DB schema (db.init_db); seed the queue after.
             app = create_app()
             app.config['TESTING'] = True
             client = app.test_client()
 
+            # Queue goes into the temp data dir (DB path derives from DATA_DIR at call time).
+            state.save_queue(queue)
+
             resp = client.get('/')
             assert resp.status_code == 200
-            html = resp.data.decode()
 
             # Check that escapeJsHtml function exists in the external JS file and uses <br> replacement
             js_resp = client.get('/static/js/app.js')
@@ -647,7 +647,6 @@ class TestLogAppliedBatch:
 
     def test_approve_calls_log_applied_batch(self, app_with_queue):
         """Approving a proposal should call _state.log_applied_batch once."""
-        import types
         from unittest import mock as umock
 
         mock_client = umock.MagicMock()
@@ -735,9 +734,9 @@ class TestApiProposalRegenerate:
         queue[1]['truncated'] = True
         queue[1]['_journal_id'] = 789
         queue[1].pop('_journal_id', None)
-        import os
 
         from kanka_wiki_updater.core import state
+
         state.save_queue(queue)
 
         from unittest import mock as umock
@@ -759,9 +758,9 @@ class TestApiProposalRegenerate:
         queue = _load_queue_from_file()
         queue[1]['_journal_id'] = 789
         queue[1]['truncated'] = True
-        import os
 
         from kanka_wiki_updater.core import state
+
         state.save_queue(queue)
 
         mock_journal = _types.SimpleNamespace(id=789, name='Test', date='', created_at='', entry='<p>Old synopsis.</p>')
@@ -801,9 +800,9 @@ class TestApiProposalRegenerate:
         queue = _load_queue_from_file()
         queue[1]['_journal_id'] = 789
         queue[1]['truncated'] = True
-        import os
 
         from kanka_wiki_updater.core import state
+
         state.save_queue(queue)
 
         mock_journal = _types.SimpleNamespace(id=789, name='Test', date='', created_at='', entry='<p>Old synopsis.</p>')
@@ -845,9 +844,9 @@ class TestApiProposalRegenerate:
         queue = _load_queue_from_file()
         queue[1]['_journal_id'] = 789
         queue[1]['truncated'] = True
-        import os
 
         from kanka_wiki_updater.core import state
+
         state.save_queue(queue)
 
         mock_journal = _types.SimpleNamespace(id=789, name='Test', date='', created_at='', entry='<p>Old synopsis.</p>')
@@ -891,9 +890,9 @@ class TestApiProposalRegenerate:
         queue = _load_queue_from_file()
         queue[1]['_journal_id'] = 789
         queue[1]['truncated'] = True
-        import os
 
         from kanka_wiki_updater.core import state
+
         state.save_queue(queue)
 
         mock_journal = _types.SimpleNamespace(
@@ -930,7 +929,7 @@ class TestApiProposalRegenerate:
         data = resp.get_json()
         assert data['ok'] is True
         # Journal tag from LLM output passes through as-is.
-        assert "[journal:123456|<i>Session 5</i>]" in data['proposal']['proposed_entry']
+        assert '[journal:123456|<i>Session 5</i>]' in data['proposal']['proposed_entry']
 
     def test_regenerate_injects_journal_link_before_last_paragraph(self, app_with_queue):
         """When LLM returns multiple paragraphs, journal link goes before the last one."""
@@ -940,9 +939,9 @@ class TestApiProposalRegenerate:
         queue = _load_queue_from_file()
         queue[1]['_journal_id'] = 789
         queue[1]['truncated'] = True
-        import os
 
         from kanka_wiki_updater.core import state
+
         state.save_queue(queue)
 
         mock_journal = _types.SimpleNamespace(
@@ -968,7 +967,10 @@ class TestApiProposalRegenerate:
         ):
             # LLM returns old content + new paragraph at end with journal tag.
             mock_chat.return_value = {
-                'updated_entry': '<p>Old content here.</p>\n\n[journal:123456|Session 5] Following their adventures, [character:9419629|Warryn] retired.',
+                'updated_entry': (
+                    '<p>Old content here.</p>\n\n[journal:123456|Session 5] Following their adventures, '
+                    '[character:9419629|Warryn] retired.'
+                ),
                 'change_summary': 'Added retirement info.',
                 '_is_new_info': True,
                 'relation_changes': [],
@@ -979,7 +981,7 @@ class TestApiProposalRegenerate:
         data = resp.get_json()
         proposed = data['proposal']['proposed_entry']
         # Journal tag from LLM output passes through as-is.
-        assert "[journal:123456|<i>Session 5</i>]" in proposed
+        assert '[journal:123456|<i>Session 5</i>]' in proposed
         # Old content should NOT start with a journal link.
         assert not proposed.startswith('[journal')
         assert 'Warryn' in proposed
@@ -994,9 +996,9 @@ class TestApiProposalRegenerate:
 
         # _is_new_info=True forces a re-fetch of journals so the old-path is exercised.
         queue[1]['_journal_id'] = 789
-        import os
 
         from kanka_wiki_updater.core import state
+
         state.save_queue(queue)
 
         mock_journal = _types.SimpleNamespace(
@@ -1044,9 +1046,9 @@ class TestRegenerateApiErrors:
         queue = _load_queue_from_file()
         queue[1]['_journal_id'] = 789
         queue[1]['truncated'] = True
-        import os
 
         from kanka_wiki_updater.core import state
+
         state.save_queue(queue)
 
         mock_client = umock.MagicMock()
@@ -1068,9 +1070,9 @@ class TestRegenerateApiErrors:
         if '_journal_id' in queue[1]:
             del queue[1]['_journal_id']
         queue[1]['truncated'] = True
-        import os
 
         from kanka_wiki_updater.core import state
+
         state.save_queue(queue)
 
         mock_client = umock.MagicMock()
@@ -1090,9 +1092,9 @@ class TestRegenerateApiErrors:
         queue = _load_queue_from_file()
         queue[1]['_journal_id'] = 789
         queue[1]['truncated'] = True
-        import os
 
         from kanka_wiki_updater.core import state
+
         state.save_queue(queue)
 
         mock_journal = _types.SimpleNamespace(id=789, name='Test', date='', created_at='', entry='<p>Old synopsis.</p>')
@@ -1129,6 +1131,7 @@ class TestRegenerateProposalFunction:
     def _make_mock_journal(self, entity_id=789):
         """Build a mock journal entry."""
         from types import SimpleNamespace
+
         return SimpleNamespace(
             id=entity_id,
             name='Session 1',
@@ -1140,6 +1143,7 @@ class TestRegenerateProposalFunction:
     def _make_mock_entity(self, local_id=42, entity_id=99):
         """Build a mock character entity."""
         from types import SimpleNamespace
+
         return SimpleNamespace(
             id=local_id,
             entity_id=str(entity_id),
@@ -1271,14 +1275,17 @@ class TestRegenerateProposalFunction:
             'kanka_wiki_updater.sync.synopsis_generator.build_synopsis_proposal',
             return_value={'_llm_error': 'Connection refused'},
         ):
-            result = regenerate_proposal(client, {
-                'proposal_type': 'update',
-                '_journal_id': 789,
-                'entity_local_id': 42,
-                'entity_id': 99,
-                'entity_name': 'Kael',
-                'entity_kind': 'character',
-            })
+            result = regenerate_proposal(
+                client,
+                {
+                    'proposal_type': 'update',
+                    '_journal_id': 789,
+                    'entity_local_id': 42,
+                    'entity_id': 99,
+                    'entity_name': 'Kael',
+                    'entity_kind': 'character',
+                },
+            )
 
         assert result['ok'] is False
         assert 'LLM call failed' in result['error']
@@ -1296,14 +1303,17 @@ class TestRegenerateProposalFunction:
             'kanka_wiki_updater.sync.synopsis_generator.build_synopsis_proposal',
             return_value=None,
         ):
-            result = regenerate_proposal(client, {
-                'proposal_type': 'update',
-                '_journal_id': 789,
-                'entity_local_id': 42,
-                'entity_id': 99,
-                'entity_name': 'Kael',
-                'entity_kind': 'character',
-            })
+            result = regenerate_proposal(
+                client,
+                {
+                    'proposal_type': 'update',
+                    '_journal_id': 789,
+                    'entity_local_id': 42,
+                    'entity_id': 99,
+                    'entity_name': 'Kael',
+                    'entity_kind': 'character',
+                },
+            )
 
         assert result['ok'] is False
         assert 'no meaningful change' in result['error'].lower()
@@ -1320,15 +1330,19 @@ class TestRegenerateProposalFunction:
             'kanka_wiki_updater.sync.synopsis_generator.build_synopsis_proposal',
             return_value=None,
         ):
-            result = regenerate_proposal(client, {
-                'proposal_type': 'update',
-                '_journal_id': 789,
-                'entity_local_id': 42,
-                'entity_id': 99,
-                'entity_name': 'Kael',
-                'entity_kind': 'character',
-                'proposed_entry': '<p>Existing proposed.</p>',
-            }, force=True)
+            result = regenerate_proposal(
+                client,
+                {
+                    'proposal_type': 'update',
+                    '_journal_id': 789,
+                    'entity_local_id': 42,
+                    'entity_id': 99,
+                    'entity_name': 'Kael',
+                    'entity_kind': 'character',
+                    'proposed_entry': '<p>Existing proposed.</p>',
+                },
+                force=True,
+            )
 
         assert result['ok'] is True
         # Falls back to existing proposed_entry from queue entry
@@ -1398,6 +1412,281 @@ class TestKnownRelationTypesApi:
         assert ally_idx >= 0, f"Expected 'Ally' in types but got {data['types']}"
         assert enemy_idx >= 0, f"Expected 'Enemy' in types but got {data['types']}"
         # Ally should appear before Enemy since it has higher count
-        assert ally_idx < enemy_idx, "Ally (count=5+) should come before Enemy (count=1)"
+        assert ally_idx < enemy_idx, 'Ally (count=5+) should come before Enemy (count=1)'
         assert data['counts']['Ally'] >= 5
         assert data['counts'].get('Enemy', 0) >= 1
+
+
+# ── Journal revert API (A2 mutation retention + B2 routes) ─────────────────
+
+
+class TestAppliedBatchLogging:
+    def test_update_status_retains_apply_mutations(self, app_with_queue, seed_queue):
+        """created_* keys written by apply_proposal survive the queue reload
+        and land in the logged applied batch (regression: they used to be
+        lost, making new-entity creations unrevertable)."""
+        from kanka_wiki_updater.core import state as state_mod
+
+        seed_queue(
+            [
+                {
+                    'proposal_type': 'new_entity',
+                    'entity_name': 'New Guy',
+                    'suggested_type': 'character',
+                    'draft_entry': '<p>A newcomer.</p>',
+                    'source_journal': 'Session 12',
+                    '_journal_id': 12,
+                    'status': 'pending',
+                },
+            ]
+        )
+
+        mock_client = umock.MagicMock()
+        mock_client.create_character.return_value = {
+            'data': {'id': 77, 'entity_id': 999, 'name': 'New Guy', 'entry': ''},
+        }
+        with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+            resp = app_with_queue.post('/api/proposals/0/status', json={'status': 'approved_all'})
+        assert resp.status_code == 200
+
+        batch = state_mod.get_last_applied_batch()
+        assert batch is not None
+        entry = batch['entries'][0]
+        assert entry['created_local_id'] == 77
+        assert entry['created_kind'] == 'character'
+        assert entry['created_entity_id'] == 999
+
+    def test_update_status_retains_relation_results(self, app_with_queue, seed_queue):
+        """relation_results recorded by apply_proposal are carried into the
+        logged batch even though the route reloads the queue in between."""
+        from kanka_wiki_updater.core import state as state_mod
+
+        seed_queue(
+            [
+                {
+                    'proposal_type': 'update',
+                    'entity_name': 'Alice',
+                    'entity_kind': 'character',
+                    'entity_id': 101,
+                    'entity_local_id': 1,
+                    'proposed_entry': '<p>New.</p>',
+                    'previous_entry': '<p>Old.</p>',
+                    'source_journal': 'Session 12',
+                    '_journal_id': 12,
+                    'relation_changes': [],
+                    'status': 'pending',
+                },
+            ]
+        )
+
+        def fake_apply(client, proposal, cache):
+            proposal['relation_results'] = [
+                {
+                    'action_taken': 'created',
+                    'target_id': 202,
+                    'target_name': 'Bob',
+                    'owner_id': 101,
+                    'previous_relation': None,
+                }
+            ]
+            return {'ok': True, 'message': 'ok', 'warnings': []}
+
+        with (
+            umock.patch('kanka_wiki_updater.review.web.KankaClient'),
+            umock.patch('kanka_wiki_updater.sync.sync_engine.apply_proposal', side_effect=fake_apply),
+        ):
+            resp = app_with_queue.post('/api/proposals/0/status', json={'status': 'approved_all'})
+        assert resp.status_code == 200
+
+        batch = state_mod.get_last_applied_batch()
+        assert batch['entries'][0]['relation_results'][0]['target_id'] == 202
+
+    def test_sync_proposal_logs_batch(self, app_with_queue, seed_queue):
+        """POST /api/proposals/<i>/sync records an applied batch on success
+        (it used to apply changes without any batch record)."""
+        from kanka_wiki_updater.core import state as state_mod
+
+        seed_queue(
+            [
+                {
+                    'proposal_type': 'update',
+                    'entity_name': 'Alice',
+                    'entity_kind': 'character',
+                    'entity_id': 101,
+                    'entity_local_id': 1,
+                    'proposed_entry': '<p>New.</p>',
+                    'previous_entry': '<p>Old.</p>',
+                    'source_journal': 'Session 12',
+                    '_journal_id': 12,
+                    'relation_changes': [],
+                    'status': 'pending',
+                },
+            ]
+        )
+
+        with (
+            umock.patch('kanka_wiki_updater.review.web.KankaClient'),
+            umock.patch(
+                'kanka_wiki_updater.sync.sync_engine.apply_proposal',
+                return_value={'ok': True, 'message': 'ok', 'warnings': []},
+            ),
+        ):
+            resp = app_with_queue.post('/api/proposals/0/sync')
+        assert resp.status_code == 200
+        assert state_mod.get_last_applied_batch() is not None
+
+    def test_sync_proposal_failure_logs_nothing(self, app_with_queue, seed_queue):
+        from kanka_wiki_updater.core import state as state_mod
+
+        seed_queue(
+            [
+                {
+                    'proposal_type': 'update',
+                    'entity_name': 'Alice',
+                    'entity_kind': 'character',
+                    'entity_id': 101,
+                    'entity_local_id': 1,
+                    'proposed_entry': '<p>New.</p>',
+                    'previous_entry': '<p>Old.</p>',
+                    'source_journal': 'Session 12',
+                    '_journal_id': 12,
+                    'relation_changes': [],
+                    'status': 'pending',
+                },
+            ]
+        )
+
+        with (
+            umock.patch('kanka_wiki_updater.review.web.KankaClient'),
+            umock.patch(
+                'kanka_wiki_updater.sync.sync_engine.apply_proposal',
+                return_value={'ok': False, 'message': 'boom', 'warnings': []},
+            ),
+        ):
+            resp = app_with_queue.post('/api/proposals/0/sync')
+        assert resp.status_code == 200
+        assert state_mod.get_last_applied_batch() is None
+
+
+def _journal_entry(name, local_id, journal_id, title, previous='Old text'):
+    return {
+        'proposal_type': 'update',
+        'entity_name': name,
+        'entity_kind': 'character',
+        'entity_id': local_id,
+        'entity_local_id': local_id,
+        'previous_entry': previous,
+        'source_journal': title,
+        '_journal_id': journal_id,
+    }
+
+
+class TestRevertRoutes:
+    def test_journals_endpoint_groups_and_detects_conflicts(self, app_with_queue):
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.log_applied_batch(
+            [
+                _journal_entry('Shared', 1, 101, 'Session A'),
+                _journal_entry('OnlyA', 2, 101, 'Session A'),
+            ]
+        )
+        state_mod.log_applied_batch(
+            [
+                _journal_entry('Shared', 1, 202, 'Session B'),
+                _journal_entry('OnlyB', 3, 202, 'Session B'),
+            ]
+        )
+
+        resp = app_with_queue.get('/api/revert/journals')
+        assert resp.status_code == 200
+        journals = resp.get_json()['journals']
+        assert len(journals) == 2
+
+        by_title = {j['title']: j for j in journals}
+        assert by_title['Session A']['change_count'] == 2
+        assert by_title['Session A']['batch_count'] == 1
+        assert by_title['Session A']['entity_names'] == ['OnlyA', 'Shared']
+        # Both journals touched entity local_id 1 -> both get a conflict
+        conflict_ids = {j['title']: [c['local_id'] for c in j['conflicts']] for j in journals}
+        assert conflict_ids['Session A'] == ['1']
+        assert conflict_ids['Session B'] == ['1']
+
+    def test_journals_endpoint_empty(self, app_with_queue):
+        resp = app_with_queue.get('/api/revert/journals')
+        assert resp.status_code == 200
+        assert resp.get_json()['journals'] == []
+
+    def test_revert_journal_endpoint_reverts_purges_and_unmarks(self, app_with_queue, seed_queue):
+        from kanka_wiki_updater.core import state as state_mod
+
+        seed_queue(
+            [
+                {'entity_name': 'Alice', 'status': 'applied', '_journal_id': 101, 'source_journal': 'Session A'},
+                {'entity_name': 'Rejected', 'status': 'rejected', '_journal_id': 101, 'source_journal': 'Session A'},
+                {'entity_name': 'Other', 'status': 'applied', '_journal_id': 202, 'source_journal': 'Session B'},
+            ]
+        )
+        state_mod.log_applied_batch(
+            [
+                _journal_entry('Alice', 1, 101, 'Session A', previous='Very old'),
+            ]
+        )
+        state_mod.mark_journal_processed(101, title='Session A')
+        state_mod.mark_journal_processed(202, title='Session B')
+
+        mock_client = umock.MagicMock()
+        with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+            resp = app_with_queue.post('/api/revert/journal', json={'journal_key': '101'})
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data['failed'] == 0
+        assert data['proposals_removed'] == 2
+        assert data['journal_unmarked'] is True
+        assert data['title'] == 'Session A'
+
+        mock_client.update_entity_entry.assert_called_once_with('characters', 1, 'Very old')
+        # Batch marked reverted
+        assert state_mod.get_last_applied_batch() is None
+        # All Session A proposals deleted (applied AND rejected); other
+        # journal untouched; journal un-marked for re-sync.
+        queue = _load_queue_from_file()
+        names = [p['entity_name'] for p in queue]
+        assert names == ['Other']
+        assert 101 not in state_mod.get_processed_journal_ids()
+        assert 202 in state_mod.get_processed_journal_ids()
+
+    def test_revert_journal_endpoint_unknown_journal_404(self, app_with_queue):
+        resp = app_with_queue.post('/api/revert/journal', json={'journal_key': 'nope'})
+        assert resp.status_code == 404
+
+    def test_revert_journal_endpoint_missing_key_400(self, app_with_queue):
+        resp = app_with_queue.post('/api/revert/journal', json={})
+        assert resp.status_code == 400
+
+    def test_revert_journal_endpoint_multi_batch_newest_first(self, app_with_queue, seed_queue):
+        """Two unreverted batches from one journal revert newest-first and
+        both get marked."""
+        from kanka_wiki_updater.core import state as state_mod
+
+        seed_queue([{'entity_name': 'X', 'status': 'pending', '_journal_id': 101, 'source_journal': 'Session A'}])
+        state_mod.log_applied_batch(
+            [
+                _journal_entry('Old', 1, 101, 'Session A', previous='Oldest'),
+            ]
+        )
+        state_mod.log_applied_batch(
+            [
+                _journal_entry('New', 2, 101, 'Session A', previous='Newer'),
+            ]
+        )
+
+        mock_client = umock.MagicMock()
+        with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+            resp = app_with_queue.post('/api/revert/journal', json={'journal_key': '101'})
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert len(data['reverted_batches']) == 2
+        called = [c.args[1] for c in mock_client.update_entity_entry.call_args_list]
+        assert called == [2, 1]
+        assert state_mod.get_last_applied_batch() is None

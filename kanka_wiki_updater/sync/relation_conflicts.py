@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 
 # Lazy-import RelationTypeTracker to avoid circular imports.
 # The tracker is only needed when detect_unknown_types() or the enhanced
 # apply_resolutions() is called with a tracker argument.
 def _get_tracker():
     """Return a lazily-loaded RelationTypeTracker instance."""
-    from .relation_types import RelationTypeTracker  # noqa: F811
+    from .relation_types import RelationTypeTracker
+
     return RelationTypeTracker()
 
 
@@ -149,7 +148,8 @@ def detect_unknown_types(proposals, relation_tracker=None):
 
     # Accept either a tracker instance or a data_dir path string
     if isinstance(relation_tracker, str):
-        from .relation_types import RelationTypeTracker  # noqa: F811
+        from .relation_types import RelationTypeTracker
+
         relation_tracker = RelationTypeTracker(data_dir=relation_tracker)
         relation_tracker.load()
 

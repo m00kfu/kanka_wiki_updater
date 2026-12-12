@@ -41,6 +41,7 @@ if __name__ == '__main__' and __package__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 try:
+    from ..sync.relation_types import RelationTypeTracker
     from .core import config, state
     from .core.kanka_client import KankaClient
     from .core.mentions import (
@@ -60,7 +61,6 @@ try:
         propose_update,
         relation_summary,
     )
-    from ..sync.relation_types import RelationTypeTracker  # noqa: E402
 except ImportError:
     from kanka_wiki_updater.core import config, state
     from kanka_wiki_updater.core.kanka_client import KankaClient
@@ -70,6 +70,7 @@ except ImportError:
         linked_entity_ids,
         strip_html,
     )
+    from kanka_wiki_updater.sync.relation_types import RelationTypeTracker
     from kanka_wiki_updater.sync.synopsis_generator import (  # noqa: F401 -- kept for potential external callers
         NEW_ENTITY_SYSTEM_PROMPT,
         NEW_ENTITY_USER_PROMPT_TEMPLATE,
@@ -80,12 +81,12 @@ except ImportError:
         propose_update,
         relation_summary,
     )
-    from kanka_wiki_updater.sync.relation_types import RelationTypeTracker  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
 # Default no-op callbacks — callers can override any subset
 # ---------------------------------------------------------------------------
+
 
 def _default_callbacks():
     """Return a dict of default (no-op) callback functions."""
@@ -104,6 +105,7 @@ def _default_callbacks():
 # ---------------------------------------------------------------------------
 # Business logic (extracted from sync_pipeline.py — unchanged behavior)
 # ---------------------------------------------------------------------------
+
 
 def find_mentioned_entities(journal_entry_raw, index):
     """Find entity IDs mentioned in a journal entry via wiki links and fuzzy name matching."""
@@ -128,7 +130,8 @@ def journal_sort_key(journal):
     year = journal.get('calendar_year')
     if year is not None:
         return (
-            0, int(year),
+            0,
+            int(year),
             journal.get('calendar_month') or 0,
             journal.get('calendar_day') or 0,
             journal.get('created_at', '') or '',
@@ -241,6 +244,7 @@ def propose_new_entities(journal, known_names):
 # Core ingest engine with callback support
 # ---------------------------------------------------------------------------
 
+
 def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
     """Run the journal ingestion pipeline.
 
@@ -347,7 +351,8 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
 
             # Emit full list of entities upfront so the UI can display them all.
             cbs['journal_entities_discovered'](
-                journal.get('name', ''), entity_names_for_journal,
+                journal.get('name', ''),
+                entity_names_for_journal,
             )
 
             # Track per-entity success/failure for individual status emission
@@ -404,6 +409,7 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
                         '_journal_id': journal['id'],
                         '_source_journal_url': _build_journal_url(journal['id']),
                         'previous_entry': entity['entry'] or '',
+                        'previous_entry_full': entity['entry'] or '',
                         'proposed_entry': '',
                         'change_summary': '',
                         'relation_changes': [],
@@ -428,15 +434,16 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
                 # completes, so the UI updates in real-time instead of waiting for
                 # ALL entities to finish before showing any results.
                 ok = entity_ok.get(eid, False)
-                error_msg = 'LLM call failed' if not ok else None
                 cbs['llm_result'](entity['name'], journal.get('name', ''), ok, llm_result_data)
 
                 # Check for cancellation after each entity's LLM call completes.
                 # The in-flight LLM call cannot be interrupted, but subsequent
                 # entities won't start processing once cancelled.
                 if cancelled_event is not None and cancelled_event.is_set():
-                    print(f'\nSync cancelled by user after processing {journal_entity_count} entity(ies) for '
-                          f"'{journal.get('name', '')}'.")
+                    print(
+                        f'\nSync cancelled by user after processing {journal_entity_count} entity(ies) for '
+                        f"'{journal.get('name', '')}'."
+                    )
                     cancelled_during_journal = True
                     break
 
@@ -490,6 +497,7 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
 # ---------------------------------------------------------------------------
 # CLI entry point (unchanged behavior — wraps run_ingest with terminal callbacks)
 # ---------------------------------------------------------------------------
+
 
 def main(limit=None):
     """CLI entry point for `python -m kanka_wiki_updater.sync_pipeline [--limit N]`."""

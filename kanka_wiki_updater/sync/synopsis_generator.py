@@ -30,20 +30,19 @@ import sys
 import unicodedata
 
 from kanka_wiki_updater.core import config
-from kanka_wiki_updater.llm.client import LLMError, chat_json
 from kanka_wiki_updater.core.mentions import (
     JOURNAL_LINK_RE,
     normalize_text,
     strip_html,
-    strip_journal_links,
 )
 from kanka_wiki_updater.core.prompts import (
-    NEW_ENTITY_SYSTEM_PROMPT,  # noqa: F401 -- re-exported for sync_pipeline consumers
-    NEW_ENTITY_USER_PROMPT_TEMPLATE,  # noqa: F401 -- re-exported for sync_pipeline consumers
-    RELATION_SYSTEM_PROMPT,  # noqa: F401 -- re-exported for focused relation extraction
+    NEW_ENTITY_SYSTEM_PROMPT,
+    NEW_ENTITY_USER_PROMPT_TEMPLATE,
+    RELATION_SYSTEM_PROMPT,
     SYSTEM_PROMPT,
     USER_PROMPT_TEMPLATE,
 )
+from kanka_wiki_updater.llm.client import LLMError, chat_json
 
 # ---------------------------------------------------------------------------
 # Journal text annotation
@@ -173,8 +172,7 @@ def relation_summary(relations, index):
 # ---------------------------------------------------------------------------
 
 
-def _build_prompts(entity_id, entity, journal, index, display_name_map=None,
-                   known_types_list=''):
+def _build_prompts(entity_id, entity, journal, index, display_name_map=None, known_types_list=''):
     """Build annotated session text and formatted user prompt for the LLM.
 
     Parameters
@@ -204,10 +202,7 @@ def _build_prompts(entity_id, entity, journal, index, display_name_map=None,
     # Kanka can return empty strings, whitespace-only values, or (rarely)
     # large chunks of the entry body as "name".  Fall back to a short session
     # reference when the name looks suspicious.
-    if not raw_name.strip() or len(raw_name) > 120:
-        display_name = f'Session {_journal_ref}'
-    else:
-        display_name = raw_name
+    display_name = f'Session {_journal_ref}' if not raw_name.strip() or len(raw_name) > 120 else raw_name
     session_text = _annotate_journals(clean_raw_text, _journal_ref, display_name=display_name)
 
     # Build a map so post-processing can re-inject <i> tags if the LLM
@@ -237,7 +232,7 @@ def _parse_journal_tag_open(s):
     if not s.startswith('[journal:'):
         return None, None
     # skip past '[journal:'
-    rest = s[len('[journal:'):]  # e.g. '123|Some text [loc:...|...] more'
+    rest = s[len('[journal:') :]  # e.g. '123|Some text [loc:...|...] more'
     # find the pipe separating ID from name
     idx = rest.find('|')
     if idx < 0:
@@ -250,7 +245,7 @@ def _parse_journal_tag_open(s):
     journal_id = rest[:idx]
     if not journal_id.isdigit():
         return None, None
-    after_pipe = rest[idx + 1:]  # e.g. 'Name [loc:...|...] more'
+    after_pipe = rest[idx + 1 :]  # e.g. 'Name [loc:...|...] more'
     # find the matching closing ] by counting nested brackets
     depth = 0
     for i, ch in enumerate(after_pipe):
@@ -307,14 +302,14 @@ def _inject_journal_italics(text, display_name_map):
             result.append(para)
             continue
         # Use the same balanced-bracket logic as _parse_journal_tag_open
-        rest = stripped[len('[journal:'):]
+        rest = stripped[len('[journal:') :]
         pipe_idx = rest.find('|')
         if pipe_idx < 0:
             # bare [journal:N] — no name to italicize
             result.append(para)
             continue
         journal_id = rest[:pipe_idx]
-        after_pipe = rest[pipe_idx + 1:]
+        after_pipe = rest[pipe_idx + 1 :]
         # Find the matching closing ] by counting nested brackets
         depth = 0
         close_idx = -1
@@ -331,7 +326,6 @@ def _inject_journal_italics(text, display_name_map):
             result.append(para)
             continue
         name = after_pipe[:close_idx].strip()
-        full_tag_open = '[journal:' + rest[:pipe_idx + len(after_pipe[:close_idx]) + 1]
         # Check if already has <i> tags around the name
         expected_with_i = f'<i>{name}</i>'
         if expected_with_i in stripped:
@@ -347,15 +341,7 @@ def _inject_journal_italics(text, display_name_map):
         # which corresponds to position (len('[journal:') + pipe_idx
         # + 1 + close_idx) in stripped.
         bracket_end = len('[journal:') + pipe_idx + 1 + close_idx
-        new_para = (
-            prefix_spaces
-            + '[journal:'
-            + rest[:pipe_idx]
-            + '|<i>'
-            + name
-            + '</i>]'
-            + stripped[bracket_end + 1:]
-        )
+        new_para = prefix_spaces + '[journal:' + rest[:pipe_idx] + '|<i>' + name + '</i>]' + stripped[bracket_end + 1 :]
         result.append(new_para)
 
     return '\n\n'.join(result)
@@ -364,7 +350,7 @@ def _inject_journal_italics(text, display_name_map):
 _JOURNAL_TAG_CLOSE_RE = re.compile(
     r'(\[/journal\]|</i>\])'  # closing bracket (bare or </i>]</i>)
     r'\s*'
-    r'(?=[^\s])',              # only when followed by non-whitespace
+    r'(?=[^\s])',  # only when followed by non-whitespace
     re.DOTALL,
 )
 
@@ -410,7 +396,7 @@ def _deduplicate_journal_tags(text):
         journal_id, full_tag = _parse_journal_tag_open(stripped)
         if journal_id is not None:
             # journal_id and full_tag already set by _parse_journal_tag_open
-            rest = stripped[len(full_tag):]
+            rest = stripped[len(full_tag) :]
             prefix = para[: len(para) - len(stripped)]  # leading whitespace
             if block_journal_id == journal_id:
                 # Duplicate tag within the same contiguous tagged block.
@@ -424,9 +410,6 @@ def _deduplicate_journal_tags(text):
             result.append(para)
 
     return '\n\n'.join(result)
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -523,7 +506,7 @@ def compute_new_attitude(current_score: int | None, delta: int) -> int:
     Parameters
     ----------
     current_score : int or None
-        The entity's current attitude toward the target (Kanka scale −100…+100),
+        The entity's current attitude toward the target (Kanka scale -100…+100),
         or ``None`` if no prior relation exists.
     delta : int
         The LLM-derived change to apply.
@@ -531,7 +514,7 @@ def compute_new_attitude(current_score: int | None, delta: int) -> int:
     Returns
     -------
     int
-        The new clamped score in [−100, 100]. If *current_score* is None,
+        The new clamped score in [-100, 100]. If *current_score* is None,
         returns the delta as-is (clamped).
     """
     if current_score is None:
@@ -540,8 +523,7 @@ def compute_new_attitude(current_score: int | None, delta: int) -> int:
     return max(-100, min(100, current_score + delta))
 
 
-def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None,
-                            relation_tracker=None):
+def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, relation_tracker=None):
     """Build a synopsis update proposal for an entity based on a single journal entry.
 
     This is the shared core used by both ``sync_pipeline.propose_update()`` and
@@ -572,14 +554,15 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None,
         ``None`` when no meaningful change was detected.
     """
     # Build known-types list for the prompt
-    if relation_tracker:
-        known_types_list = '\n'.join(f'  - {t}' for t in relation_tracker.get_sorted_labels())
-    else:
-        known_types_list = ''
+    known_types_list = '\n'.join(f'  - {t}' for t in relation_tracker.get_sorted_labels()) if relation_tracker else ''
 
     display_name_map: dict[str, str] = {}
     _session_text, user_prompt = _build_prompts(
-        entity_id, entity, journal, index, display_name_map=display_name_map,
+        entity_id,
+        entity,
+        journal,
+        index,
+        display_name_map=display_name_map,
         known_types_list=known_types_list,
     )
     if user_prompt is None:
@@ -626,8 +609,9 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None,
     # Detect when the LLM output is significantly shorter than the input,
     # which often means information was lost (summarized/condensed instead
     # of preserved). Flag it so review.py can warn the human reviewer.
-    _prev_stripped = JOURNAL_LINK_RE.sub('', entity.get('entry', '') or '')
-    previous_text = _prev_stripped if _prev_stripped.strip() else entity.get('entry', '')
+    _prev_raw = entity.get('entry', '') or ''
+    _prev_stripped = JOURNAL_LINK_RE.sub('', _prev_raw)
+    previous_text = _prev_stripped if _prev_stripped.strip() else _prev_raw
 
     _info_loss_threshold = 0.65  # flag if new text < 65% of old text length
     is_potentially_truncated = len(proposed_text) < _info_loss_threshold * len(previous_text)
@@ -636,7 +620,9 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None,
     if no_text_change:
         return None  # model decided nothing meaningfully changed
 
-    synopsis_result['truncated'] = synopsis_result.get('truncated', False) or '[TRUNCATED:' in (synopsis_result.get('change_summary', '') or '')
+    synopsis_result['truncated'] = synopsis_result.get('truncated', False) or '[TRUNCATED:' in (
+        synopsis_result.get('change_summary', '') or ''
+    )
     if is_potentially_truncated and not synopsis_result['truncated']:
         synopsis_result['_info_loss_warning'] = True  # internal flag for review.py
 
@@ -674,7 +660,7 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None,
                     continue  # LLM didn't provide a delta — leave attitude as-is (backward compat)
 
                 target_name = rc.get('target_name', '')
-                entity_relations = (entity.get('relations') or [])
+                entity_relations = entity.get('relations') or []
                 target_id = _resolve_target_name(target_name, index)
                 current_score = _get_current_attitude(entity_relations, target_id) if target_id else None
 
@@ -717,11 +703,18 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None,
         '_journal_id': journal['id'],
         '_source_journal_url': _build_journal_url(journal['id']),
         'previous_entry': previous_text,
+        # Verbatim pre-sync Kanka text (citation tags included). The stripped
+        # ``previous_entry`` above feeds the UI diff / info-loss detection;
+        # the revert tooling must restore THIS, or citations get wiped.
+        'previous_entry_full': _prev_raw,
         'proposed_entry': proposed_text,
         'change_summary': synopsis_result.get('change_summary', ''),
         'relation_changes': validated_rels,
         'uncertain': synopsis_result.get('uncertain', []),
-        'truncated': synopsis_result.get('truncated', False) or '[TRUNCATED:' in (synopsis_result.get('change_summary', '') or ''),
+        'truncated': (
+            synopsis_result.get('truncated', False)
+            or '[TRUNCATED:' in (synopsis_result.get('change_summary', '') or '')
+        ),
         '_info_loss_warning': is_potentially_truncated and not synopsis_result['truncated'],
         'status': 'pending',
     }
@@ -739,7 +732,10 @@ def propose_update(entity_id, entity, journal, index, relation_tracker=None):
     Keeps existing call sites unchanged while sharing all logic internally.
     """
     return build_synopsis_proposal(
-        entity_id, entity, journal, index,
+        entity_id,
+        entity,
+        journal,
+        index,
         relation_tracker=relation_tracker,
     )
 
@@ -809,7 +805,7 @@ def regenerate_proposal(client, proposal, force=False, relation_tracker=None):
     """Re-run a truncated update or new-entity proposal through the LLM with higher token limits.
 
     For **update** proposals: fetches fresh data from Kanka (source journal + current entity
-    state), then calls ``build_synopsis_proposal()`` with 2× max_tokens.
+    state), then calls ``build_synopsis_proposal()`` with 2x max_tokens.
 
     For **new_entity** proposals: re-calls the new-entity LLM prompt using the source journal,
     producing a fresh draft synopsis for the proposed entity.
@@ -844,10 +840,7 @@ def regenerate_proposal(client, proposal, force=False, relation_tracker=None):
     if not journal_id:
         return {
             'ok': False,
-            'error': (
-                'This proposal lacks _journal_id — '
-                'cannot locate the original session.'
-            ),
+            'error': ('This proposal lacks _journal_id — cannot locate the original session.'),
         }
 
     # --- Fetch source journal ---------------------------------------------
@@ -859,21 +852,25 @@ def regenerate_proposal(client, proposal, force=False, relation_tracker=None):
     if not src_journal:
         return {'ok': False, 'error': 'Source journal not found.'}
 
-    # --- Compute 2× max_tokens for regeneration ---------------------------
-    regen_max = (
-        config.LLM_MAX_TOKENS * 2
-        if config.LLM_PROVIDER != 'gemini'
-        else config.GEMINI_MAX_TOKENS * 2
-    )
+    # --- Compute 2x max_tokens for regeneration ---------------------------
+    regen_max = config.LLM_MAX_TOKENS * 2 if config.LLM_PROVIDER != 'gemini' else config.GEMINI_MAX_TOKENS * 2
 
     # --- Dispatch by proposal type ----------------------------------------
     if ptype == 'new_entity':
         return _regenerate_new_entity(
-            client, proposal, src_journal, regen_max, force=force,
+            client,
+            proposal,
+            src_journal,
+            regen_max,
+            force=force,
         )
     else:
         return _regenerate_update(
-            client, proposal, src_journal, regen_max, force=force,
+            client,
+            proposal,
+            src_journal,
+            regen_max,
+            force=force,
             relation_tracker=relation_tracker,
         )
 
@@ -886,9 +883,6 @@ def _regenerate_new_entity(client, proposal, src_journal, regen_max, force=False
             'ok': False,
             'error': 'This proposal lacks an entity name.',
         }
-
-    # Build a minimal index so relation resolution works (new entities have no relations).
-    idx = build_entity_index(client)
 
     # Strip HTML from the source journal for the prompt.
     session_text = strip_html(src_journal.get('entry', '') or '')
@@ -975,10 +969,7 @@ def _regenerate_update(client, proposal, src_journal, regen_max, force=False, re
     if not entity_id:
         return {
             'ok': False,
-            'error': (
-                'This proposal lacks the data needed to regenerate. '
-                'Re-run sync_pipeline for fresh proposals.'
-            ),
+            'error': ('This proposal lacks the data needed to regenerate. Re-run sync_pipeline for fresh proposals.'),
         }
 
     # --- Fetch fresh entity data (may have changed since original sync) ----
@@ -1010,7 +1001,11 @@ def _regenerate_update(client, proposal, src_journal, regen_max, force=False, re
 
     # --- Call the synopsis generator --------------------------------------
     result_proposal = build_synopsis_proposal(
-        int(entity_id), entity, src_journal, idx, max_tokens=regen_max,
+        int(entity_id),
+        entity,
+        src_journal,
+        idx,
+        max_tokens=regen_max,
         relation_tracker=relation_tracker,
     )
 

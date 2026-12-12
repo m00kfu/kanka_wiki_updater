@@ -1,10 +1,7 @@
-import json
 import os
-import types
 import unittest.mock as mock
 
 import pytest
-
 
 # ── SQLite state fixture (Phase 1) ────────────────────────────────────────
 
@@ -14,6 +11,7 @@ def state_db(tmp_path, monkeypatch):
     """Point state at a fresh SQLite DB in tmp_path."""
     import kanka_wiki_updater.core.config as config
     from kanka_wiki_updater.core import db
+
     monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
     db.close_all()
     db.init_db()
@@ -35,6 +33,7 @@ def mock_env():
     # setting the variable to ensure tests always run with relations enabled.
     os.environ['GENERATE_RELATIONS'] = 'true'
     import kanka_wiki_updater.core.config as config
+
     _raw = os.environ.get('GENERATE_RELATIONS', '').strip()
     if _raw:
         config.GENERATE_RELATIONS = _raw.lower() not in ('false', '0', '')
@@ -55,10 +54,12 @@ def mock_requests(monkeypatch):
 @pytest.fixture
 def seed_queue(state_db):
     """Seed the SQLite queue with a list of proposals."""
+
     def _seed(proposals):
         from kanka_wiki_updater.core import state
-        state.save_queue({'proposals': proposals,
-                          '_tree_state': {'per_tab': {}}})
+
+        state.save_queue({'proposals': proposals, '_tree_state': {'per_tab': {}}})
+
     return _seed
 
 
@@ -102,12 +103,13 @@ def mock_queue(seed_queue):
 @pytest.fixture
 def app_with_queue(mock_queue):
     """Create a Flask test client with the review_web app and a seeded queue."""
-    from kanka_wiki_updater.review.web import create_app
     import kanka_wiki_updater.review.web as rw
+    from kanka_wiki_updater.review.web import create_app
 
     # Reset module-level sync job state between tests
     rw._sync_jobs.clear()
     from kanka_wiki_updater.sync import sync_orchestrator as so
+
     so._jobs.clear()
 
     app = create_app()

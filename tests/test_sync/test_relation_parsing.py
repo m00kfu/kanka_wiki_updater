@@ -7,16 +7,16 @@ These tests verify that build_synopsis_proposal correctly:
 4. Enriches proposals with _type_status and similar_types
 """
 
-import pytest
 import sys
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kanka_wiki_updater.sync.relation_types import RelationTypeTracker
 from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -67,20 +67,24 @@ def test_parse_valid_relation_changes():
     tracker = RelationTypeTracker()
 
     with mock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
-        mock_chat.return_value = _mock_llm_response([
-            {
-                'action': 'create', 'target_name': 'Bob', 'relation': 'Ally',
-                'attitude_delta': 15,
-            },
-            {
-                'action': 'update', 'target_name': 'Carol', 'relation': 'Rival',
-                'attitude_delta': -10,
-            },
-        ])
-
-        entity = _make_entity(
-            relations=[{'target_id': 999, 'relation': 'Acquaintance', 'attitude': 20}]
+        mock_chat.return_value = _mock_llm_response(
+            [
+                {
+                    'action': 'create',
+                    'target_name': 'Bob',
+                    'relation': 'Ally',
+                    'attitude_delta': 15,
+                },
+                {
+                    'action': 'update',
+                    'target_name': 'Carol',
+                    'relation': 'Rival',
+                    'attitude_delta': -10,
+                },
+            ]
         )
+
+        entity = _make_entity(relations=[{'target_id': 999, 'relation': 'Acquaintance', 'attitude': 20}])
         journal = _make_journal()
         index = {999: {'name': 'Carol'}}
 
@@ -161,10 +165,12 @@ def test_validate_known_type_not_flagged():
     tracker.add_type('Enemy')
 
     with mock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
-        mock_chat.return_value = _mock_llm_response([
-            {'action': 'create', 'target_name': 'Bob', 'relation': 'Ally'},
-            {'action': 'update', 'target_name': 'Carol', 'relation': 'enemy'},  # lowercase
-        ])
+        mock_chat.return_value = _mock_llm_response(
+            [
+                {'action': 'create', 'target_name': 'Bob', 'relation': 'Ally'},
+                {'action': 'update', 'target_name': 'Carol', 'relation': 'enemy'},  # lowercase
+            ]
+        )
 
         entity = _make_entity()
         journal = _make_journal()
@@ -174,7 +180,9 @@ def test_validate_known_type_not_flagged():
 
     assert result is not None
     for rc in result['relation_changes']:
-        assert rc['_type_status'] == 'known', f"Expected 'known' but got {rc['_type_status']} for '{rc.get('relation')}'"
+        assert rc['_type_status'] == 'known', (
+            f"Expected 'known' but got {rc['_type_status']} for '{rc.get('relation')}'"
+        )
         assert rc['similar_types'] == []
 
 
@@ -184,9 +192,11 @@ def test_validate_new_type_flagged_with_similar():
     tracker.add_type('Ally')
 
     with mock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
-        mock_chat.return_value = _mock_llm_response([
-            {'action': 'create', 'target_name': 'Bob', 'relation': 'Allie'},  # typo of Ally
-        ])
+        mock_chat.return_value = _mock_llm_response(
+            [
+                {'action': 'create', 'target_name': 'Bob', 'relation': 'Allie'},  # typo of Ally
+            ]
+        )
 
         entity = _make_entity()
         journal = _make_journal()
@@ -203,9 +213,11 @@ def test_validate_new_type_flagged_with_similar():
 def test_validate_unknown_when_no_tracker():
     """No tracker → _type_status is 'unknown', no suggestions."""
     with mock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
-        mock_chat.return_value = _mock_llm_response([
-            {'action': 'create', 'target_name': 'Bob', 'relation': 'Whatever'},
-        ])
+        mock_chat.return_value = _mock_llm_response(
+            [
+                {'action': 'create', 'target_name': 'Bob', 'relation': 'Whatever'},
+            ]
+        )
 
         entity = _make_entity()
         journal = _make_journal()
@@ -270,15 +282,17 @@ def test_prompt_without_tracker_has_placeholder():
 def test_relation_changes_preserves_extra_fields():
     """attitude_delta and reason fields from LLM are handled correctly."""
     with mock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
-        mock_chat.return_value = _mock_llm_response([
-            {
-                'action': 'create',
-                'target_name': 'Bob',
-                'relation': 'Ally',
-                'attitude_delta': 15,
-                'reason': 'They helped Alice in battle.',
-            },
-        ])
+        mock_chat.return_value = _mock_llm_response(
+            [
+                {
+                    'action': 'create',
+                    'target_name': 'Bob',
+                    'relation': 'Ally',
+                    'attitude_delta': 15,
+                    'reason': 'They helped Alice in battle.',
+                },
+            ]
+        )
 
         entity = _make_entity()
         journal = _make_journal()
@@ -299,9 +313,11 @@ def test_empty_relation_label_treated_as_known():
     tracker = RelationTypeTracker()
 
     with mock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
-        mock_chat.return_value = _mock_llm_response([
-            {'action': 'create', 'target_name': 'Bob'},  # no relation field
-        ])
+        mock_chat.return_value = _mock_llm_response(
+            [
+                {'action': 'create', 'target_name': 'Bob'},  # no relation field
+            ]
+        )
 
         entity = _make_entity()
         journal = _make_journal()
@@ -336,6 +352,7 @@ def test_llm_error_returns_error_dict():
     """LLM error → proposal with _llm_error field."""
     with mock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
         from kanka_wiki_updater.llm.client import LLMError
+
         mock_chat.side_effect = LLMError('Connection refused')
 
         entity = _make_entity()
@@ -351,18 +368,18 @@ def test_llm_error_returns_error_dict():
 def test_zero_delta_is_intentional_not_ignored():
     """Delta of 0 means the LLM considered it and decided no change — attitude should be set."""
     with mock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
-        mock_chat.return_value = _mock_llm_response([
-            {
-                'action': 'update',
-                'target_name': 'Carol',
-                'relation': 'Rival',
-                'attitude_delta': 0,  # intentional no-change
-            },
-        ])
-
-        entity = _make_entity(
-            relations=[{'target_id': 999, 'relation': 'Rival', 'attitude': -30}]
+        mock_chat.return_value = _mock_llm_response(
+            [
+                {
+                    'action': 'update',
+                    'target_name': 'Carol',
+                    'relation': 'Rival',
+                    'attitude_delta': 0,  # intentional no-change
+                },
+            ]
         )
+
+        entity = _make_entity(relations=[{'target_id': 999, 'relation': 'Rival', 'attitude': -30}])
         journal = _make_journal()
         index = {999: {'name': 'Carol'}}
 
@@ -375,14 +392,16 @@ def test_zero_delta_is_intentional_not_ignored():
 def test_unresolved_target_name_still_applies_delta():
     """When target_name doesn't resolve (typo/hallucination), delta is still applied from baseline 0."""
     with mock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
-        mock_chat.return_value = _mock_llm_response([
-            {
-                'action': 'create',
-                'target_name': 'Bobb',  # typo — doesn't match any entity in index
-                'relation': 'Ally',
-                'attitude_delta': 15,
-            },
-        ])
+        mock_chat.return_value = _mock_llm_response(
+            [
+                {
+                    'action': 'create',
+                    'target_name': 'Bobb',  # typo — doesn't match any entity in index
+                    'relation': 'Ally',
+                    'attitude_delta': 15,
+                },
+            ]
+        )
 
         entity = _make_entity()
         journal = _make_journal()
@@ -412,18 +431,18 @@ def test_prompt_includes_dynamic_attitude_guidance():
 def test_attitude_clamped_at_upper_bound():
     """When current_score + delta > 100, clamp to 100."""
     with mock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
-        mock_chat.return_value = _mock_llm_response([
-            {
-                'action': 'update',
-                'target_name': 'Carol',
-                'relation': 'Ally',
-                'attitude_delta': 25,
-            },
-        ])
-
-        entity = _make_entity(
-            relations=[{'target_id': 999, 'relation': 'Ally', 'attitude': 90}]
+        mock_chat.return_value = _mock_llm_response(
+            [
+                {
+                    'action': 'update',
+                    'target_name': 'Carol',
+                    'relation': 'Ally',
+                    'attitude_delta': 25,
+                },
+            ]
         )
+
+        entity = _make_entity(relations=[{'target_id': 999, 'relation': 'Ally', 'attitude': 90}])
         journal = _make_journal()
         index = {999: {'name': 'Carol'}}
 
@@ -436,18 +455,18 @@ def test_attitude_clamped_at_upper_bound():
 def test_attitude_clamped_at_lower_bound():
     """When current_score + delta < -100, clamp to -100."""
     with mock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
-        mock_chat.return_value = _mock_llm_response([
-            {
-                'action': 'update',
-                'target_name': 'Carol',
-                'relation': 'Enemy',
-                'attitude_delta': -30,
-            },
-        ])
-
-        entity = _make_entity(
-            relations=[{'target_id': 999, 'relation': 'Enemy', 'attitude': -85}]
+        mock_chat.return_value = _mock_llm_response(
+            [
+                {
+                    'action': 'update',
+                    'target_name': 'Carol',
+                    'relation': 'Enemy',
+                    'attitude_delta': -30,
+                },
+            ]
         )
+
+        entity = _make_entity(relations=[{'target_id': 999, 'relation': 'Enemy', 'attitude': -85}])
         journal = _make_journal()
         index = {999: {'name': 'Carol'}}
 

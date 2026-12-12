@@ -2,9 +2,6 @@
 
 from unittest.mock import MagicMock, patch
 
-import pytest
-
-
 
 class TestRevertRelationResult:
     @patch('kanka_wiki_updater.cli.revert.KankaClient')
@@ -90,6 +87,44 @@ class TestRevertRelationResult:
 
         client.create_relation.assert_not_called()
 
+    @patch('kanka_wiki_updater.cli.revert.KankaClient')
+    def test_undo_uses_recorded_owner_id(self, MockClient):
+        """Reciprocal changes are applied against the target's relations --
+        undo must use the recorded owner_id, not the proposal's entity."""
+        from kanka_wiki_updater.cli.revert import revert_relation_result
+
+        client = MagicMock()
+        client.get_relations.return_value = [{'id': 'rel-9', 'target_id': 101}]
+
+        rr = {
+            'action_taken': 'created',
+            'target_name': 'Alice',
+            'target_id': 101,
+            'owner_id': 202,  # relation is owned by Bob, not the proposal entity
+        }
+        revert_relation_result(999, rr, client)
+
+        client.get_relations.assert_called_once_with(202)
+        client.delete_relation.assert_called_once_with(202, 'rel-9')
+
+    @patch('kanka_wiki_updater.cli.revert.KankaClient')
+    def test_undo_falls_back_to_entity_id_without_owner(self, MockClient):
+        """Batches recorded before owner_id existed still undo correctly."""
+        from kanka_wiki_updater.cli.revert import revert_relation_result
+
+        client = MagicMock()
+        client.get_relations.return_value = [{'id': 'rel-1', 'target_id': 456}]
+
+        rr = {
+            'action_taken': 'created',
+            'target_name': 'Bob',
+            'target_id': 456,
+        }
+        revert_relation_result(123, rr, client)
+
+        client.get_relations.assert_called_once_with(123)
+        client.delete_relation.assert_called_once_with(123, 'rel-1')
+
 
 class TestRevertUpdateEntry:
     @patch('kanka_wiki_updater.cli.revert.KankaClient')
@@ -112,6 +147,49 @@ class TestRevertUpdateEntry:
                     'target_id': 456,
                 }
             ],
+        }
+
+        revert_update_entry(entry, client)
+
+        client.update_entity_entry.assert_called_with('characters', 123, 'Old synopsis')
+
+    @patch('kanka_wiki_updater.cli.revert.KankaClient')
+    def test_prefers_previous_entry_full_to_preserve_citations(self, MockClient):
+        """previous_entry has [journal:N|...] tags stripped (UI diff);
+        reverting must restore the verbatim previous_entry_full instead."""
+        from kanka_wiki_updater.cli.revert import revert_update_entry
+
+        client = MagicMock()
+        client.get_relations.return_value = []
+        full = '[journal:700|<i>Old Session</i>] Old synopsis. [/journal]'
+        entry = {
+            'entity_name': 'Alice',
+            'entity_kind': 'character',
+            'entity_id': 123,
+            'entity_local_id': 123,
+            'previous_entry': 'Old synopsis.',  # stripped variant
+            'previous_entry_full': full,
+            'source_journal': 'Session 1',
+        }
+
+        revert_update_entry(entry, client)
+
+        client.update_entity_entry.assert_called_with('characters', 123, full)
+
+    @patch('kanka_wiki_updater.cli.revert.KankaClient')
+    def test_falls_back_to_previous_entry_for_old_batches(self, MockClient):
+        """Batches recorded before previous_entry_full existed still revert."""
+        from kanka_wiki_updater.cli.revert import revert_update_entry
+
+        client = MagicMock()
+        client.get_relations.return_value = []
+        entry = {
+            'entity_name': 'Alice',
+            'entity_kind': 'character',
+            'entity_id': 123,
+            'entity_local_id': 123,
+            'previous_entry': 'Old synopsis',
+            'source_journal': 'Session 1',
         }
 
         revert_update_entry(entry, client)
@@ -151,6 +229,52 @@ class TestRevertNewEntityEntry:
         client.delete_location.assert_called_once_with(999)
 
     @patch('kanka_wiki_updater.cli.revert.KankaClient')
+    def test_deletes_organization(self, MockClient):
+        from kanka_wiki_updater.cli.revert import revert_new_entity_entry
+
+        client = MagicMock()
+        entry = {
+            'entity_name': 'Zhentarim',
+            'created_kind': 'organization',
+            'created_local_id': 111,
+        }
+
+        revert_new_entity_entry(entry, client)
+
+        client.delete_organization.assert_called_once_with(111)
+
+    @patch('kanka_wiki_updater.cli.revert.KankaClient')
+    def test_deletes_creature(self, MockClient):
+        from kanka_wiki_updater.cli.revert import revert_new_entity_entry
+
+        client = MagicMock()
+        entry = {
+            'entity_name': 'Grick',
+            'created_kind': 'creature',
+            'created_local_id': 222,
+        }
+
+        revert_new_entity_entry(entry, client)
+
+        client.delete_creature.assert_called_once_with(222)
+
+    @patch('kanka_wiki_updater.cli.revert.KankaClient')
+    def test_unknown_kind_prints_warning(self, MockClient):
+        from kanka_wiki_updater.cli.revert import revert_new_entity_entry
+
+        client = MagicMock()
+        entry = {
+            'entity_name': 'Mystery',
+            'created_kind': 'deity',
+            'created_local_id': 333,
+        }
+
+        revert_new_entity_entry(entry, client)
+
+        for attr in ('delete_character', 'delete_location', 'delete_organization', 'delete_creature'):
+            getattr(client, attr).assert_not_called()
+
+    @patch('kanka_wiki_updater.cli.revert.KankaClient')
     def test_no_record_prints_warning(self, MockClient):
         from kanka_wiki_updater.cli.revert import revert_new_entity_entry
 
@@ -167,6 +291,271 @@ class TestRevertNewEntityEntry:
         client.delete_location.assert_not_called()
 
 
+class TestCollectJournalBatches:
+    """Journal grouping of unreverted applied batches."""
+
+    def _update_entry(self, name, local_id, journal_id=None, title=None):
+        entry = {
+            'proposal_type': 'update',
+            'entity_name': name,
+            'entity_kind': 'character',
+            'entity_id': local_id,
+            'entity_local_id': local_id,
+            'previous_entry': 'Old',
+        }
+        if journal_id is not None:
+            entry['_journal_id'] = journal_id
+        if title is not None:
+            entry['source_journal'] = title
+        return entry
+
+    def test_groups_batches_by_journal_and_counts(self, state_db):
+        from kanka_wiki_updater.cli.revert import collect_journal_batches
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.log_applied_batch([self._update_entry('A1', 1, 101, 'Session A')])
+        state_mod.log_applied_batch([self._update_entry('B1', 2, 202, 'Session B')])
+        state_mod.log_applied_batch([self._update_entry('A2', 3, 101, 'Session A')])
+
+        groups = collect_journal_batches()
+        assert set(groups) == {'101', '202'}
+        assert groups['101']['change_count'] == 2
+        assert len(groups['101']['batches']) == 2
+        assert groups['101']['title'] == 'Session A'
+        assert groups['101']['journal_id'] == '101'
+        assert groups['202']['change_count'] == 1
+
+    def test_entries_are_in_application_order_oldest_first(self, state_db):
+        from kanka_wiki_updater.cli.revert import collect_journal_batches
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.log_applied_batch([self._update_entry('Old', 1, 101, 'S')])
+        state_mod.log_applied_batch([self._update_entry('New', 2, 101, 'S')])
+
+        group = collect_journal_batches('101')['101']
+        names = [e['entity_name'] for e in group['entries']]
+        assert names == ['Old', 'New']
+
+    def test_legacy_entries_fall_back_to_title(self, state_db):
+        from kanka_wiki_updater.cli.revert import collect_journal_batches
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.log_applied_batch([self._update_entry('L', 9, None, 'Old Session')])
+
+        groups = collect_journal_batches()
+        assert list(groups) == ['Old Session']
+        assert groups['Old Session']['journal_id'] is None
+        # Narrowing by title works too
+        assert 'Old Session' in collect_journal_batches('Old Session')
+
+    def test_entries_without_journal_are_excluded(self, state_db):
+        from kanka_wiki_updater.cli.revert import collect_journal_batches
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.log_applied_batch([self._update_entry('Orphan', 5)])
+
+        assert collect_journal_batches() == {}
+
+    def test_unknown_key_returns_empty(self, state_db):
+        from kanka_wiki_updater.cli.revert import collect_journal_batches
+
+        assert collect_journal_batches('999') == {}
+
+    def test_reverted_batches_are_ignored(self, state_db):
+        from kanka_wiki_updater.cli.revert import collect_journal_batches
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.log_applied_batch([self._update_entry('R', 7, 303, 'Done')])
+        batch = state_mod.get_last_applied_batch()
+        state_mod.mark_batch_reverted(batch['run_id'])
+
+        assert collect_journal_batches() == {}
+
+
+class TestRevertJournal:
+    def _entry(self, name, local_id, journal_id=101, title='Session A'):
+        return {
+            'proposal_type': 'update',
+            'entity_name': name,
+            'entity_kind': 'character',
+            'entity_id': local_id,
+            'entity_local_id': local_id,
+            'previous_entry': f'Old text for {name}',
+            '_journal_id': journal_id,
+            'source_journal': title,
+        }
+
+    def test_reverts_newest_first_and_marks_batches(self, state_db):
+        from kanka_wiki_updater.cli.revert import revert_journal
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.log_applied_batch([self._entry('Old', 1)])
+        state_mod.log_applied_batch([self._entry('New', 2)])
+
+        client = MagicMock()
+        result = revert_journal('101', client)
+
+        called = [c.args[1] for c in client.update_entity_entry.call_args_list]
+        assert called == [2, 1]  # newest batch first
+        assert client.update_entity_entry.call_args_list[0].args[2] == 'Old text for New'
+        assert result['failed'] == 0
+        assert len(result['results']) == 2
+        assert len(result['reverted_batches']) == 2
+        assert state_mod.get_last_applied_batch() is None
+
+    def test_purges_proposals_and_unmarks_journal(self, state_db, seed_queue):
+        """Revert deletes the journal's queue proposals and un-marks it as
+        processed so the next sync regenerates fresh ones."""
+        from kanka_wiki_updater.cli.revert import revert_journal
+        from kanka_wiki_updater.core import state as state_mod
+        from kanka_wiki_updater.review.queue_manager import load_queue
+
+        state_mod.log_applied_batch([self._entry('A', 1)])
+        state_mod.mark_journal_processed(101, title='Session A')
+        seed_queue(
+            [
+                {'entity_name': 'A', 'status': 'applied', '_journal_id': 101, 'source_journal': 'Session A'},
+                {'entity_name': 'X', 'status': 'pending', '_journal_id': 202, 'source_journal': 'Other'},
+            ]
+        )
+
+        client = MagicMock()
+        result = revert_journal('101', client)
+
+        assert result['proposals_removed'] == 1
+        assert result['journal_unmarked'] is True
+        assert 101 not in state_mod.get_processed_journal_ids()
+        remaining = [p['entity_name'] for p in load_queue()['proposals']]
+        assert remaining == ['X']
+
+    def test_unmarks_even_when_entry_revert_fails(self, state_db):
+        """Failed reverts still un-mark: re-syncing is the recovery path."""
+        from kanka_wiki_updater.cli.revert import revert_journal
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.log_applied_batch([self._entry('Boom', 2)])
+        state_mod.mark_journal_processed(101, title='Session A')
+
+        client = MagicMock()
+        client.update_entity_entry.side_effect = RuntimeError('api down')
+
+        result = revert_journal('101', client)
+
+        assert result['failed'] == 1
+        assert result['journal_unmarked'] is True
+        assert 101 not in state_mod.get_processed_journal_ids()
+
+    def test_unmarks_by_title_for_legacy_title_only_journal(self, state_db):
+        from kanka_wiki_updater.cli.revert import revert_journal
+        from kanka_wiki_updater.core import state as state_mod
+
+        entry = self._entry('A', 1, journal_id=None, title='Old Session')
+        state_mod.log_applied_batch([entry])
+        state_mod.mark_journal_processed(555, title='Old Session')
+
+        client = MagicMock()
+        result = revert_journal('Old Session', client)
+
+        assert result['journal_unmarked'] is True
+        assert 555 not in state_mod.get_processed_journal_ids()
+
+    def test_collect_captures_messages_per_entry(self, state_db):
+        from kanka_wiki_updater.cli.revert import revert_journal
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.log_applied_batch([self._entry('A', 1)])
+
+        client = MagicMock()
+        result = revert_journal('101', client, collect=True)
+
+        assert result['failed'] == 0
+        assert result['results'][0]['entity_name'] == 'A'
+        assert any('A' in m for m in result['results'][0]['messages'])
+        # No stray output on stdout when collecting
+        assert result['title'] == 'Session A'
+
+    def test_failing_entry_is_recorded_but_others_continue(self, state_db):
+        from kanka_wiki_updater.cli.revert import revert_journal
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.log_applied_batch(
+            [
+                self._entry('Ok', 1),
+                self._entry('Boom', 2),
+            ]
+        )
+
+        client = MagicMock()
+        client.update_entity_entry.side_effect = lambda kind, lid, text: (
+            (_ for _ in ()).throw(RuntimeError('api down')) if lid == 2 else None
+        )
+
+        result = revert_journal('101', client, collect=True)
+
+        assert result['failed'] == 1
+        by_name = {r['entity_name']: r for r in result['results']}
+        assert by_name['Boom']['ok'] is False
+        assert by_name['Ok']['ok'] is True
+        # Batch is still marked reverted so the CLI doesn't loop on it
+        assert state_mod.get_last_applied_batch() is None
+
+    def test_unknown_journal_is_noop(self, state_db):
+        from kanka_wiki_updater.cli.revert import revert_journal
+
+        client = MagicMock()
+        result = revert_journal('nope', client)
+
+        assert result['results'] == []
+        assert result['reverted_batches'] == []
+        client.update_entity_entry.assert_not_called()
+
+
+class TestPurgeJournalProposals:
+    def test_deletes_all_statuses_from_that_journal(self, state_db, seed_queue):
+        from kanka_wiki_updater.cli.revert import purge_journal_proposals
+        from kanka_wiki_updater.review.queue_manager import load_queue
+
+        seed_queue(
+            [
+                {'entity_name': 'A', 'status': 'applied', '_journal_id': 101, 'source_journal': 'S'},
+                {'entity_name': 'B', 'status': 'applied', '_journal_id': 202, 'source_journal': 'T'},
+                {'entity_name': 'C', 'status': 'rejected', '_journal_id': 101, 'source_journal': 'S'},
+                {'entity_name': 'D', 'status': 'pending', '_journal_id': 101, 'source_journal': 'S'},
+            ]
+        )
+
+        assert purge_journal_proposals('101') == 3
+
+        remaining = [p['entity_name'] for p in load_queue()['proposals']]
+        assert remaining == ['B']
+
+    def test_matches_by_title_for_legacy_entries(self, state_db, seed_queue):
+        from kanka_wiki_updater.cli.revert import purge_journal_proposals
+        from kanka_wiki_updater.review.queue_manager import load_queue
+
+        seed_queue(
+            [
+                {'entity_name': 'A', 'status': 'pending', 'source_journal': 'Old Session'},
+                {'entity_name': 'B', 'status': 'pending', '_journal_id': 202},
+            ]
+        )
+
+        assert purge_journal_proposals('Old Session') == 1
+        remaining = [p['entity_name'] for p in load_queue()['proposals']]
+        assert remaining == ['B']
+
+    def test_no_match_returns_zero(self, state_db, seed_queue):
+        from kanka_wiki_updater.cli.revert import purge_journal_proposals
+
+        seed_queue(
+            [
+                {'entity_name': 'A', 'status': 'applied', '_journal_id': 101},
+            ]
+        )
+
+        assert purge_journal_proposals('999') == 0
+
+
 class TestMainFlow:
     """Test the main() CLI flow using a real DB."""
 
@@ -175,11 +564,13 @@ class TestMainFlow:
 
         assert state_mod.get_last_applied_batch() is None
 
-        with patch('builtins.input', return_value='n'), \
-             patch('kanka_wiki_updater.cli.revert.KankaClient') as MockClient:
-                from kanka_wiki_updater.cli.revert import main
+        with (
+            patch('builtins.input', return_value='n'),
+            patch('kanka_wiki_updater.cli.revert.KankaClient') as MockClient,
+        ):
+            from kanka_wiki_updater.cli.revert import main
 
-                main()
+            main()
 
         MockClient.return_value.update_entity_entry.assert_not_called()
 
@@ -198,11 +589,13 @@ class TestMainFlow:
         ]
         state_mod.log_applied_batch(batch_entries)
 
-        with patch('builtins.input', return_value='n'), \
-             patch('kanka_wiki_updater.cli.revert.KankaClient') as MockClient:
-                from kanka_wiki_updater.cli.revert import main
+        with (
+            patch('builtins.input', return_value='n'),
+            patch('kanka_wiki_updater.cli.revert.KankaClient') as MockClient,
+        ):
+            from kanka_wiki_updater.cli.revert import main
 
-                main()
+            main()
 
         MockClient.return_value.update_entity_entry.assert_not_called()
 
@@ -232,14 +625,16 @@ class TestMainFlow:
         assert batch is not None
         assert len(batch['entries']) == 2
 
-        with patch('builtins.input', return_value='y'), \
-             patch('kanka_wiki_updater.cli.revert.KankaClient') as MockClient:
-                client_inst = MagicMock()
-                MockClient.return_value = client_inst
+        with (
+            patch('builtins.input', return_value='y'),
+            patch('kanka_wiki_updater.cli.revert.KankaClient') as MockClient,
+        ):
+            client_inst = MagicMock()
+            MockClient.return_value = client_inst
 
-                from kanka_wiki_updater.cli.revert import main
+            from kanka_wiki_updater.cli.revert import main
 
-                main()
+            main()
 
         # After revert, the batch should be marked reverted (get_last_applied_batch returns None)
         assert state_mod.get_last_applied_batch() is None
@@ -260,14 +655,16 @@ class TestMainFlow:
         ]
         state_mod.log_applied_batch(batch_entries)
 
-        with patch('builtins.input', return_value='y'), \
-             patch('kanka_wiki_updater.cli.revert.KankaClient') as MockClient:
-                client_inst = MagicMock()
-                MockClient.return_value = client_inst
+        with (
+            patch('builtins.input', return_value='y'),
+            patch('kanka_wiki_updater.cli.revert.KankaClient') as MockClient,
+        ):
+            client_inst = MagicMock()
+            MockClient.return_value = client_inst
 
-                from kanka_wiki_updater.cli.revert import main
+            from kanka_wiki_updater.cli.revert import main
 
-                main()
+            main()
 
         # After revert, the batch should be marked reverted
         assert state_mod.get_last_applied_batch() is None

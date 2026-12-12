@@ -1,5 +1,6 @@
 let selectedIndex = null;
 let currentTab = 'new'; // default tab
+var appliedJournals = null; // cache for /api/revert/journals (Sync tab)
 let treeState = { per_tab: {} }; // per-tab expand + last selection (stable ID)
 var saveTreeTimeout = null;
 var treeStateVersion = 0; // bumped by loadProposals to prevent stale saveTreeState writes
@@ -265,6 +266,7 @@ function switchTab(tab) {
   saveTreeState();
   currentTab = tab;
   selectedIndex = null;
+  if (tab === 'sync') loadAppliedJournals();
   if (!treeState.per_tab[currentTab]) {
     treeState.per_tab[currentTab] = { expanded: [], selected_id: null };
   }
@@ -541,6 +543,7 @@ function renderSyncContent(content) {
     html += '<div style="padding:40px 20px;text-align:center;color:var(--text-dim);font-size:13px;">' +
       '<p>Run the sync pipeline to scan journal entries and extract entity updates.</p>' +
       '<p style="margin-top:8px;font-size:12px;">Entities will appear here in real-time as they are processed.</p></div>';
+    html += appliedChangesSectionHtml();
     content.innerHTML = html;
     return;
   }
@@ -626,6 +629,8 @@ function renderSyncContent(content) {
     html += '<div class="sync-empty-hint">Waiting for first entities...</div>';
   }
 
+  html += appliedChangesSectionHtml();
+
   html += '</div>'; // close sync-progress-container
   content.innerHTML = html;
 
@@ -645,6 +650,112 @@ function renderSyncContent(content) {
     if (totalSkipped > 0) parts.push(totalSkipped + ' skipped');
     summaryEl.textContent = parts.join(', ');
   }
+}
+
+// ── Applied changes / journal revert ───────────────────────
+
+function formatAppliedTimestamp(ts) {
+  return (ts || '').replace('T', ' ').slice(0, 16);
+}
+
+function appliedChangesSectionHtml() {
+  var html = '<div class="applied-changes">' +
+    '<div class="applied-changes-header">&#128220; Applied changes</div>';
+
+  if (!appliedJournals) {
+    html += '<div class="applied-changes-empty">Loading&hellip;</div></div>';
+    return html;
+  }
+  if (appliedJournals.length === 0) {
+    html += '<div class="applied-changes-empty">No unreverted changes from any journal.</div></div>';
+    return html;
+  }
+
+  for (var i = 0; i < appliedJournals.length; i++) {
+    var j = appliedJournals[i];
+    var metaParts = [j.change_count + ' change' + (j.change_count !== 1 ? 's' : '')];
+    metaParts.push(j.batch_count + ' batch' + (j.batch_count !== 1 ? 'es' : ''));
+    if (j.last_applied) metaParts.push('last applied ' + formatAppliedTimestamp(j.last_applied));
+
+    var conflictHtml = '';
+    if (j.conflicts && j.conflicts.length > 0) {
+      var conflictNames = j.conflicts.map(function(c) { return c.name; }).join(', ');
+      conflictHtml = '<span class="applied-conflict-flag" title="Also touched by other unreverted journal batches: ' +
+        escapeJsHtml(conflictNames) + '">&#9888; conflicts</span>';
+    }
+
+    var entityPreview = (j.entity_names || []).slice(0, 3).join(', ');
+    if ((j.entity_names || []).length > 3) entityPreview += ' \u2026';
+
+    html += '<div class="applied-journal-row">' +
+      '<div class="applied-journal-info">' +
+        '<div class="applied-journal-title">' + escapeJsHtml(j.title || j.journal_key) + conflictHtml + '</div>' +
+        '<div class="applied-journal-meta">' + escapeJsHtml(metaParts.join(' \u00b7 ')) + '</div>' +
+        (entityPreview ? '<div class="applied-journal-entities">' + escapeJsHtml(entityPreview) + '</div>' : '') +
+      '</div>' +
+      '<button class="btn btn-danger btn-revert-journal" onclick="revertJournal(\'' + escapeJs(j.journal_key) + '\')">Revert</button>' +
+    '</div>';
+  }
+  html += '</div>';
+  return html;
+}
+
+function loadAppliedJournals() {
+  apiCall('/api/revert/journals', 'GET').then(function(result) {
+    if (!result) return;
+    appliedJournals = result.journals || [];
+    if (currentTab === 'sync') _renderSyncContent();
+  });
+}
+
+async function revertJournal(journalKey) {
+  var j = null;
+  if (appliedJournals) {
+    for (var i = 0; i < appliedJournals.length; i++) {
+      if (appliedJournals[i].journal_key === journalKey) { j = appliedJournals[i]; break; }
+    }
+  }
+  var title = j ? (j.title || j.journal_key) : journalKey;
+
+  var msg = 'Revert all changes applied from "' + title + '"?\n\n';
+  if (j && j.entity_names && j.entity_names.length) {
+    msg += 'Entities affected:\n  - ' + j.entity_names.join('\n  - ') + '\n\n';
+  }
+  msg += 'Synopsis entries will be restored to their previous version and relation changes undone.';
+  msg += '\nThis journal\u0027s proposals will be removed and it will be marked for re-sync \u2014 run Sync to regenerate fresh proposals for it.';
+  if (j && j.conflicts && j.conflicts.length > 0) {
+    msg += '\n\nWARNING: these entities were also changed by OTHER unreverted journal batches:\n  - ' +
+      j.conflicts.map(function(c) { return c.name; }).join('\n  - ') +
+      '\nReverting will roll those back to an older state too.';
+  }
+  msg += '\n\nThis action cannot be undone from the UI.';
+  if (!confirm(msg)) return;
+
+  showLoading('Reverting journal changes...', 'Restoring Kanka state for: ' + title);
+  var result = await apiCall('/api/revert/journal', 'POST', {journal_key: journalKey});
+  hideLoading();
+  if (!result || result.error) {
+    showToast('Revert failed: ' + ((result && result.error) || 'request error'), 'error');
+    return;
+  }
+
+  var n = (result.results || []).length;
+  var fail = result.failed || 0;
+  var removed = result.proposals_removed || 0;
+  var toast = 'Reverted ' + n + ' change' + (n !== 1 ? 's' : '') + ' from "' + title + '"';
+  if (removed) toast += ' \u2014 ' + removed + ' proposal(s) removed; run Sync to re-sync this journal';
+  if (fail) {
+    showToast(toast + ' (' + fail + ' failed \u2014 see server output)', 'warning');
+  } else {
+    showToast(toast, 'success');
+  }
+  if (result.warnings && result.warnings.length) {
+    console.warn('Revert warnings:', result.warnings);
+  }
+
+  appliedJournals = null; // force a fresh fetch
+  loadAppliedJournals();
+  loadProposals();
 }
 
 async function selectProposal(i) {

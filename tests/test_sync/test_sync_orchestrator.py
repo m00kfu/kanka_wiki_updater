@@ -15,7 +15,6 @@ from unittest import mock as umock
 
 import pytest
 
-
 # ── Fixtures ────────────────────────────────────────────────────────────────
 
 
@@ -27,6 +26,7 @@ def so():
     to ensure isolation regardless of test execution order.
     """
     from kanka_wiki_updater.sync import sync_orchestrator as so_mod
+
     # Reset before test
     so_mod._jobs.clear()
     so_mod._job_counter[0] = 0
@@ -84,6 +84,7 @@ class TestStartSync:
             job_id = so.start_sync(callbacks={})
             # Keep patch alive while thread runs
             import time
+
             time.sleep(0.5)
 
         status = so.get_job_status(job_id)
@@ -98,8 +99,9 @@ class TestStartSync:
             side_effect=lambda **kw: None,
         )
         with mock_ingest:
-            job_id = so.start_sync(callbacks={}, cancelled_event=event)
+            so.start_sync(callbacks={}, cancelled_event=event)
             import time
+
             time.sleep(0.2)
         assert not event.is_set()  # orchestrator doesn't set the event
 
@@ -113,6 +115,7 @@ class TestStartSync:
             job_id = so.start_sync(callbacks={})
             # Keep patch alive while thread runs and raises
             import time
+
             time.sleep(1.0)
 
         status = so.get_job_status(job_id)
@@ -129,6 +132,7 @@ class TestCancelSync:
     def test_cancels_running_job(self, so):
         job_id = so.start_sync(callbacks={})
         import time
+
         time.sleep(0.1)  # let thread start
         result = so.cancel_sync(job_id)
         assert result is True
@@ -166,6 +170,7 @@ class TestGetJobStatus:
         so._set_entity_status(job_id, key, 'processing')
 
         import time
+
         time.sleep(0.2)  # let thread finish
 
         status = so.get_job_status(job_id)
@@ -187,6 +192,7 @@ class TestListJobs:
         so.start_sync(callbacks={})
         so.start_sync(callbacks={})
         import time
+
         time.sleep(0.3)  # let threads finish
 
         jobs = so.list_jobs()
@@ -210,6 +216,7 @@ class TestSetEntityStatus:
         so._set_entity_status(job_id, key, 'processing')
 
         import time
+
         time.sleep(0.2)
         status = so.get_job_status(job_id)
         entry = status['progress'][key]
@@ -224,6 +231,7 @@ class TestSetEntityStatus:
         so._set_entity_status(job_id, key, 'processing')
 
         import time
+
         time.sleep(0.2)
         status = so.get_job_status(job_id)
         assert status['progress'][key]['status'] == 'processing'
@@ -232,12 +240,15 @@ class TestSetEntityStatus:
         job_id = so.start_sync(callbacks={})
         key = ('J1', 'E1')
         so._set_entity_status(
-            job_id, key, 'error',
+            job_id,
+            key,
+            'error',
             error_message='timeout',
             source_journal_url='https://example.com/123',
         )
 
         import time
+
         time.sleep(0.2)
         status = so.get_job_status(job_id)
         entry = status['progress'][key]
@@ -250,6 +261,7 @@ class TestSetEntityStatus:
         so._set_entity_status(job_id, key, 'done', error_message=None)
 
         import time
+
         time.sleep(0.2)
         status = so.get_job_status(job_id)
         assert 'error_message' not in status['progress'][key]
@@ -301,10 +313,7 @@ class TestThreadSafety:
             for status in ('pending', 'processing', 'done'):
                 so._set_entity_status(job_id, key, status)
 
-        threads = [
-            threading.Thread(target=updater, args=(f'J{i}', f'E{i}', i))
-            for i in range(20)
-        ]
+        threads = [threading.Thread(target=updater, args=(f'J{i}', f'E{i}', i)) for i in range(20)]
         for t in threads:
             t.start()
         for t in threads:

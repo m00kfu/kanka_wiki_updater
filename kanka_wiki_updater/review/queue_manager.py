@@ -33,7 +33,7 @@ except ImportError:
 # Relation type tracker (shared across queue operations)
 # ---------------------------------------------------------------------------
 
-from ..sync.relation_types import RelationTypeTracker, ensure_seeded  # noqa: E402
+from ..sync.relation_types import RelationTypeTracker, ensure_seeded
 
 # Seed default relation types on first run (when persistence file is missing).
 # Wrapped in try/except so module import doesn't fail when the DB isn't
@@ -57,6 +57,7 @@ def _get_tracker():
 # ---------------------------------------------------------------------------
 # File I/O
 # ---------------------------------------------------------------------------
+
 
 def load_queue():
     """Load the queue from SQLite and return the full wrapped object.
@@ -163,8 +164,7 @@ def update_status(queue, index, status_value):
 # ---------------------------------------------------------------------------
 
 
-def add_relation_change(queue, index, action, target_name, relation='', attitude='',
-                        reason='', owner_name=''):
+def add_relation_change(queue, index, action, target_name, relation='', attitude='', reason='', owner_name=''):
     """Add a new relation change to the proposal's ``relation_changes`` list.
 
     Parameters

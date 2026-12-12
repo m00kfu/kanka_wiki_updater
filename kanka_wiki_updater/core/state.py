@@ -34,12 +34,11 @@ def _default_queue():
 # last-sync helpers (meta table)
 # ---------------------------------------------------------------------------
 
+
 def get_last_sync():
     """Return the last-sync timestamp string, or None."""
     with db.connect() as conn:
-        row = conn.execute(
-            'SELECT value FROM meta WHERE key = ?', ('lastSync',)
-        ).fetchone()
+        row = conn.execute('SELECT value FROM meta WHERE key = ?', ('lastSync',)).fetchone()
         return row['value'] if row else None
 
 
@@ -56,20 +55,17 @@ def set_last_sync(value):
 # Queue helpers
 # ---------------------------------------------------------------------------
 
+
 def load_queue():
     """Return the full wrapped object::
 
-        { 'proposals': [...], '_tree_state': {...} }
+    { 'proposals': [...], '_tree_state': {...} }
     """
     with db.connect() as conn:
-        rows = conn.execute(
-            'SELECT payload FROM proposals ORDER BY id'
-        ).fetchall()
+        rows = conn.execute('SELECT payload FROM proposals ORDER BY id').fetchall()
         proposals = [json.loads(r['payload']) for r in rows]
 
-        row = conn.execute(
-            'SELECT state FROM tree_state WHERE id = 1'
-        ).fetchone()
+        row = conn.execute('SELECT state FROM tree_state WHERE id = 1').fetchone()
         ts = json.loads(row['state']) if row and row['state'] else dict(_DEFAULT_TREE_STATE)
 
     return {'proposals': proposals, '_tree_state': ts}
@@ -109,16 +105,12 @@ def update_queue(modifier):
         try:
             with db.transaction() as conn:
                 # Load current state
-                rows = conn.execute(
-                    'SELECT payload FROM proposals ORDER BY id'
-                ).fetchall()
+                rows = conn.execute('SELECT payload FROM proposals ORDER BY id').fetchall()
                 data = {
                     'proposals': [json.loads(r['payload']) for r in rows],
                     '_tree_state': _DEFAULT_TREE_STATE,
                 }
-                ts_row = conn.execute(
-                    'SELECT state FROM tree_state WHERE id = 1'
-                ).fetchone()
+                ts_row = conn.execute('SELECT state FROM tree_state WHERE id = 1').fetchone()
                 if ts_row and ts_row['state']:
                     data['_tree_state'] = json.loads(ts_row['state'])
 
@@ -131,7 +123,7 @@ def update_queue(modifier):
             return  # success — break out of retry loop
         except sqlite3.OperationalError:
             if _attempt < _MAX_RETRIES - 1:
-                time.sleep(0.05 * (2 ** _attempt))  # exponential back-off
+                time.sleep(0.05 * (2**_attempt))  # exponential back-off
             else:
                 raise  # give up after max retries
 
@@ -148,9 +140,7 @@ def save_queue(data, path=None):
     """
     with db.transaction() as conn:
         # Load current tree_state if we have one
-        ts_row = conn.execute(
-            'SELECT state FROM tree_state WHERE id = 1'
-        ).fetchone()
+        ts_row = conn.execute('SELECT state FROM tree_state WHERE id = 1').fetchone()
         current_ts = _DEFAULT_TREE_STATE
         if ts_row and ts_row['state']:
             current_ts = json.loads(ts_row['state'])
@@ -163,6 +153,7 @@ def save_queue(data, path=None):
 
 def append_to_queue(items):
     """Atomically add *items* to the queue."""
+
     def _modifier(data):
         data['proposals'].extend(items)
 
@@ -173,11 +164,13 @@ def append_to_queue(items):
 # Applied-batch log (applied_batches table)
 # ---------------------------------------------------------------------------
 
+
 def log_applied_batch(entries):
     """Record one full batch of changes applied by a single review run."""
     if not entries:
         return
     import datetime as _dt
+
     with db.transaction() as conn:
         run_id = _dt.datetime.now(_dt.timezone.utc).isoformat()
         conn.execute(
@@ -190,8 +183,7 @@ def get_last_applied_batch():
     """The most recent not-yet-reverted batch, or None."""
     with db.connect() as conn:
         rows = conn.execute(
-            'SELECT run_id, entries, reverted FROM applied_batches '
-            'ORDER BY created_at DESC, run_id DESC'
+            'SELECT run_id, entries, reverted FROM applied_batches ORDER BY created_at DESC, run_id DESC'
         ).fetchall()
         for row in rows:
             if not row['reverted']:
@@ -201,6 +193,35 @@ def get_last_applied_batch():
                     'reverted': bool(row['reverted']),
                 }
     return None
+
+
+def get_applied_batches(include_reverted=False):
+    """All applied batches, newest first.
+
+    Each item has ``run_id``/``entries``/``reverted``/``created_at``. By
+    default only not-yet-reverted batches are returned -- i.e. the ones the
+    revert tooling can still undo.
+    """
+    with db.connect() as conn:
+        if include_reverted:
+            rows = conn.execute(
+                'SELECT run_id, entries, reverted, created_at FROM applied_batches '
+                'ORDER BY created_at DESC, run_id DESC'
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                'SELECT run_id, entries, reverted, created_at FROM applied_batches '
+                'WHERE reverted = 0 ORDER BY created_at DESC, run_id DESC'
+            ).fetchall()
+        return [
+            {
+                'run_id': row['run_id'],
+                'entries': json.loads(row['entries']),
+                'reverted': bool(row['reverted']),
+                'created_at': row['created_at'],
+            }
+            for row in rows
+        ]
 
 
 def mark_batch_reverted(run_id):
@@ -216,6 +237,7 @@ def mark_batch_reverted(run_id):
 # Processed journals (processed_journals table)
 # ---------------------------------------------------------------------------
 
+
 def get_processed_journal_ids():
     """Journal IDs already turned into proposals."""
     with db.connect() as conn:
@@ -230,3 +252,23 @@ def mark_journal_processed(journal_id, title=None):
             'INSERT OR IGNORE INTO processed_journals (journal_id, title) VALUES (?, ?)',
             (int(journal_id), title),
         )
+
+
+def unmark_journal_processed(journal_id=None, title=None):
+    """Remove a journal from the processed set so the next sync regenerates
+    its proposals. Returns rows deleted.
+
+    Id is preferred; title is a fallback for legacy records (or callers) that
+    only know the journal name.
+    """
+    if journal_id is None and title is None:
+        return 0
+    with db.transaction() as conn:
+        if journal_id is not None:
+            cur = conn.execute('DELETE FROM processed_journals WHERE journal_id = ?', (int(journal_id),))
+            if cur.rowcount:
+                return cur.rowcount
+        if title is not None:
+            cur = conn.execute('DELETE FROM processed_journals WHERE title = ?', (title,))
+            return cur.rowcount
+    return 0

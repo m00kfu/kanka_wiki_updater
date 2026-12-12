@@ -111,12 +111,22 @@ class TestCursorAdvancement:
 
 class TestNewEntityDedup:
     def test_same_name_not_suggested_twice(self):
-        with patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
+        # Patch the binding propose_new_entities actually uses: ingest_journal
+        # imports chat_json directly, so patching synopsis_generator.chat_json
+        # would not intercept it — the test would silently call the real LLM.
+        with patch('kanka_wiki_updater.sync.ingest_journal.chat_json') as mock_chat:
             from kanka_wiki_updater.sync.ingest_journal import propose_new_entities
 
+            # draft_entry must be non-empty: propose_new_entities skips candidates
+            # with no content (covered by test_propose_new_entities_skips_empty_draft_entry).
             mock_chat.return_value = {
                 'new_entities': [
-                    {'name': 'Bob the Bard', 'suggested_type': 'character', 'draft_entry': '', 'reason': ''},
+                    {
+                        'name': 'Bob the Bard',
+                        'suggested_type': 'character',
+                        'draft_entry': 'A wandering bard with a well-worn lute.',
+                        'reason': '',
+                    },
                 ],
             }
 
@@ -164,7 +174,9 @@ class TestNoMeaningfulChange:
             'relation_changes': [],
             'uncertain': [],
         }
-        monkeypatch.setattr('kanka_wiki_updater.sync.synopsis_generator.chat_json', lambda sys, usr, **kwargs: mock_result)
+        monkeypatch.setattr(
+            'kanka_wiki_updater.sync.synopsis_generator.chat_json', lambda sys, usr, **kwargs: mock_result
+        )
 
         entity_data = {'name': 'Alice', 'kind': 'character', 'entry': 'Same text', 'relations': [], 'local_id': 1}
         journal = {'id': 1, 'name': 'Session 1', 'entry': 'Nothing new happened.', 'date': '2024-01-01'}

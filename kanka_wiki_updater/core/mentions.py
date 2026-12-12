@@ -113,9 +113,7 @@ def _is_likely_plural(word):
         return True
     if w.endswith(('ss', 'sh', 'ch', 'x', 'z')):
         return w.endswith('es')
-    if w.endswith('s') and not w.endswith('us') and not w.endswith('is'):
-        return True
-    return False
+    return w.endswith('s') and not w.endswith('us') and not w.endswith('is')
 
 
 def fuzzy_name_matches(text, names_by_entity_id, threshold=0.84):
@@ -245,7 +243,7 @@ def fuzzy_name_matches(text, names_by_entity_id, threshold=0.84):
                 # from fuzzy-matching into "Black Viper" when only that single
                 # adjective appears in the text.
                 if is_compound:
-                    remaining_words = set(w.lower() for w in word_parts[1:])
+                    remaining_words = {w.lower() for w in word_parts[1:]}
                     search_window = min(len(words) - word_idx - 1, len(word_parts) + 2)
                     nearby = [w.strip('.,!?;:\'"').lower() for w in words[word_idx + 1 : word_idx + search_window]]
                     if not any(rw in remaining_words for rw in nearby):

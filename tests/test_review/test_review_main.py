@@ -1,17 +1,13 @@
 """Tests for review main flow — skip no-change, batch logging, entity ordering."""
 
-import os
-from unittest.mock import patch
-
 import pytest
-
 
 # NOTE: These tests reference functions (has_meaningful_change,
 # log_applied_batch, get_last_applied_batch) that were removed from
 # the codebase during refactoring.  Keep them as skipped placeholders.
 
 
-@pytest.mark.skip(reason="has_meaningful_change removed during refactor")
+@pytest.mark.skip(reason='has_meaningful_change removed during refactor')
 class TestSkipNoChange:
     def test_skips_identical_synopsis_no_relations(self):
         pass
@@ -61,13 +57,13 @@ class TestNewEntityFirst:
         assert proposals[1]['proposal_type'] == 'update'
 
 
-@pytest.mark.skip(reason="has_meaningful_change removed during refactor")
+@pytest.mark.skip(reason='has_meaningful_change removed during refactor')
 class TestAutoSkipCounting:
     def test_counts_skipped_proposals(self):
         pass
 
 
-@pytest.mark.skip(reason="references removed state functions")
+@pytest.mark.skip(reason='references removed state functions')
 class TestProposalStatusTracking:
     def test_rejected_proposal_marked(self):
         proposal = {'proposal_type': 'update', 'entity_name': 'Alice'}
@@ -82,7 +78,7 @@ class TestProposalStatusTracking:
         assert proposal['status'] == 'applied'
 
 
-@pytest.mark.skip(reason="references removed state functions")
+@pytest.mark.skip(reason='references removed state functions')
 class TestNoPending:
     def test_empty_queue_prints_message(self, capsys):
         queue = []

@@ -258,6 +258,21 @@ class KankaClient:
         self._request('DELETE', f'creatures/{local_id}')
         return True
 
+    def create_organization(self, name, entry=None, **extra):
+        """Create a new organisation. `name` is the only required field."""
+        data = {'name': name}
+        if entry:
+            html = entry.replace('\n\n', '<br><br>').replace('\n', '<br>')
+            data['entry'] = html
+        data.update(extra)
+        resp = self._request('POST', 'organisations', json=data)
+        org_data = resp.get('data') or {}
+        return {'data': {k: org_data.get(k) for k in ['id', 'entity_id', 'name', 'entry']}}
+
+    def delete_organization(self, local_id):
+        self._request('DELETE', f'organisations/{local_id}')
+        return True
+
     # -- Relations --------------------------------------------------------
 
     def get_relations(self, entity_id):

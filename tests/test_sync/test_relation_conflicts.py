@@ -297,7 +297,7 @@ def test_detect_unknown_types_flagged():
     proposals = [
         _make_proposal(
             relation_changes=[
-                _make_rel('create', 'Bob', relation='Enemy'),   # unknown
+                _make_rel('create', 'Bob', relation='Enemy'),  # unknown
                 _make_rel('update', 'Carol', relation='Ally'),  # known
             ],
         ),
@@ -384,7 +384,7 @@ def test_apply_resolutions_with_tracker_includes_unknown_type_check():
         99: {'kind': 'character', 'local_id': 99, 'name': 'Bob', 'entry': '', 'relations': []},
     }
 
-    resolved, conflicts = apply_resolutions(proposals, entity_index, relation_tracker=tracker)
+    _, conflicts = apply_resolutions(proposals, entity_index, relation_tracker=tracker)
 
     # Should have both label_mismatch (from resolve_creates_to_updates) and unknown_relation_type
     conflict_kinds = [c['conflict_kind'] for c in conflicts]

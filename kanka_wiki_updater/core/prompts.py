@@ -1,9 +1,9 @@
 """Prompt templates for the synopsis update task."""
 
-from kanka_wiki_updater.sync.default_attitudes import attitude_guidance_text  # noqa: E402
+from kanka_wiki_updater.sync.default_attitudes import attitude_guidance_text
 
 # ---------------------------------------------------------------------------
-# Synopsis generation prompt (rules 1–9 + new-paragraph indices)
+# Synopsis generation prompt (rules 1-9 + new-paragraph indices)
 # ---------------------------------------------------------------------------
 
 SYSTEM_PROMPT = """You are a careful continuity editor for a tabletop RPG campaign wiki.

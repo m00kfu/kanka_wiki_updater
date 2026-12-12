@@ -455,6 +455,43 @@ def test_propose_update_truncated_flag():
     assert result['truncated'] is True
 
 
+def test_propose_update_records_previous_entry_full_with_citations():
+    """previous_entry feeds the UI diff with citation tags stripped, but
+    previous_entry_full must keep the verbatim Kanka text so the revert
+    tooling doesn't wipe existing [journal:N|...] citations."""
+    from unittest.mock import patch
+
+    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+
+    journal = {
+        'id': 789,
+        'name': 'Session note',
+        'date': '2024-01-01',
+        'entry': 'Alice saved the day.',
+        'created_at': '2024-01-02T10:00:00',
+    }
+    old_entry = '[journal:700|<i>Old Session</i>] Old synopsis. [/journal]'
+    entity = {
+        'kind': 'character',
+        'local_id': 1,
+        'name': 'Alice',
+        'entry': old_entry,
+        'relations': [],
+    }
+
+    with patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
+        mock_chat.return_value = {
+            'updated_entry': old_entry + ' New paragraph.',
+            'change_summary': '',
+            'relation_changes': [],
+        }
+
+        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+
+    assert '[journal:700' not in result['previous_entry']  # stripped for diff
+    assert result['previous_entry_full'] == old_entry  # verbatim for revert
+
+
 def test_propose_update_not_truncated():
     from unittest.mock import patch
 
@@ -675,7 +712,10 @@ def test_propose_update_injects_journal_link_before_last_paragraph():
     with patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
         # LLM returns old content + new paragraph at end with journal tag.
         mock_chat.return_value = {
-            'updated_entry': '<p>Old content about Alice.</p>\n\n[journal:9431667|Session 1: The Beginning] Following her adventures, Alice retired.',
+            'updated_entry': (
+                '<p>Old content about Alice.</p>\n\n[journal:9431667|Session 1: The Beginning] '
+                'Following her adventures, Alice retired.'
+            ),
             'change_summary': 'Added retirement info',
             '_is_new_info': True,
         }
@@ -717,7 +757,10 @@ def test_propose_update_injects_journal_link_at_new_info_start():
     with patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
         # LLM keeps old para 1, adds new info in para 2 (tagged), then has para 3 (old).
         mock_chat.return_value = {
-            'updated_entry': '<p>Alice was a brave adventurer.</p>\n\n[journal:9431667|Session 2: The Middle] She found the magic sword and wielded it bravely.\n\nShe explored the dark cave.',
+            'updated_entry': (
+                '<p>Alice was a brave adventurer.</p>\n\n[journal:9431667|Session 2: The Middle] '
+                'She found the magic sword and wielded it bravely.\n\nShe explored the dark cave.'
+            ),
             'change_summary': 'Added sword acquisition',
             '_is_new_info': True,
         }
@@ -727,7 +770,7 @@ def test_propose_update_injects_journal_link_at_new_info_start():
     assert result is not None
     proposed = result['proposed_entry']
     # Journal link from LLM output passes through as-is.
-    assert "[journal:9431667|<i>Session 2: The Middle</i>]" in proposed
+    assert '[journal:9431667|<i>Session 2: The Middle</i>]' in proposed
     # Paragraph 1 should not have a journal link.
     first_para = proposed.split('\n\n')[0]
     assert 'brave adventurer' in first_para.lower() and '[journal:' not in first_para
@@ -762,7 +805,11 @@ def test_propose_update_multi_new_paragraph_indices_injects_at_each():
     with patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
         # LLM returns 3 paragraphs, each tagged where it added new info.
         mock_chat.return_value = {
-            'updated_entry': '[journal:9431667|Session: Multi-Index] Alice slew the dragon and was hailed a hero.\n\nShe explored the dark cave.\n\n[journal:9431667|Session: Multi-Index] She went on more adventures.',
+            'updated_entry': (
+                '[journal:9431667|Session: Multi-Index] Alice slew the dragon and was hailed a hero.'
+                '\n\nShe explored the dark cave.'
+                '\n\n[journal:9431667|Session: Multi-Index] She went on more adventures.'
+            ),
             'change_summary': 'Added dragon slaying',
             '_is_new_info': True,
         }
@@ -1010,7 +1057,10 @@ def test_propose_update_strips_existing_journal_tags_before_inject():
     with patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat:
         # LLM includes existing journal tag from a previous session (preserved per Rule 7).
         mock_chat.return_value = {
-            'updated_entry': '[journal:12345|Old Session] Alice slew the dragon and was hailed a hero.\n\nShe explored the dark cave.',
+            'updated_entry': (
+                '[journal:12345|Old Session] Alice slew the dragon and was hailed a hero.'
+                '\n\nShe explored the dark cave.'
+            ),
             'change_summary': 'Added dragon slaying',
             '_is_new_info': True,
         }
@@ -1048,7 +1098,10 @@ def test_propose_update_preserves_existing_journal_tag_on_rephrased_content():
         'local_id': 1,
         'name': 'Alice',
         # Old synopsis with an existing journal tag from a previous sync
-        'entry': '[journal:9431667|Old Session] Alice explored the underground tunnels beneath the city.\n\nShe is brave and courageous.',
+        'entry': (
+            '[journal:9431667|Old Session] Alice explored the underground tunnels beneath the city.'
+            '\n\nShe is brave and courageous.'
+        ),
         'relations': [],
     }
 
@@ -1056,7 +1109,10 @@ def test_propose_update_preserves_existing_journal_tag_on_rephrased_content():
         # LLM echoes back old tagged content, keeping the existing journal tag.
         # The LLM flags index 0 as new info but doesn't strip the existing tag.
         mock_chat.return_value = {
-            'updated_entry': '[journal:9431667|Old Session] Alice explored the underground tunnels beneath the city.\n\nShe is brave and courageous.',
+            'updated_entry': (
+                '[journal:9431667|Old Session] Alice explored the underground tunnels beneath the city.'
+                '\n\nShe is brave and courageous.'
+            ),
             'change_summary': 'Added info',
             '_is_new_info': True,
             'new_paragraph_indices': [0],
@@ -1099,7 +1155,10 @@ def test_propose_update_preserves_old_journal_tag_on_fuzzy_matched_rephrase():
         'local_id': 1,
         'name': 'Alice',
         # Old synopsis with an existing journal tag — second paragraph
-        'entry': 'Alice is a brave adventurer.\n\n[journal:9431667|Previous Session] Alice explored the underground tunnels beneath the city and found treasure.',
+        'entry': (
+            'Alice is a brave adventurer.\n\n[journal:9431667|Previous Session] '
+            'Alice explored the underground tunnels beneath the city and found treasure.'
+        ),
         'relations': [],
     }
 
@@ -1108,7 +1167,10 @@ def test_propose_update_preserves_old_journal_tag_on_fuzzy_matched_rephrase():
         # Flags it as new info at index 1 — but since the tag is already there, we don't
         # inject a duplicate. The old tag passes through unchanged.
         mock_chat.return_value = {
-            'updated_entry': 'Alice is a brave adventurer.\n\n[journal:9431667|Previous Session] She explored the underground tunnels beneath the city and found treasure.',
+            'updated_entry': (
+                'Alice is a brave adventurer.\n\n[journal:9431667|Previous Session] '
+                'She explored the underground tunnels beneath the city and found treasure.'
+            ),
             'change_summary': 'Added info',
             '_is_new_info': True,
             # LLM says index 1 has new info — but it already carries the old tag.
@@ -1120,12 +1182,10 @@ def test_propose_update_preserves_old_journal_tag_on_fuzzy_matched_rephrase():
     assert result is not None
     proposed = result['proposed_entry']
     # The second paragraph should keep the OLD tag (9431667|Previous Session) — no duplicate.
-    paras = proposed.split('\n\n')
     assert '[journal:9431667|Previous Session]' in proposed, f'Expected preserved old tag in:\n{proposed}'
     count = proposed.count('[journal:')
     # Should have exactly 1 journal link (old tag preserved, no new one injected)
     assert count == 1, f'Expected 1 [journal: link but found {count} in:\n{proposed}'
-
 
 
 def test_build_prompts_display_name_fallback_on_long_entry():
@@ -1134,44 +1194,47 @@ def test_build_prompts_display_name_fallback_on_long_entry():
     from kanka_wiki_updater.sync.synopsis_generator import _build_prompts
 
     journal = {
-        "id": 789,
-        "entity_id": 9466673,
+        'id': 789,
+        'entity_id': 9466673,
         # Simulates a Kanka journal where the name field accidentally contains
         # entry body text (e.g. >120 chars).
-        "name": "While the rest of the party traveled east of [location:9419635|Phandalin] toward [location:9419630|Peacely], Gladio remained away to assist with his family's farming.",
-        "date": "2024-01-01",
-        "entry": "Gladio helped on the farm.",
+        'name': (
+            'While the rest of the party traveled east of [location:9419635|Phandalin] toward '
+            "[location:9419630|Peacely], Gladio remained away to assist with his family's farming."
+        ),
+        'date': '2024-01-01',
+        'entry': 'Gladio helped on the farm.',
     }
     entity = {
-        "kind": "character",
-        "local_id": 1,
-        "name": "Gladio",
-        "entry": "Old synopsis.",
+        'kind': 'character',
+        'local_id': 1,
+        'name': 'Gladio',
+        'entry': 'Old synopsis.',
     }
 
     session_text, user_prompt = _build_prompts(1, entity, journal, {})
 
     assert session_text is not None
     # The display name should be the fallback, NOT the long entry text.
-    assert "[journal:9466673|<i>Session 9466673</i>]" in user_prompt
+    assert '[journal:9466673|<i>Session 9466673</i>]' in user_prompt
 
 
 def test_build_prompts_display_name_fallback_on_empty_name():
     """When journal['name'] is empty or whitespace, fall back to session ref."""
     from kanka_wiki_updater.sync.synopsis_generator import _build_prompts
 
-    for bad_name in ["", "   ", "\t\n"]:
+    for bad_name in ['', '   ', '\t\n']:
         journal = {
-            "id": 789,
-            "entity_id": 12345,
-            "name": bad_name,
-            "entry": "Test content.",
+            'id': 789,
+            'entity_id': 12345,
+            'name': bad_name,
+            'entry': 'Test content.',
         }
-        entity = {"kind": "character", "local_id": 1, "name": "Bob", "entry": ""}
+        entity = {'kind': 'character', 'local_id': 1, 'name': 'Bob', 'entry': ''}
 
         session_text, user_prompt = _build_prompts(1, entity, journal, {})
         assert session_text is not None
-        assert "[journal:12345|<i>Session 12345</i>]" in user_prompt
+        assert '[journal:12345|<i>Session 12345</i>]' in user_prompt
 
 
 def test_build_prompts_display_name_passes_short_valid_name():
@@ -1179,15 +1242,15 @@ def test_build_prompts_display_name_passes_short_valid_name():
     from kanka_wiki_updater.sync.synopsis_generator import _build_prompts
 
     journal = {
-        "id": 789,
-        "entity_id": 12345,
-        "name": "Week 3 Recap",
-        "entry": "Test content.",
+        'id': 789,
+        'entity_id': 12345,
+        'name': 'Week 3 Recap',
+        'entry': 'Test content.',
     }
-    entity = {"kind": "character", "local_id": 1, "name": "Bob", "entry": ""}
+    entity = {'kind': 'character', 'local_id': 1, 'name': 'Bob', 'entry': ''}
 
-    session_text, user_prompt = _build_prompts(1, entity, journal, {})
-    assert "[journal:12345|<i>Week 3 Recap</i>]" in user_prompt
+    _, user_prompt = _build_prompts(1, entity, journal, {})
+    assert '[journal:12345|<i>Week 3 Recap</i>]' in user_prompt
 
 
 def test_trailing_space_after_journal_tag_injected():
@@ -1253,8 +1316,7 @@ def test_trailing_space_after_deduplicated_journal_tag():
         # LLM echoes the same tag on two consecutive paragraphs with no space.
         mock_chat.return_value = {
             'updated_entry': (
-                '[journal:9431667|Session 5]Alice saved the day.\n\n'
-                '[journal:9431667|Session 5]She also found a sword.'
+                '[journal:9431667|Session 5]Alice saved the day.\n\n[journal:9431667|Session 5]She also found a sword.'
             ),
             'change_summary': 'Added new info',
             '_is_new_info': True,

@@ -11,7 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kanka_wiki_updater.sync.synopsis_generator import _generate_reciprocals
 
-
 # ---------------------------------------------------------------------------
 # Symmetric relations (same label both ways)
 # ---------------------------------------------------------------------------
@@ -120,8 +119,7 @@ def test_delete_not_doubled():
 
 def test_attitude_inherited_by_reciprocal():
     """Reciprocal inherits the computed absolute attitude from original."""
-    rcs = [{'action': 'create', 'target_name': 'Bob', 'relation': 'Ally',
-            'attitude': 45, 'attitude_delta': 10}]
+    rcs = [{'action': 'create', 'target_name': 'Bob', 'relation': 'Ally', 'attitude': 45, 'attitude_delta': 10}]
     result = _generate_reciprocals(rcs, owner_name='Alice')
 
     assert result[1]['attitude'] == 45
@@ -137,12 +135,12 @@ def test_multiple_relations_each_get_reciprocal():
 
     assert len(result) == 4
     # Order: [original0, reciprocal0, original1, reciprocal1]
-    assert result[0]['target_name'] == 'Bob'       # original rc0
-    assert 'owner_name' not in result[0]            # no owner on originals
-    assert result[1]['target_name'] == 'Alice'      # reciprocal of Bob
+    assert result[0]['target_name'] == 'Bob'  # original rc0
+    assert 'owner_name' not in result[0]  # no owner on originals
+    assert result[1]['target_name'] == 'Alice'  # reciprocal of Bob
     assert result[1]['owner_name'] == 'Bob'
-    assert result[2]['target_name'] == 'Carol'      # original rc1
-    assert result[3]['target_name'] == 'Alice'      # reciprocal of Carol
+    assert result[2]['target_name'] == 'Carol'  # original rc1
+    assert result[3]['target_name'] == 'Alice'  # reciprocal of Carol
     assert result[3]['owner_name'] == 'Carol'
 
 
@@ -178,8 +176,7 @@ def test_empty_target_no_reciprocal():
 
 def test_reason_preserved_on_reciprocal():
     """Reciprocal inherits reason prefixed with 'Reciprocal of:'."""
-    rcs = [{'action': 'create', 'target_name': 'Bob', 'relation': 'Ally',
-            'reason': 'Fought together at the battle.'}]
+    rcs = [{'action': 'create', 'target_name': 'Bob', 'relation': 'Ally', 'reason': 'Fought together at the battle.'}]
     result = _generate_reciprocals(rcs, owner_name='Alice')
 
     assert result[1]['reason'] == 'Reciprocal of: Fought together at the battle.'
@@ -195,8 +192,7 @@ def test_reason_empty_on_reciprocal():
 
 def test_attitude_delta_preserved_on_reciprocal():
     """attitude_delta is passed through to reciprocal (transient, removed downstream)."""
-    rcs = [{'action': 'create', 'target_name': 'Bob', 'relation': 'Ally',
-            'attitude_delta': 15}]
+    rcs = [{'action': 'create', 'target_name': 'Bob', 'relation': 'Ally', 'attitude_delta': 15}]
     result = _generate_reciprocals(rcs, owner_name='Alice')
 
     assert result[1]['attitude_delta'] == 15

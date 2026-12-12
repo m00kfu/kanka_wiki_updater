@@ -45,8 +45,6 @@ except ImportError:
     from kanka_wiki_updater.core.kanka_client import KankaClient
 
 
-
-
 # ---------------------------------------------------------------------------
 # Relation helpers (extracted — used by both review_web.py and review.py)
 # ---------------------------------------------------------------------------
@@ -65,6 +63,33 @@ def _rel_owner(rel):
 def _rel_id(rel):
     """Extract the id from a Relation model or dict."""
     return getattr(rel, 'id', None) or (rel.get('id') if isinstance(rel, dict) else None)
+
+
+def _rel_fields(rel):
+    """Extract the relation label + attitude from a Relation model or dict."""
+    if rel is None:
+        return None
+    if isinstance(rel, dict):
+        return {'relation': rel.get('relation'), 'attitude': rel.get('attitude')}
+    return {'relation': getattr(rel, 'relation', None), 'attitude': getattr(rel, 'attitude', None)}
+
+
+def _record_relation_result(proposal, action_taken, target_id, target_name, owner_id, previous_relation):
+    """Append what was actually applied so the revert tooling can undo it.
+
+    See ``cli/revert.py`` — it reads ``proposal['relation_results']`` and
+    needs the resolved ``target_id``/``owner_id`` (reciprocal changes may be
+    owned by a different entity) plus the pre-change relation fields.
+    """
+    proposal.setdefault('relation_results', []).append(
+        {
+            'action_taken': action_taken,
+            'target_id': target_id,
+            'target_name': target_name,
+            'owner_id': owner_id,
+            'previous_relation': previous_relation,
+        }
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -106,7 +131,7 @@ def resolve_entity(client, name, entity_index_cache):
 
     # --- 1. Check override map (newly-created entities in same batch) ------
     needle = name.strip().lower()
-    override_map = (entity_index_cache.get('_override', {}) if isinstance(entity_index_cache, dict) else {})
+    override_map = entity_index_cache.get('_override', {}) if isinstance(entity_index_cache, dict) else {}
     for n, eid in override_map.items():
         if n == needle:
             _debug(f'  override match: {name!r} -> {eid}')
@@ -154,9 +179,9 @@ def resolve_entity(client, name, entity_index_cache):
                     ok = False
                     break
                 # Verify word boundary — the match must not be inside a longer word
-                before_ok = (idx == 0 or lower_name[idx - 1] in (' ', "'"))
+                before_ok = idx == 0 or lower_name[idx - 1] in (' ', "'")
                 after_idx = idx + len(nw)
-                after_ok = (after_idx >= len(lower_name) or lower_name[after_idx] in (' ', "'"))
+                after_ok = after_idx >= len(lower_name) or lower_name[after_idx] in (' ', "'")
                 if not (before_ok and after_ok):
                     ok = False
                     break
@@ -172,9 +197,7 @@ def resolve_entity(client, name, entity_index_cache):
 
     # Fuzzy fallback — try Levenshtein distance via difflib (raised cutoff)
     entity_names = list(index.values())
-    matches = difflib.get_close_matches(
-        needle, [d['name'].lower() for d in entity_names], n=5, cutoff=0.8
-    )
+    matches = difflib.get_close_matches(needle, [d['name'].lower() for d in entity_names], n=5, cutoff=0.8)
     _debug(f'    difflib candidates: {[d["name"] for d in entity_names[:10]]}')
     if matches:
         _debug(f"    fuzzy match candidates for '{name}': {matches[:3]}")
@@ -302,10 +325,7 @@ def apply_proposal(client, proposal, entity_index_cache):
                 # Make immediately available as relation target for later proposals in same batch
                 override_map[proposal['entity_name'].strip().lower()] = new_entity_id
             else:
-                errors.append(
-                    f"Created entity but couldn't read entity_id from response. "
-                    f'Raw response: {result}'
-                )
+                errors.append(f"Created entity but couldn't read entity_id from response. Raw response: {result}")
 
         elif ptype == 'update':
             kind_map = {
@@ -315,10 +335,7 @@ def apply_proposal(client, proposal, entity_index_cache):
                 'creature': 'creatures',
             }
             kind_param = kind_map.get(proposal['entity_kind'], 'characters')
-            _debug(
-                f"  updating {kind_param}/{proposal['entity_local_id']} "
-                f"for '{proposal['entity_name']}'"
-            )
+            _debug(f"  updating {kind_param}/{proposal['entity_local_id']} for '{proposal['entity_name']}'")
             client.update_entity_entry(
                 kind_param,
                 proposal['entity_local_id'],
@@ -329,6 +346,7 @@ def apply_proposal(client, proposal, entity_index_cache):
     except Exception as e:
         _debug(f'  SYNC EXCEPTION (synopsis): type={type(e).__name__} err={e}')
         import traceback as tb_mod
+
         _debug(f'    full traceback:\n{tb_mod.format_exc()}')
         errors.append(f'Sync error: {e}')
 
@@ -362,8 +380,7 @@ def apply_proposal(client, proposal, entity_index_cache):
                     _debug(f"  resolved name->id for '{proposal['entity_name']}': {eid!r}")
                     if not eid:
                         errors.append(
-                            f"Cannot find entity_id for '{proposal['entity_name']}'. "
-                            'Ensure the entity exists in Kanka.'
+                            f"Cannot find entity_id for '{proposal['entity_name']}'. Ensure the entity exists in Kanka."
                         )
                 if eid is not None:
                     entity_id = int(eid)
@@ -383,8 +400,7 @@ def apply_proposal(client, proposal, entity_index_cache):
                         apply_entity_id = _resolve(rc_owner)
                         if not apply_entity_id:
                             warnings.append(
-                                f"Skipped {action} relation -> {target_name}: "
-                                f"owner '{rc_owner}' not found in Kanka."
+                                f"Skipped {action} relation -> {target_name}: owner '{rc_owner}' not found in Kanka."
                             )
                             continue
                     else:
@@ -394,9 +410,7 @@ def apply_proposal(client, proposal, entity_index_cache):
                     existing_relations = client.get_relations(apply_entity_id)
                     _debug(f'  existing_relations ({len(existing_relations)} total) on {apply_entity_id}:')
                     for ri, er in enumerate(existing_relations):
-                        rel_name = (
-                            er.get('relation') if isinstance(er, dict) else getattr(er, 'relation', None)
-                        )
+                        rel_name = er.get('relation') if isinstance(er, dict) else getattr(er, 'relation', None)
                         _debug(
                             f'    [{ri}] target_id={_rel_target(er)!r} '
                             f'owner_id={_rel_owner(er)!r} id={_rel_id(er)!r} relation={rel_name!r}'
@@ -407,30 +421,34 @@ def apply_proposal(client, proposal, entity_index_cache):
                         target_entity_id = _resolve(target_name)
                         _debug(f"    resolved target '{target_name}' -> entity_id={target_entity_id!r}")
                         if not target_entity_id:
-                            warnings.append(
-                                f'Skipped delete relation -> {target_name}: entity not found in Kanka.'
-                            )
+                            warnings.append(f'Skipped delete relation -> {target_name}: entity not found in Kanka.')
                             continue
                         # Guard: skip deleting self-relations.
                         if apply_entity_id == target_entity_id:
                             details.append(
-                                f"Skipped delete relation -> {target_name}: "
-                                f"would delete a self-relation on entity {apply_entity_id}."
+                                f'Skipped delete relation -> {target_name}: '
+                                f'would delete a self-relation on entity {apply_entity_id}.'
                             )
                             continue
 
-                        existing = next(
-                            (r for r in existing_relations if _rel_target(r) == target_entity_id), None
-                        )
+                        existing = next((r for r in existing_relations if _rel_target(r) == target_entity_id), None)
                         _debug(f'    existing relation lookup: {existing is not None}')
                         if existing and _rel_id(existing):
                             rid = _rel_id(existing)
                             _debug(f'    calling delete_relation eid={apply_entity_id} rid={rid}')
                             client.delete_relation(apply_entity_id, rid)
+                            _record_relation_result(
+                                proposal,
+                                'deleted',
+                                target_entity_id,
+                                target_name,
+                                apply_entity_id,
+                                _rel_fields(existing),
+                            )
                             details.append(f'Deleted relation -> {target_name}')
                         elif existing:
                             errors.append(
-                                f"Cannot delete relation -> {target_name}: API did not return a "
+                                f'Cannot delete relation -> {target_name}: API did not return a '
                                 f'relation id. Raw relation object: {existing}. '
                                 f'Try deleting manually in Kanka.'
                             )
@@ -441,28 +459,18 @@ def apply_proposal(client, proposal, entity_index_cache):
                             )
 
                     elif action in ('create', 'update'):
-                        _debug(
-                            f'  {action.upper()} relation -> {target_name} '
-                            f'(relation={rc.get("relation")!r})'
-                        )
+                        _debug(f'  {action.upper()} relation -> {target_name} (relation={rc.get("relation")!r})')
                         target_entity_id = _resolve(target_name)
                         if target_entity_id:
                             _debug(f"    resolved target '{target_name}' -> entity_id={target_entity_id}")
                         else:
-                            _debug(
-                                f"    FAILED to resolve '{target_name}' — "
-                                'entity not found in Kanka index'
-                            )
+                            _debug(f"    FAILED to resolve '{target_name}' — entity not found in Kanka index")
 
                         if not target_entity_id:
-                            warnings.append(
-                                f'Skipped {action} relation -> {target_name}: entity not found in Kanka.'
-                            )
+                            warnings.append(f'Skipped {action} relation -> {target_name}: entity not found in Kanka.')
                             continue
 
-                        existing = next(
-                            (r for r in existing_relations if _rel_target(r) == target_entity_id), None
-                        )
+                        existing = next((r for r in existing_relations if _rel_target(r) == target_entity_id), None)
 
                         # Detect reverse-direction relations with the same type.
                         # Kanka returns 409 if trying to create the exact same relation
@@ -471,8 +479,10 @@ def apply_proposal(client, proposal, entity_index_cache):
                         has_reverse_same_type = any(
                             _rel_owner(r) == target_entity_id
                             and _rel_target(r) == apply_entity_id
-                            and (r.get('relation') if isinstance(r, dict)
-                                 else getattr(r, 'relation', '')).strip().lower() == proposed_relation
+                            and (r.get('relation') if isinstance(r, dict) else getattr(r, 'relation', ''))
+                            .strip()
+                            .lower()
+                            == proposed_relation
                             for r in existing_relations
                         )
                         _debug(f'    has_reverse_same_type: {has_reverse_same_type}')
@@ -486,16 +496,14 @@ def apply_proposal(client, proposal, entity_index_cache):
                         # Guard: skip if owner and target resolve to the same entity.
                         if apply_entity_id == target_entity_id:
                             details.append(
-                                f"Skipped {action} relation -> {target_name}: "
-                                f"would create a self-relation on entity {apply_entity_id}."
+                                f'Skipped {action} relation -> {target_name}: '
+                                f'would create a self-relation on entity {apply_entity_id}.'
                             )
                             continue
 
                         elif action == 'create' or not existing:
                             _debug(f'    create_relation eid={apply_entity_id} tid={target_entity_id}')
-                            _debug(
-                                f'    relation_name={rc.get("relation")!r}, attitude={rc.get("attitude")!r}'
-                            )
+                            _debug(f'    relation_name={rc.get("relation")!r}, attitude={rc.get("attitude")!r}')
                             try:
                                 resp = client.create_relation(
                                     apply_entity_id, target_entity_id, rc['relation'], rc.get('attitude')
@@ -505,15 +513,24 @@ def apply_proposal(client, proposal, entity_index_cache):
                                     f'{list(resp.keys()) if isinstance(resp, dict) else type(resp)}'
                                 )
                                 _debug(f'    create_relation response: {resp}')
+                                _record_relation_result(
+                                    proposal,
+                                    'created',
+                                    target_entity_id,
+                                    target_name,
+                                    apply_entity_id,
+                                    None,
+                                )
                                 details.append(f"Created relation -> {target_name}: '{rc['relation']}'")
                             except Exception as create_err:
                                 import traceback as tb_mod
+
                                 _debug(f'    create_relation ERR: {type(create_err).__name__}')
                                 _debug(f'    full traceback:\n{tb_mod.format_exc()}')
                                 status_code = getattr(create_err, 'response', None)
                                 if hasattr(status_code, 'status_code'):
                                     errors.append(
-                                        f"Failed to create relation -> {target_name}: "
+                                        f'Failed to create relation -> {target_name}: '
                                         f'HTTP {status_code.status_code} — "{create_err}". '
                                         f'This usually means a relation already exists between these entities. '
                                         f'Check Kanka directly and delete any duplicate, then retry.'
@@ -523,10 +540,7 @@ def apply_proposal(client, proposal, entity_index_cache):
 
                         elif existing and _rel_id(existing):
                             rid = _rel_id(existing)
-                            _debug(
-                                f'    update_relation eid={apply_entity_id} rid={rid} '
-                                f'rel={rc.get("relation")!r}'
-                            )
+                            _debug(f'    update_relation eid={apply_entity_id} rid={rid} rel={rc.get("relation")!r}')
                             try:
                                 client.update_relation(
                                     apply_entity_id,
@@ -535,15 +549,24 @@ def apply_proposal(client, proposal, entity_index_cache):
                                     attitude=rc.get('attitude'),
                                 )
                                 _debug('    update_relation succeeded')
+                                _record_relation_result(
+                                    proposal,
+                                    'updated',
+                                    target_entity_id,
+                                    target_name,
+                                    apply_entity_id,
+                                    _rel_fields(existing),
+                                )
                                 details.append(f"Updated relation -> {target_name}: '{rc['relation']}'")
                             except Exception as update_err:
                                 import traceback as tb_mod
+
                                 _debug(f'    update_relation ERR: {type(update_err).__name__}')
                                 _debug(f'    full traceback:\n{tb_mod.format_exc()}')
                                 status_code = getattr(update_err, 'response', None)
                                 if hasattr(status_code, 'status_code'):
                                     errors.append(
-                                        f"Failed to update relation -> {target_name}: "
+                                        f'Failed to update relation -> {target_name}: '
                                         f'HTTP {status_code.status_code} — "{update_err}". '
                                         f'This may mean the relation was modified externally. Check Kanka directly.'
                                     )
@@ -552,13 +575,14 @@ def apply_proposal(client, proposal, entity_index_cache):
 
                         elif existing and not _rel_id(existing):
                             errors.append(
-                                f"Cannot update relation -> {target_name}: "
+                                f'Cannot update relation -> {target_name}: '
                                 "API returned a relation without an 'id'. "
                                 f'Raw: {existing}. Try updating manually in Kanka.'
                             )
 
         except Exception as e:
             import traceback as tb_mod
+
             _debug(f'  RELATION SYNC OUTER EXCEPTION: type={type(e).__name__} err={e}')
             _debug(f'    full traceback:\n{tb_mod.format_exc()}')
             # Capture HTTP error details for actionable feedback

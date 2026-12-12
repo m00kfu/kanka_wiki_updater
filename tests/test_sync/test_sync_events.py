@@ -9,7 +9,6 @@ Covers:
 
 import json
 import threading
-from unittest import mock as umock
 
 import pytest
 
@@ -20,6 +19,7 @@ import pytest
 def rw():
     """Import review_web fresh for each test."""
     import kanka_wiki_updater.review.web as rw_mod
+
     yield rw_mod
     # Reset module-level state between tests
     rw_mod._sync_jobs.clear()
@@ -29,6 +29,7 @@ def rw():
 def so():
     """Import sync_orchestrator fresh for each test."""
     from kanka_wiki_updater.sync import sync_orchestrator as so_mod
+
     yield so_mod
     # Reset orchestrator state between tests
     so_mod._jobs.clear()
@@ -61,7 +62,7 @@ class TestEntityStatuses:
 
     def test_all_statuses_defined(self, rw):
         expected = ('pending', 'processing', 'done', 'skipped', 'error')
-        assert rw.ENTITY_STATUSES == expected
+        assert expected == rw.ENTITY_STATUSES
 
     def test_no_duplicate_statuses(self, rw):
         assert len(rw.ENTITY_STATUSES) == len(set(rw.ENTITY_STATUSES))
@@ -262,10 +263,7 @@ class TestEntityProgressThreadSafety:
             for status in ('pending', 'processing', 'done'):
                 so._set_entity_status(job_id, key, status)
 
-        threads = [
-            threading.Thread(target=updater, args=(f'J{i}', f'E{i}', i))
-            for i in range(20)
-        ]
+        threads = [threading.Thread(target=updater, args=(f'J{i}', f'E{i}', i)) for i in range(20)]
         for t in threads:
             t.start()
         for t in threads:

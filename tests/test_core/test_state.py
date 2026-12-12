@@ -12,6 +12,7 @@ from kanka_wiki_updater.core import db, state
 def state_db(tmp_path, monkeypatch):
     """Point state at a fresh SQLite DB in tmp_path."""
     import kanka_wiki_updater.core.config as config
+
     monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
     db.close_all()
     db.init_db()
@@ -161,6 +162,37 @@ def test_mark_journal_processed_with_title(state_db):
     state.mark_journal_processed(12345, title='Session 1')
     result = state.get_processed_journal_ids()
     assert 12345 in result
+
+
+# ── unmark_journal_processed ───────────────────────────────────────────────
+
+
+def test_unmark_journal_processed_removes_id(state_db):
+    state.mark_journal_processed(12345, title='Session 1')
+    state.mark_journal_processed(99999)
+
+    assert state.unmark_journal_processed(journal_id=12345) == 1
+    remaining = state.get_processed_journal_ids()
+    assert remaining == {99999}
+
+
+def test_unmark_journal_processed_unknown_id_returns_zero(state_db):
+    state.mark_journal_processed(12345)
+    assert state.unmark_journal_processed(journal_id=77777) == 0
+    assert state.get_processed_journal_ids() == {12345}
+
+
+def test_unmark_journal_processed_by_title_fallback(state_db):
+    state.mark_journal_processed(12345, title='Session 1')
+
+    assert state.unmark_journal_processed(title='Session 1') == 1
+    assert state.get_processed_journal_ids() == set()
+
+
+def test_unmark_journal_processed_no_args_is_noop(state_db):
+    state.mark_journal_processed(12345)
+    assert state.unmark_journal_processed() == 0
+    assert state.get_processed_journal_ids() == {12345}
 
 
 # ── log_applied_batch / get_last_applied_batch / mark_batch_reverted ───────
