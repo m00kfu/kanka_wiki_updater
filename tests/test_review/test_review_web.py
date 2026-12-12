@@ -1607,10 +1607,31 @@ class TestRevertRoutes:
         assert by_title['Session A']['change_count'] == 2
         assert by_title['Session A']['batch_count'] == 1
         assert by_title['Session A']['entity_names'] == ['OnlyA', 'Shared']
-        # Both journals touched entity local_id 1 -> both get a conflict
+        # First-touch recency: Session A is the older journal and its 'Shared'
+        # touch was superseded by Session B's newer batch -> conflict. Session
+        # B is the most recent journal: nothing touched its entities after it
+        # -> no conflict.
         conflict_ids = {j['title']: [c['local_id'] for c in j['conflicts']] for j in journals}
         assert conflict_ids['Session A'] == ['1']
-        assert conflict_ids['Session B'] == ['1']
+        assert conflict_ids['Session B'] == []
+
+    def test_journals_endpoint_conflict_uses_oldest_touch(self, app_with_queue):
+        """The conflict fires when another journal touched an entity AFTER
+        this journal's OLDEST touch of it -- even if this journal touched it
+        again later (pins min-vs-max touch ordering)."""
+        from kanka_wiki_updater.core import state as state_mod
+
+        # t1: A touches Shared. t2: B touches Shared. t3: A touches Shared again.
+        state_mod.log_applied_batch([_journal_entry('Shared', 1, 101, 'Session A')])
+        state_mod.log_applied_batch([_journal_entry('Shared', 1, 202, 'Session B')])
+        state_mod.log_applied_batch([_journal_entry('Shared', 1, 101, 'Session A')])
+
+        resp = app_with_queue.get('/api/revert/journals')
+        by_title = {j['title']: j for j in resp.get_json()['journals']}
+        # A's oldest Shared touch (t1) predates B's touch (t2) -> A conflicts.
+        assert [c['local_id'] for c in by_title['Session A']['conflicts']] == ['1']
+        # B's touch (t2) predates A's later touch (t3) -> B conflicts too.
+        assert [c['local_id'] for c in by_title['Session B']['conflicts']] == ['1']
 
     def test_journals_endpoint_empty(self, app_with_queue):
         resp = app_with_queue.get('/api/revert/journals')

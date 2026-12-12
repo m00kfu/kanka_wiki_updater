@@ -693,7 +693,7 @@ function appliedChangesSectionHtml() {
     var conflictHtml = '';
     if (j.conflicts && j.conflicts.length > 0) {
       var conflictNames = j.conflicts.map(function(c) { return c.name; }).join(', ');
-      conflictHtml = '<span class="applied-conflict-flag" title="Also touched by other unreverted journal batches: ' +
+      conflictHtml = '<span class="applied-conflict-flag" title="Changed again by a NEWER unreverted journal batch: ' +
         escapeJsHtml(conflictNames) + '">&#9888; conflicts</span>';
     }
 
@@ -819,9 +819,9 @@ async function revertJournal(journalKey) {
   msg += 'Synopsis entries will be restored to their previous version and relation changes undone.';
   msg += '\nThis journal\u0027s proposals will be removed and it will be marked for re-sync \u2014 run Sync to regenerate fresh proposals for it.';
   if (j && j.conflicts && j.conflicts.length > 0) {
-    msg += '\n\nWARNING: these entities were also changed by OTHER unreverted journal batches:\n  - ' +
+    msg += '\n\nWARNING: these entities were changed AGAIN by newer unreverted journal batches:\n  - ' +
       j.conflicts.map(function(c) { return c.name; }).join('\n  - ') +
-      '\nReverting will roll those back to an older state too.';
+      '\nReverting this journal would overwrite those newer changes.';
   }
   msg += '\n\nThis action cannot be undone from the UI.';
   if (!confirm(msg)) return;

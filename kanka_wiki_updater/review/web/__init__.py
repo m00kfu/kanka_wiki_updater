@@ -391,10 +391,11 @@ def create_app():
         """Per-journal summary of unreverted applied changes (Sync tab).
 
         Each journal: title, change/batch counts, entity names, first/last
-        applied timestamps, and ``conflicts`` -- entities also touched by
-        *other* unreverted journal batches. Reverting a journal with
-        conflicts rolls those entities back to a stale synopsis (non-LIFO);
-        the UI warns but does not block.
+        applied timestamps, and ``conflicts`` -- entities that another journal
+        touched in a batch NEWER than this journal's oldest batch touching them
+        (reverting this journal would roll those entities back over the newer
+        changes). Reverting a journal with conflicts is non-LIFO; the UI warns
+        but does not block.
         """
         groups = revert_core.collect_journal_batches()
         touched = {}
@@ -404,18 +405,27 @@ def create_app():
                 ident = _revert_identity(e)
                 per_group[ident] = e.get('entity_name') or ident[1]
             touched[key] = per_group
+        # Every unreverted touch as (journal_key, run_id). Conflict rule
+        # (first-touch recency): journal K conflicts on entity X only if some
+        # other journal touched X in a batch newer than K's OLDEST batch
+        # touching X. The old "any other journal touched X" rule fired on every
+        # shared entity -- including on the most recently applied journal.
+        # run_id is an ISO-8601 UTC timestamp, so string compare is
+        # chronological.
+        touches = {}
+        for key, g in groups.items():
+            for run_id, ents in g['batch_entries']:
+                for e in ents:
+                    touches.setdefault(_revert_identity(e), []).append((key, run_id))
         journals = []
         for key, g in groups.items():
             mine = touched.get(key, {})
-            other_idents = set()
-            for other_key, per_group in touched.items():
-                if other_key != key:
-                    other_idents.update(per_group)
-            conflicts = [
-                {'kind': ident[0], 'local_id': ident[1], 'name': name}
-                for ident, name in sorted(mine.items())
-                if ident in other_idents
-            ]
+            conflicts = []
+            for ident, name in sorted(mine.items()):
+                pairs = touches.get(ident, [])
+                my_first = min(run_id for jk, run_id in pairs if jk == key)
+                if any(run_id > my_first for jk, run_id in pairs if jk != key):
+                    conflicts.append({'kind': ident[0], 'local_id': ident[1], 'name': name})
             journals.append(
                 {
                     'journal_key': g['journal_key'],

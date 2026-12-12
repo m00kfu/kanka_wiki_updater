@@ -77,6 +77,7 @@ def collect_journal_batches(journal_key=None):
     ``{group_key: group}`` ordered newest-first by last activity; each group:
 
         {'journal_key', 'journal_id', 'title', 'batches': [run_id, ...],
+         'batch_entries': [(run_id, entries), ... newest first],
          'entries': [... in application order ...], 'change_count',
          'first_applied', 'last_applied'}
 
@@ -129,7 +130,6 @@ def collect_journal_batches(journal_key=None):
         for _run_id, ents in reversed(g['batch_entries']):
             flat.extend(ents)
         g['entries'] = flat
-        del g['batch_entries']
     if journal_key is not None:
         key = str(journal_key)
         groups = {k: g for k, g in groups.items() if k == key or g['journal_id'] == key or g['title'] == key}
