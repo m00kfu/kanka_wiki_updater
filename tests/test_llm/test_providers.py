@@ -7,6 +7,7 @@ import pytest
 from kanka_wiki_updater.llm.providers import (
     LLMError,
     _extract_json,
+    _log_usage,
     chat_json,
     gemini_chat,
     lmstudio_chat,
@@ -284,6 +285,9 @@ class TestStrataChat:
         self._orig_model = config_mod.STRATA_MODEL
         self._orig_key = config_mod.STRATA_API_KEY
         self._orig_provider = config_mod.LLM_PROVIDER
+        # Isolate from the developer's .env: tests start keyless unless a test
+        # opts in (the fixture restores the real value on teardown).
+        config_mod.STRATA_API_KEY = ''
         llm_mod._strata_model_cache.clear()
         yield
         config_mod.STRATA_BASE_URL = self._orig_base
@@ -552,3 +556,30 @@ class TestConfigValidation:
         finally:
             config_mod.LLM_PROVIDER = _orig_provider
             config_mod.GEMINI_API_KEY = _orig_key
+
+
+class TestLogUsage:
+    """Token-usage logging: must be informative and never break a call."""
+
+    def test_openai_usage_format(self, capsys):
+        _log_usage('strata', 'm1', {'prompt_tokens': 10, 'completion_tokens': 20, 'total_tokens': 30}, 'stop')
+        err = capsys.readouterr().err
+        assert '[llm] provider=strata model=m1' in err
+        assert 'prompt_tokens=10' in err
+        assert 'completion_tokens=20' in err
+        assert 'total_tokens=30' in err
+        assert 'finish_reason=stop' in err
+
+    def test_gemini_usage_metadata_format(self, capsys):
+        _log_usage('gemini', 'g1', {'promptTokenCount': 5, 'candidatesTokenCount': 7, 'totalTokenCount': 12}, 'STOP')
+        err = capsys.readouterr().err
+        assert 'prompt_tokens=5' in err
+        assert 'completion_tokens=7' in err
+        assert 'finish_reason=STOP' in err
+
+    def test_missing_usage_does_not_raise(self, capsys):
+        _log_usage('lmstudio', 'm', None, None)
+        err = capsys.readouterr().err
+        assert 'prompt_tokens=?' in err
+        assert 'completion_tokens=?' in err
+        assert 'finish_reason=unknown' in err

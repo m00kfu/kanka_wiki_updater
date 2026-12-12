@@ -56,6 +56,9 @@ SESSION_JOURNAL_TYPES = [t.strip() for t in _raw_type.split(',') if t.strip()]
 # Raise this if you're using a reasoning/"thinking" model -- those spend
 # tokens on hidden chain-of-thought before the actual JSON answer, and if
 # max_tokens runs out during that phase you'll get an empty response back.
+# Every LLM call logs its real token usage to stderr
+# ('[llm] provider=... completion_tokens=... finish_reason=...') -- use those
+# numbers (observed max x1.5-2) to size this setting.
 LLM_MAX_TOKENS = int(os.environ.get('LLM_MAX_TOKENS', '4096'))
 
 # How long to wait for one LM Studio response before giving up on it, in

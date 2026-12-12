@@ -9,6 +9,7 @@ don't need to change their imports.
 
 import json
 import re
+import sys
 
 import requests
 
@@ -141,6 +142,29 @@ def _extract_json(text, finish_reason=None):
     return result
 
 
+def _log_usage(provider, model, usage, finish_reason=None):
+    """Log per-request token usage to stderr.
+
+    Gives real data for sizing LLM_MAX_TOKENS: run a sync and look at the
+    completion_tokens values (and finish_reason) this prints. Handles both
+    OpenAI-style usage keys and Gemini's usageMetadata. Never raises --
+    logging must not break a chat call.
+    """
+    try:
+        usage = usage or {}
+        prompt = usage.get('prompt_tokens', usage.get('promptTokenCount', '?'))
+        completion = usage.get('completion_tokens', usage.get('candidatesTokenCount', '?'))
+        total = usage.get('total_tokens', usage.get('totalTokenCount', '?'))
+        print(
+            f'[llm] provider={provider} model={model} prompt_tokens={prompt} '
+            f'completion_tokens={completion} total_tokens={total} '
+            f'finish_reason={finish_reason or "unknown"}',
+            file=sys.stderr,
+        )
+    except Exception:  # pragma: no cover -- logging must never break a call
+        pass
+
+
 def lmstudio_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
     """Send a request to LM Studio's local OpenAI-compatible server."""
     try:
@@ -172,6 +196,7 @@ def lmstudio_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
     message = choice.get('message', {})
     content = (message.get('content') or '').strip()
     finish_reason = choice.get('finish_reason')
+    _log_usage('lmstudio', config.LMSTUDIO_MODEL, data.get('usage'), finish_reason)
 
     if not content:
         reasoning = message.get('reasoning_content') or message.get('reasoning') or ''
@@ -300,6 +325,7 @@ def strata_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
     message = choice.get('message', {})
     content = (message.get('content') or '').strip()
     finish_reason = choice.get('finish_reason')
+    _log_usage('strata', model, data.get('usage'), finish_reason)
 
     if not content:
         reasoning = message.get('reasoning_content') or message.get('reasoning') or ''
@@ -360,6 +386,7 @@ def opencode_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
     message = choice.get('message', {})
     content = (message.get('content') or '').strip()
     finish_reason = choice.get('finish_reason')
+    _log_usage('opencode', config.OPENCODE_MODEL, data.get('usage'), finish_reason)
 
     if not content:
         reasoning = message.get('reasoning_content') or message.get('reasoning') or ''
@@ -448,6 +475,8 @@ def gemini_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
         text = text.strip()
     except (KeyError, IndexError, TypeError) as e:
         raise LLMError(f'Gemini returned unexpected response format:\n{resp.text[:500]}') from e
+
+    _log_usage('gemini', model, data.get('usageMetadata'), finish_reason_raw)
 
     if not text:
         raise LLMError('Gemini returned empty content.')
