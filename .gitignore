@@ -30,6 +30,9 @@ _inspect_pending.py
 # Lint/test caches
 .ruff_cache/
 .pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
 
 # Node.js dependencies
 node_modules/
