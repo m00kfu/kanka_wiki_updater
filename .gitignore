@@ -43,6 +43,7 @@ CLAUDE.md
 .gitnexus/
 .docs/
 
-# Documentation (planned)
-docs/
+# Documentation — only docs/plans/ is tracked; everything else under docs/ is scratch
+docs/*
+!docs/plans/
 

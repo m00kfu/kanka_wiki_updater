@@ -89,7 +89,7 @@ kanka_wiki_updater/
 └── tests/                  # pytest suite (see below)
 ```
 
-Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfill_previous_entry_full.py`, which backfilled `previous_entry_full` into legacy applied entries) and historical planning docs in `plan/`, `docs/`, `.docs/` (not living documentation).
+Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfill_previous_entry_full.py`, which backfilled `previous_entry_full` into legacy applied entries). Planning docs live in `docs/plans/` (active) and `docs/plans/archive/` (shipped/historical); `.docs/` holds agent scratch material (brainstorms, design specs) and is gitignored.
 
 ### Key modules
 
@@ -116,6 +116,7 @@ Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfil
 
 ## Gotchas & constraints
 
+- **Planning-doc convention:** write new plans to `docs/plans/` named `YYYY-MM-DD-<slug>.md` (use the creation date). When a plan ships, move it to `docs/plans/archive/` with the same name. `docs/plans/` is the only tracked documentation location — everything else under `docs/` and all of `.docs/` are gitignored scratch/history; don't write plans anywhere else.
 - **Nothing auto-publishes.** The pipeline only writes proposals to the SQLite `proposals` table. Changes reach Kanka only through the web UI (`review/web/__init__.py`) or `sync_engine.apply_proposal()` after human approval.
 - **Journal date sorting:** journals are sorted by in-fiction date (`date` field or calendar fields), not creation timestamp, so synopses build chronologically even if sessions were logged out of order.
 - **In-memory carry-forward:** when multiple journals mention the same entity in one sync run, each proposal's `proposed_entry` is carried forward into the memory index so subsequent journals see the latest draft (not the stale Kanka copy). The real Kanka is untouched until review.
@@ -141,7 +142,7 @@ Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfil
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **kanka_wiki_updater** (1449 symbols, 3381 relationships, 125 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **kanka_wiki_updater** (1670 symbols, 4166 relationships, 145 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
 > Index stale? Run `node .gitnexus/run.cjs analyze` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? `npx gitnexus analyze` (npm 11 crash → `npm i -g gitnexus`; #1939).
 
