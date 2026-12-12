@@ -763,6 +763,23 @@ kbd {
   background: rgba(196,136,58,.12);
 }
 
+.btn-batch-approve {
+  font-size: var(--fs-xs); /* 12px */
+  padding: 3px 10px;
+  border-radius: 4px;
+  background: transparent;
+  border: 1px solid var(--green);
+  color: var(--green);
+  cursor: pointer;
+  transition: all 0.12s;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.btn-batch-approve:hover {
+  background: rgba(106,171,115,.12);
+  transform: none; /* keep the tree-header height stable */
+}
+
 /* Inline error indicator & expandable detail */
 .error-indicator {
   font-size: var(--fs-xs); /* 12px */

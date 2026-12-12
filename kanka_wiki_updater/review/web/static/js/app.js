@@ -12,6 +12,7 @@ let currentSyncJob = null; // {job_id, status}
 let syncEventSource = null; // EventSource reference for proper cleanup
 let _syncEnded = false;     // guard: prevent auto-reconnect after 'end' event
 let retryEventSource = null; // EventSource for journal retry SSE
+var _batchApproving = false; // guard: one journal batch-approve at a time
 
 // ── Relation type autocomplete state ───────────────────────
 var knownRelationTypes = [];   // global cache for autocomplete
@@ -221,10 +222,19 @@ function renderSidebar() {
     var isExpanded = currentExpanded.indexOf(jName) !== -1;
     var collapseClass = isExpanded ? '' : ' collapsed';
 
+    var pendingCount = 0;
+    for (var bpi = 0; bpi < childIndices.length; bpi++) {
+      var bp = proposals[childIndices[bpi]];
+      if (bp && bp.status === 'pending' && !bp._sync_placeholder) pendingCount++;
+    }
+
     html += '<div class="tree-journal-group' + collapseClass + '">';
     html += '<div class="tree-journal-header" onclick="toggleJournalGroup(\'' + escapeJs(jName) + '\')">';
     html += '<span class="group-toggle">' + (isExpanded ? '&#9660;' : '&#9654;') + '</span>';
     html += '<span class="group-name">' + escapeJsHtml(jName) + '</span>';
+    if (currentTab === 'new' && pendingCount > 0) {
+      html += '<button class="btn btn-batch-approve" onclick="event.stopPropagation(); batchApproveJournal(\'' + escapeJs(jName) + '\')" title="Approve all pending proposals for this journal">&#10003; Approve all (' + pendingCount + ')</button>';
+    }
     html += '<span class="group-count">(' + childIndices.length + ')</span>';
     html += '</div>';
 
@@ -1143,6 +1153,123 @@ async function approveAll() {
       }
     })
     .catch(function() { hideLoading(); });
+}
+
+// Batch-approve every pending proposal of one journal, applied sequentially
+// through the existing per-proposal status endpoint (same trusted apply path
+// as the per-proposal Approve button, incl. revert logging).
+async function batchApproveJournal(journalName) {
+  if (_batchApproving) return;
+
+  // Refuse while a sync (or journal-retry) job is running: its placeholder
+  // entries have no server queue slot and the queue is mutating underneath us.
+  try {
+    var stRes = await fetch('/api/sync/status');
+    var st = await stRes.json();
+    if (st && st.active) {
+      showToast('A sync job is running — wait for it to finish before batch approving.', 'warning');
+      return;
+    }
+  } catch (e) { /* status endpoint unreachable: fall through; placeholders skipped below */ }
+
+  var fresh;
+  try {
+    fresh = await (await fetch('/api/proposals')).json();
+  } catch (e) {
+    showToast('Could not load the proposal queue: ' + e.message, 'error');
+    return;
+  }
+
+  // Targets resolve against the server queue by (entity_name, source_journal),
+  // never by local array index (placeholders and reloads shift indices).
+  var targets = [];
+  for (var i = 0; i < fresh.length; i++) {
+    var p = fresh[i];
+    if (p._sync_placeholder) continue;
+    if (p.source_journal !== journalName) continue;
+    if (p.status !== 'pending') continue;
+    targets.push({ name: p.entity_name, type: p.proposal_type });
+  }
+  if (targets.length === 0) {
+    showToast('No pending proposals for this journal.', 'warning');
+    return;
+  }
+  // new_entity first so relation targets exist before updates reference them.
+  targets.sort(function(a, b) {
+    return (a.type === 'new_entity' ? 0 : 1) - (b.type === 'new_entity' ? 0 : 1);
+  });
+
+  var total = targets.length;
+  if (!confirm('Apply all ' + total + ' proposal' + (total === 1 ? '' : 's') + ' for \u201C' + journalName + '\u201D to Kanka?')) return;
+
+  _batchApproving = true;
+  showLoading('Approving 0/' + total, journalName);
+  var textEl = document.getElementById('loadingText');
+  var detailEl = document.getElementById('loadingDetail');
+  var okCount = 0;
+  var failed = [];
+
+  try {
+    for (var t = 0; t < targets.length; t++) {
+      var tgt = targets[t];
+      if (textEl) textEl.textContent = 'Approving ' + (t + 1) + '/' + total;
+      if (detailEl) detailEl.textContent = tgt.name;
+      // Re-resolve the server index each iteration: queue reloads between
+      // applies can shift indices, and this stays correct after partial failures.
+      var queueNow;
+      try {
+        queueNow = await (await fetch('/api/proposals')).json();
+      } catch (e) {
+        failed.push(tgt.name + ' (queue unreadable)');
+        continue;
+      }
+      var idx = -1;
+      for (var qi = 0; qi < queueNow.length; qi++) {
+        var qp = queueNow[qi];
+        if (qp._sync_placeholder) continue;
+        if (qp.entity_name === tgt.name && qp.source_journal === journalName && qp.status === 'pending') {
+          idx = qi;
+          break;
+        }
+      }
+      if (idx === -1) {
+        failed.push(tgt.name + ' (no longer pending)');
+        continue;
+      }
+      var res;
+      try {
+        res = await fetch('/api/proposals/' + idx + '/status', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({status: 'approved_all'})
+        });
+      } catch (e) {
+        failed.push(tgt.name + ' (network error)');
+        continue;
+      }
+      if (res.ok) { okCount++; continue; }
+      var errMsg = 'HTTP ' + res.status;
+      try {
+        var errBody = await res.json();
+        if (errBody && errBody.sync_message) errMsg = errBody.sync_message;
+        else if (errBody && errBody.error) errMsg = errBody.error;
+      } catch (e2) { /* non-JSON error body */ }
+      failed.push(tgt.name + ' (' + errMsg + ')');
+    }
+  } finally {
+    _batchApproving = false;
+    hideLoading();
+  }
+
+  loadProposals(); // refresh queue + tree-state and re-render
+
+  if (failed.length === 0) {
+    showToast('Approved ' + okCount + '/' + total + ' for \u201C' + journalName + '\u201D', 'success');
+  } else if (okCount > 0) {
+    showToast('Approved ' + okCount + '/' + total + ' — failed: ' + failed.join('; '), 'warning');
+  } else {
+    showToast('Batch approve failed for \u201C' + journalName + '\u201D: ' + failed.join('; '), 'error');
+  }
 }
 
 async function approveSynopsisOnly() {
