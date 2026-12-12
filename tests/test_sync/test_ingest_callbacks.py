@@ -188,38 +188,39 @@ class TestSyncOutputEndpoint:
         resp = app_with_queue.get('/api/sync/output?job_id=nonexistent')
         assert resp.status_code == 404
 
-    def test_output_streams_completed_status(self, app_with_queue):
-        """Completed jobs should emit a status event and end marker."""
+    @pytest.mark.parametrize('terminal_status', ['completed', 'error', 'cancelled'])
+    def test_output_returns_404_for_terminal_job(self, app_with_queue, terminal_status):
+        """Jobs already terminal at connect time get a plain 404, not a stream.
+
+        Returning a non-SSE response makes EventSource close permanently,
+        preventing infinite reconnect loops against finished jobs.
+        """
         import kanka_wiki_updater.review.web as rw
 
-        job_id = 'test-404-job'
+        job_id = f'test-terminal-{terminal_status}'
         with app_with_queue.application.test_request_context():
             rw._sync_jobs[job_id] = {
-                'status': 'completed',
+                'status': terminal_status,
                 'buffer': [],
                 'progress': {},
             }
 
         resp = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
+        assert resp.status_code == 404
+        assert 'already' in resp.data.decode()
+
+    def test_output_streams_completed_status(self, app_with_queue, stream_sse_job):
+        """A job completing mid-stream should emit a status event and end marker."""
+        resp = stream_sse_job(app_with_queue, 'test-completing-job', 'completed')
         assert resp.status_code == 200
         body = resp.data.decode()
         # Should contain status event and end marker
         assert 'event: end' in body
         assert '"status": "completed"' in body
 
-    def test_output_streams_error_status(self, app_with_queue):
-        """Error jobs should emit error status and end."""
-        import kanka_wiki_updater.review.web as rw
-
-        job_id = 'test-error-job'
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'error',
-                'buffer': [],
-                'progress': {},
-            }
-
-        resp = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
+    def test_output_streams_error_status(self, app_with_queue, stream_sse_job):
+        """A job erroring mid-stream should emit error status and end."""
+        resp = stream_sse_job(app_with_queue, 'test-erroring-job', 'error')
         assert resp.status_code == 200
         body = resp.data.decode()
         assert '"status": "error"' in body
@@ -229,21 +230,13 @@ class TestSyncOutputEndpoint:
 class TestCancelledStatus:
     """Test the cancelled job status appears correctly."""
 
-    def test_cancelled_status_in_output(self, app_with_queue):
-        import kanka_wiki_updater.review.web as rw
-
-        job_id = 'test-cancelled-job'
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'cancelled',
-                'buffer': [],
-                'progress': {},
-            }
-
-        resp = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
+    def test_cancelled_status_in_output(self, app_with_queue, stream_sse_job):
+        """A job cancelled mid-stream should emit the cancelled status and end."""
+        resp = stream_sse_job(app_with_queue, 'test-cancelled-job', 'cancelled')
         assert resp.status_code == 200
         body = resp.data.decode()
         assert '"status": "cancelled"' in body
+        assert 'event: end' in body
 
 
 class TestSyncStatusEndpoint:
@@ -409,11 +402,18 @@ class TestCancellationEdgeCases:
         assert 'done' in calls
 
     def test_cancel_during_sync_stops_at_next_journal_boundary(self):
-        """Cancel mid-sync: process one journal, then stop."""
+        """Cancel mid-sync: the in-flight journal finishes, then ingest stops.
+
+        Deterministic version: the LLM call for journal 1 blocks on an event,
+        so the cancel is guaranteed to land while journal 1 is in flight —
+        no sleep-based racing (the old sleep-then-cancel version was flaky
+        under load: trivial mock journals could all finish before the cancel).
+        """
         from kanka_wiki_updater.sync.ingest_journal import _default_callbacks, run_ingest
 
         cancelled = threading.Event()
-        thread_done = threading.Event()
+        in_llm = threading.Event()  # set once journal 1 reaches the LLM call
+        release_llm = threading.Event()  # test releases it after cancelling
 
         mock_client = umock.MagicMock()
         # Return journals that will be processed one-by-one
@@ -428,6 +428,12 @@ class TestCancellationEdgeCases:
             for i in range(1, 6)  # 5 journals total
         ]
 
+        def fake_chat(*args, **kwargs):
+            in_llm.set()
+            # Hold journal 1 mid-LLM-call until the test releases us
+            release_llm.wait(timeout=10)
+            return {'new_entities': []}
+
         cbs = _default_callbacks()
         cbs['entity_started'] = lambda *a: None
         cbs['llm_result'] = lambda *a: None
@@ -439,7 +445,10 @@ class TestCancellationEdgeCases:
 
         def run_with_cancel():
             try:
-                with umock.patch('kanka_wiki_updater.sync.ingest_journal.KankaClient', return_value=mock_client):
+                with (
+                    umock.patch('kanka_wiki_updater.sync.ingest_journal.KankaClient', return_value=mock_client),
+                    umock.patch('kanka_wiki_updater.sync.ingest_journal.chat_json', side_effect=fake_chat),
+                ):
                     summary_holder[0] = run_ingest(
                         client=mock_client,
                         callbacks=cbs,
@@ -451,44 +460,42 @@ class TestCancellationEdgeCases:
         t = threading.Thread(target=run_with_cancel)
         t.start()
 
-        # Wait a bit for the first journal to start processing
-        time.sleep(0.3)
-        # Now cancel — should stop before processing all 5 journals
+        # Wait until journal 1 is inside the LLM call (event-based, no sleep)
+        assert in_llm.wait(timeout=10), 'Ingest never reached the LLM call'
+        # Cancel while journal 1 is still in flight
         cancelled.set()
+        # Let journal 1's LLM call finish — it should complete, then stop
+        release_llm.set()
 
-        t.join(timeout=5)
+        t.join(timeout=10)
         assert thread_done.is_set(), 'Ingest thread did not finish in time'
 
-        # Should have processed fewer than 5 (exact count depends on timing, but < 5 proves cancellation worked)
+        # Journal 1 (in flight) completes; the remaining 4 are skipped
         summary = summary_holder[0]
-        assert summary['journals_processed'] < 5
+        assert summary['journals_processed'] == 1
 
 
 class TestEntityProgressDuringSync:
     """Verify entity progress state is correctly updated during a sync run."""
 
-    def test_entity_progress_reflects_processing_stages(self, app_with_queue):
+    def test_entity_progress_reflects_processing_stages(self, app_with_queue, stream_sse_job):
         """Entities should transition through pending → processing → done statuses."""
-        import kanka_wiki_updater.review.web as rw
-
-        job_id = 'test-progress-job'
-        with app_with_queue.application.test_request_context():
-            # Simulate a partially completed sync
-            rw._sync_jobs[job_id] = {
-                'status': 'completed',
-                'buffer': [],
-                'progress': {
-                    ('Session 1', 'Kael'): {'name': 'Kael', 'journal_name': 'Session 1', 'status': 'done'},
-                    ('Session 2', 'Vexara'): {
-                        'name': 'Vexara',
-                        'journal_name': 'Session 2',
-                        'status': 'error',
-                        'error_message': 'LLM timeout',
-                    },
+        # Simulate a partially completed sync: progress entries accumulate on
+        # the job while it runs; the SSE stream emits them before closing.
+        resp = stream_sse_job(
+            app_with_queue,
+            'test-progress-job',
+            'completed',
+            progress={
+                ('Session 1', 'Kael'): {'name': 'Kael', 'journal_name': 'Session 1', 'status': 'done'},
+                ('Session 2', 'Vexara'): {
+                    'name': 'Vexara',
+                    'journal_name': 'Session 2',
+                    'status': 'error',
+                    'error_message': 'LLM timeout',
                 },
-            }
-
-        resp = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
+            },
+        )
         body = resp.data.decode()
         assert '"name": "Kael"' in body
         assert '"status": "done"' in body
@@ -652,43 +659,24 @@ class TestWebSyncCallbacks:
 class TestSyncOutputWithBufferContent:
     """Verify that buffered SSE frames from the emitter are streamed correctly."""
 
-    def test_buffer_content_emitted_as_output_events(self, app_with_queue):
-        import kanka_wiki_updater.review.web as rw
-
-        job_id = 'test-buffer-job'
+    def test_buffer_content_emitted_as_output_events(self, app_with_queue, stream_sse_job):
         buffer = deque(
             [
                 'event: entity_progress\ndata: {"name": "Kael", "status": "processing"}\n\n',
             ],
             maxlen=500,
         )
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'completed',  # complete so stream terminates immediately
-                'buffer': buffer,
-                'progress': {},
-            }
-
-        resp = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
+        resp = stream_sse_job(app_with_queue, 'test-buffer-job', 'completed', buffer=buffer)
         assert resp.status_code == 200
         body = resp.data.decode()
         # Buffered SSE lines are yielded directly (already properly formatted)
         assert 'event: entity_progress' in body
         assert '"name": "Kael"' in body
 
-    def test_empty_buffer_still_streams_status(self, app_with_queue):
-        import kanka_wiki_updater.review.web as rw
-
-        job_id = 'test-empty-buffer-job'
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'completed',
-                'buffer': [],
-                'progress': {},
-            }
-
-        resp = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
+    def test_empty_buffer_still_streams_status(self, app_with_queue, stream_sse_job):
+        resp = stream_sse_job(app_with_queue, 'test-empty-buffer-job', 'completed')
         assert resp.status_code == 200
         body = resp.data.decode()
         # Should still get status event and end marker even with empty buffer
         assert 'event: end' in body
+        assert '"status": "completed"' in body

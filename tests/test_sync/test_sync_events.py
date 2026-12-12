@@ -317,76 +317,48 @@ class TestEntityProgressThreadSafety:
 class TestSSEOutputWithEntityProgress:
     """Verify the SSE generator emits entity progress events."""
 
-    def test_entity_progress_events_appear_in_stream(self, app_with_queue):
+    def test_entity_progress_events_appear_in_stream(self, app_with_queue, stream_sse_job):
         """Entity progress entries created during a job appear in SSE output."""
-        import kanka_wiki_updater.review.web as rw
         from kanka_wiki_updater.review.web import EVENT_ENTITY_PROGRESS
 
-        # Create a fake job (completed so the SSE stream terminates immediately)
-        job_id = 'test-job-99'
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'completed',
-                'buffer': [],
-                'progress': {},
-            }
-
-        # Set up progress entry directly on web job state (SSE output reads from here)
-        key = ('Test Journal', 'Test Entity')
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id]['progress'][key] = {
-                'name': 'Test Entity',
-                'journal_name': 'Test Journal',
-                'status': 'processing',
-            }
-
-        # Fetch SSE output — should include the entity_progress event
-        resp = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
+        # Progress entries accumulate on the job while it runs; the SSE
+        # generator emits them (from job['progress']) before the stream closes.
+        resp = stream_sse_job(
+            app_with_queue,
+            'test-job-99',
+            'completed',
+            progress={
+                ('Test Journal', 'Test Entity'): {
+                    'name': 'Test Entity',
+                    'journal_name': 'Test Journal',
+                    'status': 'processing',
+                },
+            },
+        )
         assert resp.status_code == 200
         body = resp.data.decode()
         assert f'event: {EVENT_ENTITY_PROGRESS}' in body
 
-    def test_entity_key_only_emitted_once_per_connection(self, app_with_queue):
+    def test_entity_key_only_emitted_once_per_connection(self, app_with_queue, stream_sse_job):
         """Each entity progress key should only appear once per SSE connection."""
-        import kanka_wiki_updater.review.web as rw
         from kanka_wiki_updater.review.web import EVENT_ENTITY_PROGRESS
 
-        job_id = 'test-job-100'
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'completed',
-                'buffer': [],
-                'progress': {},
-            }
+        resp = stream_sse_job(
+            app_with_queue,
+            'test-job-100',
+            'completed',
+            progress={('J1', 'E1'): {'name': 'E1', 'journal_name': 'J1', 'status': 'processing'}},
+        )
+        assert resp.status_code == 200
+        body = resp.data.decode()
+        # seen_progress_keys dedupes: exactly one frame for the single key
+        assert body.count(f'event: {EVENT_ENTITY_PROGRESS}') == 1
 
-        key = ('J1', 'E1')
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id]['progress'][key] = {
-                'name': 'E1',
-                'journal_name': 'J1',
-                'status': 'processing',
-            }
-
-        # First SSE fetch — should see the entity
-        resp1 = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
-        body1 = resp1.data.decode()
-        count1 = body1.count(f'event: {EVENT_ENTITY_PROGRESS}')
-        assert count1 >= 1
-
-    def test_status_event_on_completion(self, app_with_queue):
-        """When job status is 'completed', the SSE stream emits a status event and ends."""
-        import kanka_wiki_updater.review.web as rw
-        job_id = 'test-job-101'
-
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'completed',
-                'buffer': [],
-                'progress': {},
-            }
-
-        resp = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
+    def test_status_event_on_completion(self, app_with_queue, stream_sse_job):
+        """When a running job completes, the SSE stream emits a status event and ends."""
+        resp = stream_sse_job(app_with_queue, 'test-job-101', 'completed')
         assert resp.status_code == 200
         body = resp.data.decode()
         # Should contain status event and end marker
-        assert '"status": "completed"' in body or 'completed' in body
+        assert '"status": "completed"' in body
+        assert 'event: end' in body

@@ -116,3 +116,48 @@ def app_with_queue(mock_queue):
     client = app.test_client()
 
     yield client
+
+
+@pytest.fixture
+def stream_sse_job():
+    """Drive /api/sync/output through a terminal-status transition.
+
+    The endpoint returns 404 for jobs that are ALREADY terminal when the
+    connection is established (this prevents EventSource infinite-reconnect
+    loops). Tests that want to observe terminal-status events must therefore
+    connect while the job is still 'running' and flip its status from a
+    background thread mid-stream — which is what this helper does.
+
+    Returns a callable::
+
+        resp = stream_sse_job(client, job_id, 'completed',
+                              buffer=None, progress=None)
+
+    The response body contains the drained buffer frames, any entity-progress
+    events, the final ``status_change`` event, and the ``end`` marker.
+    """
+    import threading
+    import time
+    from collections import deque
+
+    import kanka_wiki_updater.review.web as rw
+
+    def _stream(client, job_id, final_status, buffer=None, progress=None, delay=0.1):
+        rw._sync_jobs[job_id] = {
+            'status': 'running',
+            'buffer': buffer if buffer is not None else deque(maxlen=500),
+            'progress': progress if progress is not None else {},
+        }
+
+        def _flip():
+            time.sleep(delay)
+            rw._sync_jobs[job_id]['status'] = final_status
+
+        t = threading.Thread(target=_flip, daemon=True)
+        t.start()
+        try:
+            return client.get(f'/api/sync/output?job_id={job_id}')
+        finally:
+            t.join(timeout=2)
+
+    return _stream

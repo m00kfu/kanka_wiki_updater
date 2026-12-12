@@ -534,7 +534,14 @@ def test_propose_new_entities_masks_existing_entity_links():
         # and the LLM might suggest 'R' as a new character.
         mock_chat.return_value = {
             'new_entities': [
-                {'name': 'Rezmir', 'suggested_type': 'character', 'draft_entry': '', 'reason': ''},
+                # draft_entry must be non-empty: propose_new_entities skips
+                # candidates with no actual content (covered by its own test below).
+                {
+                    'name': 'Rezmir',
+                    'suggested_type': 'character',
+                    'draft_entry': 'A reclusive mountain hermit.',
+                    'reason': '',
+                },
             ],
         }
 
@@ -569,6 +576,38 @@ def test_propose_new_entities_masks_existing_entity_links():
         result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result['_journal_id'] == 789
+
+
+def test_propose_new_entities_skips_empty_draft_entry():
+    """Candidates with no draft content are skipped — they'd queue empty proposals.
+
+    This filter is why the masking test above must give its mock a non-empty
+    draft_entry; without a test of its own the behavior could change silently.
+    """
+    from unittest.mock import patch
+
+    from kanka_wiki_updater.sync.ingest_journal import propose_new_entities
+
+    journal = {
+        'id': 790,
+        'name': 'Session note',
+        'date': '2024-01-01',
+        'entry': 'The party found an old map.',
+        'created_at': '2024-01-02T10:00:00',
+    }
+
+    with patch('kanka_wiki_updater.sync.ingest_journal.chat_json') as mock_chat:
+        mock_chat.return_value = {
+            'new_entities': [
+                {'name': 'NoDraft', 'suggested_type': 'character', 'draft_entry': '', 'reason': ''},
+                {'name': 'HasDraft', 'suggested_type': 'character', 'draft_entry': 'A traveler.', 'reason': ''},
+            ],
+        }
+        results = propose_new_entities(journal, set())
+
+    names = [r['entity_name'] for r in results]
+    assert 'NoDraft' not in names
+    assert 'HasDraft' in names
 
 
 # --- _is_new_info and journal link injection tests (Task 3) ---
