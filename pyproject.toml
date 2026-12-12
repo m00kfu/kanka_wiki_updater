@@ -5,7 +5,7 @@ exclude = ["vendor/**", ".venv/**"]
 
 [project]
 name = "kanka-wiki-updater"
-version = "0.1.0"
+version = "1.5.0"
 description = "LLM-driven sync pipeline that proposes Kanka wiki updates from session journals for human review"
 requires-python = ">=3.10"
 dependencies = [
