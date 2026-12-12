@@ -274,6 +274,29 @@ class TestSyncStatusEndpoint:
         assert job_info['job_id'] == job_id
         assert job_info['status'] == 'running'
 
+    def test_status_not_active_when_only_finished_jobs(self, app_with_queue):
+        """Finished jobs remain in _sync_jobs for history but must not report
+        active — otherwise the batch-approve guard blocks forever after the
+        first sync of the server session."""
+        import kanka_wiki_updater.review.web as rw
+
+        rw._sync_jobs.clear()
+        job_id = 'test-status-finished'
+        with app_with_queue.application.test_request_context():
+            rw._sync_jobs[job_id] = {
+                'status': 'completed',
+                'started_at': time.time() - 60,
+                'finished_at': time.time(),
+                'progress': {},
+                'buffer': deque(['line1'], maxlen=500),
+            }
+
+        resp = app_with_queue.get('/api/sync/status')
+        data = resp.get_json()
+        assert data['active'] is False
+        assert len(data['jobs']) == 1  # still listed for history/UI
+        assert data['jobs'][0]['status'] == 'completed'
+
 
 class TestCancelSyncEndpoint:
     """Test the /api/sync/cancel endpoint."""

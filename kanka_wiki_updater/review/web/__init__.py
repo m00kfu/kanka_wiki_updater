@@ -897,7 +897,11 @@ def create_app():
                     'finished_at': job.get('finished_at'),
                 }
             )
-        return jsonify({'active': bool(jobs), 'jobs': jobs})
+        # Only actually-running jobs count as active. Completed/errored/
+        # cancelled jobs stay in _sync_jobs for the UI's history, but must not
+        # report active — callers like the batch-approve guard would block
+        # forever after the first sync of the server session.
+        return jsonify({'active': any(j['status'] == 'running' for j in jobs), 'jobs': jobs})
 
     @app.route('/api/sync/retry-journal', methods=['POST'])
     def retry_journal():
