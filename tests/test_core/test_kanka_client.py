@@ -4,6 +4,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from kanka_wiki_updater.core import config as config_mod
+from kanka_wiki_updater.core import kanka_client as kanka_client_mod
 from kanka_wiki_updater.core.kanka_client import KankaClient, KankaError
 
 # -- helpers -----------------------------------------------------------------
@@ -12,6 +14,38 @@ from kanka_wiki_updater.core.kanka_client import KankaClient, KankaError
 def _make_mock_session():
     """Build a mock requests.Session for unit tests."""
     return MagicMock()
+
+
+@pytest.fixture(autouse=True)
+def _no_proactive_pacing(monkeypatch):
+    """Default every test to no proactive pacing.
+
+    Throttling uses a module-shared clock and a positive default interval
+    (2.1s); without this reset, multi-request tests (pagination, 429 retries)
+    would sleep for real. Throttle tests override ``_request_interval``
+    explicitly where needed.
+    """
+    monkeypatch.setattr(kanka_client_mod, '_last_request_ts', None)
+    monkeypatch.setattr(config_mod, 'KANKA_REQUEST_INTERVAL', 0)
+
+
+class _FakeClock:
+    """Deterministic replacement for the ``_time`` module: monotonic clock
+    that sleep() advances, plus a ``sleeps`` log."""
+
+    def __init__(self, start: float = 100.0):
+        self.t = start
+        self.sleeps: list[float] = []
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.t += seconds
+
+    def time(self):
+        return self.t
 
 
 # -- tests -------------------------------------------------------------------
@@ -572,3 +606,65 @@ class TestPaginationFollowsNext:
 
         with pytest.raises(KankaError, match='Invalid authentication token'):
             client.get_characters()
+
+
+class TestRequestThrottling:
+    """Proactive start-to-start pacing via the module-wide shared clock."""
+
+    def _make_client(self, interval: float):
+        client = KankaClient.__new__(KankaClient)
+        client._session = _make_mock_session()
+        client._base_url = 'https://api.kanka.io/1.0'
+        client._campaign_id = 1
+        client._retry_on_rate_limit = True
+        client._request_interval = interval
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {'data': []}
+        client._session.request.return_value = resp
+        return client
+
+    def test_paces_consecutive_requests(self):
+        """First request is free; each subsequent one waits out the interval."""
+        client = self._make_client(2.1)
+        clock = _FakeClock()
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            client._request('GET', 'journals')
+            client._request('GET', 'journals')
+            client._request('GET', 'journals')
+        assert clock.sleeps == [2.1, 2.1]
+
+    def test_interval_read_from_config_at_init(self, monkeypatch):
+        monkeypatch.setattr(config_mod, 'KANKA_REQUEST_INTERVAL', 1.5)
+        assert KankaClient()._request_interval == 1.5
+
+    @pytest.mark.parametrize('interval', [0, -1])
+    def test_non_positive_interval_disables_pacing(self, interval):
+        client = self._make_client(interval)
+        clock = _FakeClock()
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            for _ in range(3):
+                client._request('GET', 'journals')
+        assert clock.sleeps == []
+
+    def test_clock_is_shared_across_instances(self):
+        """Two clients (as produced by the 12 per-operation construction
+        sites) throttle against each other, not just their own clock."""
+        client_a = self._make_client(2.1)
+        client_b = self._make_client(2.1)
+        clock = _FakeClock()
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            client_a._request('GET', 'journals')  # stamps the shared clock
+            client_b._request('GET', 'journals')  # fresh instance, still paced
+        assert clock.sleeps == [2.1]
+
+    def test_elapsed_time_shortens_next_wait(self):
+        """Pacing is start-to-start: time already elapsed since the last
+        request reduces (or eliminates) the next sleep."""
+        client = self._make_client(2.1)
+        clock = _FakeClock()
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            client._request('GET', 'journals')  # stamps t=100
+            clock.t += 1.0  # other work happens for a second
+            client._request('GET', 'journals')  # only 1.1s left to wait
+        assert clock.sleeps == [1.1]

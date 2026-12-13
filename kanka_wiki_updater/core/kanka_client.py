@@ -2,6 +2,7 @@
 
 import os
 import sys
+import threading
 import time as _time
 from email.utils import parsedate_to_datetime as _parsed
 
@@ -10,6 +11,13 @@ import requests
 from . import config
 
 _DEBUG = bool(os.environ.get('KANKA_DEBUG'))
+
+# Module-wide shared pacing clock: every KankaClient in the process throttles
+# against the same timestamp, so concurrent callers (Flask request threads,
+# the sync orchestrator thread, CLI runs) serialize at the pacing interval
+# instead of each racing its own clock. Guarded by _throttle_lock.
+_last_request_ts: float | None = None
+_throttle_lock = threading.Lock()
 
 
 def _debug(*args):
@@ -37,11 +45,17 @@ _ENTRY_KINDS = {
 
 
 class KankaClient:
+    # Fallback for instances built via __new__ without __init__ (some unit
+    # tests do this): no proactive pacing. __init__ overrides from config.
+    _request_interval = 0.0
+
     def __init__(self):
 
         self._base_url = config.KANKA_BASE_URL.rstrip('/')
         self._campaign_id = int(config.KANKA_CAMPAIGN_ID)
         self._retry_on_rate_limit = True
+        # Minimum seconds between request starts (proactive pacing); <= 0 disables.
+        self._request_interval = float(config.KANKA_REQUEST_INTERVAL)
 
         self._session = requests.Session()
         self._session.headers.update(
@@ -51,6 +65,28 @@ class KankaClient:
                 'Content-Type': 'application/json',
             }
         )
+
+    def _throttle(self):
+        """Enforce proactive request pacing (start-to-start) before a request.
+
+        Sleeps until at least ``self._request_interval`` seconds have passed
+        since the last request started (shared clock, module-wide), then
+        stamps the clock at send time. The sleep happens while holding
+        ``_throttle_lock``, so concurrent callers queue up behind each other
+        at the pacing interval -- exactly the rate-budget behavior Kanka's
+        ~30 req/min limit wants. Intervals <= 0 disable pacing entirely
+        (reactive 429 handling only).
+        """
+        global _last_request_ts
+        interval = self._request_interval
+        if interval <= 0:
+            return
+        with _throttle_lock:
+            if _last_request_ts is not None:
+                wait = interval - (_time.monotonic() - _last_request_ts)
+                if wait > 0:
+                    _time.sleep(wait)
+            _last_request_ts = _time.monotonic()
 
     def _request(self, method: str, endpoint: str, *, follow_pages: bool = False, **kwargs) -> dict:
         """Make HTTP request to Kanka API with automatic retry on rate limits.
@@ -63,6 +99,10 @@ class KankaClient:
         rate-limited or failed page raises instead of silently truncating.
         """
         url = endpoint if endpoint.startswith('http') else f'{self._base_url}/campaigns/{self._campaign_id}/{endpoint}'
+        # Pace the first attempt of each logical request. 429 retry attempts
+        # are NOT additionally paced: the server's Retry-After already paces
+        # them, and double-pacing would stretch recovery delays.
+        self._throttle()
         attempts = 0
         delay = 1.0
         max_delay = 15.0

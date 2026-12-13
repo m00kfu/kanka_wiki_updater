@@ -30,6 +30,9 @@ class TestDefaults:
     def test_lmstudio_base_url_defaults(self):
         assert load_config(_env()).lmstudio_base_url == 'http://localhost:1234/v1'
 
+    def test_kanka_request_interval_defaults(self):
+        assert load_config(_env()).kanka_request_interval == 2.1
+
     def test_llm_timeout_defaults(self):
         assert load_config(_env()).llm_timeout_seconds == 600
 
@@ -155,6 +158,19 @@ class TestCustomEnv:
     def test_custom_kanka_base_url(self):
         assert load_config(_env(KANKA_BASE_URL='http://localhost:8080')).kanka_base_url == 'http://localhost:8080'
 
+    def test_custom_kanka_request_interval(self):
+        cfg = load_config(_env(KANKA_REQUEST_INTERVAL='0.5'))
+        assert cfg.kanka_request_interval == 0.5
+
+    def test_zero_kanka_request_interval_disables_pacing(self):
+        cfg = load_config(_env(KANKA_REQUEST_INTERVAL='0'))
+        assert cfg.kanka_request_interval == 0
+
+    def test_malformed_kanka_request_interval_raises(self):
+        with pytest.raises(ValueError) as exc_info:
+            load_config(_env(KANKA_REQUEST_INTERVAL='fast'))
+        assert 'KANKA_REQUEST_INTERVAL' in str(exc_info.value)
+
 
 class TestCompatLayer:
     def test_module_constants_match_config(self):
@@ -163,6 +179,7 @@ class TestCompatLayer:
 
         assert config_mod.KANKA_TOKEN == 'test-token' or config_mod.KANKA_TOKEN
         assert config_mod.KANKA_BASE_URL == 'https://api.kanka.io/1.0/'
+        assert config_mod.KANKA_REQUEST_INTERVAL == 2.1
         assert config_mod.LLM_TIMEOUT_SECONDS == 600
         assert isinstance(config_mod.SESSION_JOURNAL_TYPES, list)
         assert config_mod.GENERATE_RELATIONS is True  # forced by conftest mock_env

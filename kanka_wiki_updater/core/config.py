@@ -29,6 +29,12 @@ class Config:
     kanka_campaign_id: str
     kanka_base_url: str = 'https://api.kanka.io/1.0/'
 
+    # Minimum seconds between Kanka API requests, enforced by a module-wide
+    # shared clock in kanka_client (paces all clients in the process against
+    # each other). Kanka allows ~30 req/min; subscribers ~90/min.
+    # <= 0 disables proactive pacing (reactive 429 handling only).
+    kanka_request_interval: float = 2.1
+
     # LM Studio's local server is OpenAI-compatible. Default port is 1234.
     lmstudio_base_url: str = 'http://localhost:1234/v1'
     lmstudio_model: str = 'local-model'
@@ -188,6 +194,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         kanka_token=kanka_token,
         kanka_campaign_id=kanka_campaign_id,
         kanka_base_url=env.get('KANKA_BASE_URL', 'https://api.kanka.io/1.0/'),
+        kanka_request_interval=_get_float(env, 'KANKA_REQUEST_INTERVAL', 2.1),
         lmstudio_base_url=env.get('LMSTUDIO_BASE_URL', 'http://localhost:1234/v1'),
         lmstudio_model=env.get('LMSTUDIO_MODEL', 'local-model'),
         strata_base_url=env.get('STRATA_BASE_URL', 'http://localhost:8080/v1'),
@@ -222,6 +229,7 @@ _config = load_config()
 KANKA_TOKEN = _config.kanka_token
 KANKA_CAMPAIGN_ID = _config.kanka_campaign_id
 KANKA_BASE_URL = _config.kanka_base_url
+KANKA_REQUEST_INTERVAL = _config.kanka_request_interval
 LMSTUDIO_BASE_URL = _config.lmstudio_base_url
 LMSTUDIO_MODEL = _config.lmstudio_model
 STRATA_BASE_URL = _config.strata_base_url
