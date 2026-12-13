@@ -11,6 +11,8 @@ let diffViewMode = 'unified'; // or 'side-by-side'
 let currentSyncJob = null; // {job_id, status}
 let syncEventSource = null; // EventSource reference for proper cleanup
 let _syncEnded = false;     // guard: prevent auto-reconnect after 'end' event
+let _syncReconnects = 0;    // consecutive idle-timeout reconnects without live events
+let _retryReconnects = 0;   // same guard for the journal-retry stream
 let retryEventSource = null; // EventSource for journal retry SSE
 var _batchApproving = false; // guard: one journal batch-approve at a time
 
@@ -1770,9 +1772,18 @@ async function retryJournal(journalName) {
   }
 
   // Connect to SSE stream for this retry job
-  retryEventSource = new EventSource('/api/sync/output?job_id=' + encodeURIComponent(result.job_id));
+  _retryReconnects = 0;
+  _connectRetryStream(result.job_id);
+}
+
+// Cap on consecutive idle-timeout reconnects for the retry stream.
+var _RETRY_RECONNECT_LIMIT = 50;
+
+function _connectRetryStream(jobId) {
+  retryEventSource = new EventSource('/api/sync/output?job_id=' + encodeURIComponent(jobId));
 
   retryEventSource.addEventListener('entity_progress', function(e) {
+    _retryReconnects = 0; // live event: reset the idle-reconnect guard
     var data;
     try { data = JSON.parse(e.data); } catch (_) { return; }
     if (!data.name || !data.journal_name) return;
@@ -1821,27 +1832,73 @@ async function retryJournal(journalName) {
     }
   });
 
-  retryEventSource.addEventListener('end', function() {
-    if (retryEventSource) {
-      retryEventSource.close();
-      retryEventSource = null;
+  retryEventSource.addEventListener('end', function(e) {
+    var endStatus = '';
+    try { endStatus = (JSON.parse(e.data) || {}).status || ''; } catch (_) { endStatus = ''; }
+    if (endStatus === 'running') {
+      // Idle timeout mid-run: reconnect; buffered events replay on reconnect.
+      if (retryEventSource) { retryEventSource.close(); retryEventSource = null; }
+      _retryReconnects++;
+      if (_retryReconnects <= _RETRY_RECONNECT_LIMIT) {
+        setTimeout(function() {
+          if (retryEventSource) return; // another retry already took over
+          _connectRetryStream(jobId);
+        }, 300);
+      } else {
+        _giveUpRetry();
+      }
+      return;
     }
-    hideLoading();
-    _renderSyncContent();
-    // Refresh proposals from server to pick up any new ones
-    loadProposals();
-    showToast('Journal re-sync complete', 'success');
+    _finalizeRetry();
   });
 
   retryEventSource.onerror = function() {
-    if (retryEventSource) {
-      retryEventSource.close();
-      retryEventSource = null;
-    }
-    hideLoading();
-    _renderSyncContent();
-    showToast('Connection lost during re-sync', 'error');
+    if (!retryEventSource) return;
+    // Stream dropped without 'end' (network drop), or a reconnect landed on
+    // an already-finished job (the server 404s those). Poll status: finalize
+    // if terminal, otherwise try to reconnect.
+    retryEventSource.close();
+    retryEventSource = null;
+    fetch('/api/sync/status')
+      .then(function(r){ return r.json(); })
+      .then(function(data) {
+        var job = _findStatusJob(data, jobId);
+        if (job && (job.status === 'completed' || job.status === 'error' || job.status === 'cancelled')) {
+          _finalizeRetry();
+        } else if (_retryReconnects <= _RETRY_RECONNECT_LIMIT) {
+          _retryReconnects++;
+          setTimeout(function() {
+            if (retryEventSource) return;
+            _connectRetryStream(jobId);
+          }, 300);
+        } else {
+          _giveUpRetry();
+        }
+      })
+      .catch(function() { _giveUpRetry(); });
   };
+}
+
+function _finalizeRetry() {
+  if (retryEventSource) {
+    retryEventSource.close();
+    retryEventSource = null;
+  }
+  hideLoading();
+  _renderSyncContent();
+  // Refresh proposals from server to pick up any new ones
+  loadProposals();
+  showToast('Journal re-sync complete', 'success');
+}
+
+function _giveUpRetry() {
+  if (retryEventSource) {
+    retryEventSource.close();
+    retryEventSource = null;
+  }
+  hideLoading();
+  _renderSyncContent();
+  showToast('Connection lost during re-sync', 'error');
 }
 
 // ── Sync pipeline runner (typed SSE dispatch) ─────────────
@@ -1901,22 +1958,47 @@ async function runSync() {
   renderContent();
 
   // Connect to SSE stream with typed event listeners
-  syncEventSource = new EventSource('/api/sync/output?job_id=' + result.job_id);
+  _syncEnded = false;   // fresh run: re-enable onerror handling
+  _syncReconnects = 0;  // reset idle-reconnect guard
+  _connectSyncStream(result.job_id);
+}
+
+// ── Sync SSE stream lifecycle ──────────────────────────────
+
+// Find a job in a /api/sync/status payload by id (falls back to newest job).
+function _findStatusJob(data, jobId) {
+  if (!data || !Array.isArray(data.jobs)) return null;
+  for (var i = 0; i < data.jobs.length; i++) {
+    if (data.jobs[i].job_id === jobId) return data.jobs[i];
+  }
+  return data.jobs.length > 0 ? data.jobs[data.jobs.length - 1] : null;
+}
+
+// Cap on consecutive idle-timeout reconnects that deliver no live events —
+// beyond this we fall back to status polling instead of reopening streams.
+var _SYNC_RECONNECT_LIMIT = 200;
+
+function _connectSyncStream(jobId) {
+  syncEventSource = new EventSource('/api/sync/output?job_id=' + encodeURIComponent(jobId));
 
   // Connection error / unexpected close — poll server for actual status.
-  // This catches cases where the SSE stream closed without sending an 'end'
-  // event (e.g. idle timeout, network drop), preventing the UI from staying
-  // stuck in "running" forever.
+  // Catches stream closures without an 'end' event (network drop) and
+  // reconnects that land on an already-finished job (the server 404s those),
+  // preventing the UI from staying stuck in "running" forever.
   syncEventSource.onerror = function() {
-    if (!syncEventSource || _syncEnded) return;  // already cleaned up by 'end' handler
+    if (!syncEventSource || _syncEnded) return;  // already cleaned up by _finalizeSync
     if (!currentSyncJob || currentSyncJob.status !== 'running') return;
     fetch('/api/sync/status')
       .then(function(r){ return r.json(); })
       .then(function(data) {
-        if (data && data.jobs && data.jobs.length > 0) {
-          var job = data.jobs[0];
-          currentSyncJob.status = job.status;
-          _renderSyncContent();
+        var job = _findStatusJob(data, currentSyncJob.job_id);
+        if (!job) return;
+        currentSyncJob.status = job.status;
+        _renderSyncContent();
+        if (job.status in { completed: 1, error: 1, cancelled: 1 }) {
+          // Job finished while disconnected — finalize so the New tab picks
+          // up proposals queued after the drop.
+          _finalizeSync(job.status);
         }
       })
       .catch(function() { /* best-effort */ });
@@ -1924,6 +2006,7 @@ async function runSync() {
 
   // Entity progress events — entity cards update in real-time
   syncEventSource.addEventListener('entity_progress', function(e) {
+    _syncReconnects = 0; // live event: reset the idle-reconnect guard
     var data;
     try { data = JSON.parse(e.data); } catch (_) { return; }
     if (!data.name || !data.journal_name) return;
@@ -1957,6 +2040,7 @@ async function runSync() {
 
   // Live proposal insertion — proposals appear in "New" tab as they're queued
   syncEventSource.addEventListener('proposal_pushed', function(e) {
+    _syncReconnects = 0; // live event: reset the idle-reconnect guard
     var data;
     try { data = JSON.parse(e.data); } catch (_) { return; }
     if (!data.name || !data.type) return;
@@ -2026,6 +2110,7 @@ async function runSync() {
     var data;
     try { data = JSON.parse(e.data); } catch (_) { return; }
     if (data.status) {
+      _syncReconnects = 0; // live event: reset the idle-reconnect guard
       currentSyncJob.status = data.status;
       // Always stop the timer on terminal status — guards against the
       // 'end' event not arriving (e.g. dropped connection).
@@ -2051,35 +2136,84 @@ async function runSync() {
     }
   });
 
-  // Stream end — finalize sync job and refresh full proposal data
-  syncEventSource.addEventListener('end', function() {
-    _syncEnded = true;        // MUST be first: blocks onerror reconnection race
-    if (syncEventSource) {     // double-check in case close() already nullified it
-      syncEventSource.close();
-      syncEventSource = null;
-    }
-    stopElapsedTimer();
-    _renderSyncContent();
-
-    // Show completion summary before refreshing proposals
-    var totalEntities = 0, doneCount = 0, skippedCount = 0, errorCount = 0;
-    for (var k in syncEntities) {
-      if (!syncEntities[k]._meta && syncEntities[k].journal_name) {
-        totalEntities++;
-        if (syncEntities[k].status === 'done') doneCount++;
-        else if (syncEntities[k].status === 'skipped') skippedCount++;
-        else if (syncEntities[k].status === 'error') errorCount++;
+  // Stream end — the payload tells us whether the job is really done or the
+  // stream just hit its idle timeout while the job keeps running.
+  syncEventSource.addEventListener('end', function(e) {
+    var endStatus = '';
+    try { endStatus = (JSON.parse(e.data) || {}).status || ''; } catch (_) { endStatus = ''; }
+    if (endStatus === 'running') {
+      // Idle timeout mid-run: reconnect to the same job. Frames emitted
+      // during the gap stay in the server-side buffer and replay on the
+      // new connection — nothing is lost.
+      if (syncEventSource) { syncEventSource.close(); syncEventSource = null; }
+      _syncReconnects++;
+      if (_syncReconnects <= _SYNC_RECONNECT_LIMIT) {
+        setTimeout(function() {
+          if (_syncEnded || !currentSyncJob || currentSyncJob.job_id !== jobId) return;
+          if (currentSyncJob.status !== 'running') return;
+          _connectSyncStream(jobId);
+        }, 300);
+      } else {
+        // Guard against a pathological reconnect loop: poll status instead.
+        _pollSyncStatusUntilDone(jobId);
       }
+      return;
     }
-
-    showCompletionSummary(totalEntities, doneCount, skippedCount, errorCount, 0);
-
-    // Refresh the persisted skipped-entities panel (Sync tab)
-    loadSkippedEntities();
-
-    // Refresh proposals from server to fill in full data
-    loadProposals();
+    // Terminal end — or a legacy bare 'end' frame (no payload): finalize.
+    _finalizeSync(endStatus || (currentSyncJob ? currentSyncJob.status : 'completed'));
   });
+}
+
+// Poll /api/sync/status every 2 s until the job leaves 'running', then
+// finalize. Fallback when SSE reconnects keep hitting idle timeouts.
+function _pollSyncStatusUntilDone(jobId) {
+  var interval = setInterval(function() {
+    fetch('/api/sync/status')
+      .then(function(r){ return r.json(); })
+      .then(function(data) {
+        var job = _findStatusJob(data, jobId);
+        if (!job || job.status !== 'running') {
+          clearInterval(interval);
+          _finalizeSync(job ? job.status : 'error');
+          return;
+        }
+        currentSyncJob.status = job.status;
+        _renderSyncContent();
+      })
+      .catch(function() { /* keep polling */ });
+  }, 2000);
+}
+
+// Finalize a sync run: stop stream/timer, show the completion summary, and
+// refresh proposals so the New tab shows everything the server recorded.
+function _finalizeSync(status) {
+  _syncEnded = true;        // MUST be set: blocks onerror reconnection race
+  if (syncEventSource) {    // double-check in case close() already nullified it
+    syncEventSource.close();
+    syncEventSource = null;
+  }
+  stopElapsedTimer();
+  if (status && currentSyncJob) currentSyncJob.status = status;
+  _renderSyncContent();
+
+  // Show completion summary before refreshing proposals
+  var totalEntities = 0, doneCount = 0, skippedCount = 0, errorCount = 0;
+  for (var k in syncEntities) {
+    if (!syncEntities[k]._meta && syncEntities[k].journal_name) {
+      totalEntities++;
+      if (syncEntities[k].status === 'done') doneCount++;
+      else if (syncEntities[k].status === 'skipped') skippedCount++;
+      else if (syncEntities[k].status === 'error') errorCount++;
+    }
+  }
+
+  showCompletionSummary(totalEntities, doneCount, skippedCount, errorCount, 0);
+
+  // Refresh the persisted skipped-entities panel (Sync tab)
+  loadSkippedEntities();
+
+  // Refresh proposals from server to fill in full data
+  loadProposals();
 }
 
 // ── Proposal loading ────────────────────────────────────

@@ -276,6 +276,67 @@ class TestApiSyncOutput:
         resp = app_with_queue.get('/api/sync/output?job_id=nonexistent')
         assert resp.status_code == 404
 
+
+class TestSyncOutputEndFrames:
+    """The SSE ``end`` frame must carry the job status so the client can
+    distinguish 'job finished' from 'idle timeout while still running'."""
+
+    @staticmethod
+    def _start_fake_job(app_with_queue):
+        """POST /api/sync/run with a stubbed orchestrator; return (client, job_id)."""
+        import kanka_wiki_updater.review.web as rw
+
+        with umock.patch.object(rw, '_start_sync', return_value='sync-fake'):
+            resp = app_with_queue.post('/api/sync/run')
+        assert resp.status_code == 200
+        return app_with_queue, 'sync-fake'
+
+    def test_idle_timeout_end_frame_reports_running(self, app_with_queue, monkeypatch):
+        """Idle-timeout termination emits end + {status: running, reason: idle_timeout}."""
+        import kanka_wiki_updater.review.web as rw
+
+        monkeypatch.setattr(rw, '_SSE_IDLE_TIMEOUT', 0)
+        _client, job_id = self._start_fake_job(app_with_queue)
+
+        resp = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
+        assert resp.status_code == 200
+        body = resp.get_data(as_text=True)
+        assert 'event: end' in body
+        assert '"status": "running"' in body
+        assert '"reason": "idle_timeout"' in body
+
+    def test_terminal_end_frame_reports_status(self, app_with_queue, monkeypatch):
+        """Terminal termination emits status_change + end with the terminal status."""
+        import kanka_wiki_updater.review.web as rw
+
+        # Keep the idle timeout large; flip to terminal via the counter dict.
+        monkeypatch.setattr(rw, '_SSE_IDLE_TIMEOUT', 60)
+        _client, job_id = self._start_fake_job(app_with_queue)
+
+        class FlakyStatusDict(dict):
+            """Reports 'running' twice, then 'completed' for status reads."""
+
+            def __init__(self, data):
+                super().__init__(data)
+                self._status_reads = 0
+
+            def __getitem__(self, key):
+                if key == 'status':
+                    self._status_reads += 1
+                    if self._status_reads > 2:
+                        return 'completed'
+                return super().__getitem__(key)
+
+        rw._sync_jobs[job_id] = FlakyStatusDict(rw._sync_jobs[job_id])
+
+        resp = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
+        assert resp.status_code == 200
+        body = resp.get_data(as_text=True)
+        assert 'event: status_change' in body
+        assert '"status": "completed"' in body
+        assert 'event: end' in body
+        assert '"reason": "job_finished"' in body
+
     def test_status_endpoint_empty(self, app_with_queue):
         """GET /api/sync/status with no active jobs returns {active: false}."""
         resp = app_with_queue.get('/api/sync/status')

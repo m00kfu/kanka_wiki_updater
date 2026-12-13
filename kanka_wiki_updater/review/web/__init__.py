@@ -919,10 +919,22 @@ def create_app():
                             line = buffer.popleft()
                             yield line
                         yield f'event: status_change\ndata: {json.dumps({"status": job["status"]})}\n\n'
-                        yield 'event: end\n\n'
+                        yield (
+                            'event: end\ndata: '
+                            + json.dumps({'status': job['status'], 'reason': 'job_finished'})
+                            + '\n\n'
+                        )
                         return
                     if time.time() - idle_start > _SSE_IDLE_TIMEOUT:
-                        yield 'event: end\n\n'
+                        # Idle timeout — the job may still be running (e.g. a
+                        # long LLM call emits no events).  Carry the current
+                        # status so the client can reconnect instead of
+                        # treating this as completion.
+                        yield (
+                            'event: end\ndata: '
+                            + json.dumps({'status': job['status'], 'reason': 'idle_timeout'})
+                            + '\n\n'
+                        )
                         return
 
                     time.sleep(0.2)  # poll interval
