@@ -334,14 +334,20 @@ def apply_proposal(client, proposal, entity_index_cache):
                 'organization': 'organisations',
                 'creature': 'creatures',
             }
-            kind_param = kind_map.get(proposal['entity_kind'], 'characters')
-            _debug(f"  updating {kind_param}/{proposal['entity_local_id']} for '{proposal['entity_name']}'")
-            client.update_entity_entry(
-                kind_param,
-                proposal['entity_local_id'],
-                proposal['proposed_entry'],
-            )
-            details.append(f"Updated synopsis for '{proposal['entity_name']}'")
+            kind_param = kind_map.get(proposal['entity_kind'])
+            if kind_param is None:
+                errors.append(
+                    f"Skipped synopsis update for '{proposal['entity_name']}': "
+                    f"unknown entity kind '{proposal['entity_kind']}'"
+                )
+            else:
+                _debug(f"  updating {kind_param}/{proposal['entity_local_id']} for '{proposal['entity_name']}'")
+                client.update_entity_entry(
+                    kind_param,
+                    proposal['entity_local_id'],
+                    proposal['proposed_entry'],
+                )
+                details.append(f"Updated synopsis for '{proposal['entity_name']}'")
 
     except Exception as e:
         _debug(f'  SYNC EXCEPTION (synopsis): type={type(e).__name__} err={e}')

@@ -23,6 +23,19 @@ class KankaError(RuntimeError):
     pass
 
 
+# Maps accepted entity ``kind`` values to their Kanka API endpoint segment.
+# Both American and British spellings of "organization" are accepted so callers
+# can't trip over the method-name (American) vs path-name (British) split.
+_ENTRY_KINDS = {
+    'characters': 'characters',
+    'locations': 'locations',
+    'organization': 'organisations',
+    'organizations': 'organisations',
+    'organisations': 'organisations',
+    'creatures': 'creatures',
+}
+
+
 class KankaClient:
     def __init__(self):
 
@@ -39,13 +52,23 @@ class KankaClient:
             }
         )
 
-    def _request(self, method: str, endpoint: str, **kwargs) -> dict:
-        """Make HTTP request to Kanka API with automatic retry on rate limits."""
-        url = f'{self._base_url}/campaigns/{self._campaign_id}/{endpoint}'
+    def _request(self, method: str, endpoint: str, *, follow_pages: bool = False, **kwargs) -> dict:
+        """Make HTTP request to Kanka API with automatic retry on rate limits.
+
+        ``endpoint`` is a path segment relative to the campaign root, or a
+        full URL (used internally when following ``links.next``). With
+        ``follow_pages=True`` (paginated GET list endpoints), pages are
+        fetched until ``links.next`` is exhausted and their ``data`` arrays
+        merged; every page rides the same retry/status handling below, so a
+        rate-limited or failed page raises instead of silently truncating.
+        """
+        url = endpoint if endpoint.startswith('http') else f'{self._base_url}/campaigns/{self._campaign_id}/{endpoint}'
         attempts = 0
         delay = 1.0
         max_delay = 15.0
         max_retries = 8
+        merged_items = None
+        merged = None
 
         while attempts <= max_retries:
             try:
@@ -94,7 +117,22 @@ class KankaClient:
 
             if method == 'DELETE':
                 return {}
-            return response.json()
+            result = response.json()
+            if not follow_pages or not isinstance(result, dict):
+                return result
+
+            # follow_pages: merge this page's data, then follow links.next.
+            if merged_items is None:
+                merged_items = []
+                merged = dict(result)
+            merged_items.extend(result.get('data') or [])
+            next_url = (result.get('links') or {}).get('next')
+            if not next_url:
+                merged['data'] = merged_items
+                return merged
+            url = next_url
+            kwargs.pop('params', None)  # next URLs are self-contained
+            attempts = 0  # each page gets its own retry budget
 
         raise KankaError('Unexpected error in request retry logic')
 
@@ -148,45 +186,17 @@ class KankaClient:
     def _get_all_pages(self, endpoint, page_size=50, extra_params=None):
         """Fetch all pages of results from a paginated Kanka API endpoint.
 
-        Follows the `links.next` URL from each response until exhausted.
+        Pagination is handled by ``_request(follow_pages=True)``, which follows
+        `links.next` with full retry/status semantics — a rate-limited or failed
+        page raises instead of silently truncating the result list.
         Returns a combined list of all items across every page.
         """
         params = {'related': True}
         if extra_params:
             params.update(extra_params)
         params['page[size]'] = page_size
-
-        all_items = []
-        url = f'{self._base_url}/campaigns/{self._campaign_id}/{endpoint}'
-        attempts = 0
-        max_retries = 3
-
-        while True:
-            if attempts > max_retries:
-                break
-            try:
-                response = self._session.request('GET', url, params=params)
-            except requests.RequestException as exc:
-                raise KankaError(f'Request failed: {exc}') from exc
-
-            if response.status_code == 429:
-                attempts += 1
-                _time.sleep(3.0)
-                continue
-
-            data = response.json()
-            items = data.get('data') or []
-            all_items.extend(items)
-
-            links = data.get('links', {})
-            next_url = links.get('next')
-            if not next_url:
-                break
-            url = next_url
-            params.clear()
-            attempts = 0
-
-        return all_items
+        resp = self._request('GET', endpoint, params=params, follow_pages=True)
+        return resp.get('data') or []
 
     def get_characters(self):
         return self._get_all_pages('characters') or []
@@ -201,17 +211,19 @@ class KankaClient:
         return self._get_all_pages('creatures') or []
 
     def update_entity_entry(self, kind, entity_local_id, entry_text):
-        """kind is 'characters', 'locations', 'organisations', or 'creatures'; entity_local_id is the
-        type-specific `id` field (NOT `entity_id`)."""
+        """kind is 'characters', 'locations', 'organisations' (American spellings also
+        accepted), or 'creatures'; entity_local_id is the type-specific `id` field
+        (NOT `entity_id`).
+
+        Raises KankaError on an unknown kind: silently doing nothing would mask
+        data loss in the revert/reset paths, and defaulting to another kind
+        could PATCH the wrong entity (each type has its own id space).
+        """
+        endpoint = _ENTRY_KINDS.get(kind)
+        if endpoint is None:
+            raise KankaError(f'Unknown entity kind: {kind!r}')
         html = entry_text.replace('\n\n', '<br><br>').replace('\n', '<br>')
-        if kind == 'characters':
-            self._request('PATCH', f'characters/{entity_local_id}', json={'entry': html})
-        elif kind == 'locations':
-            self._request('PATCH', f'locations/{entity_local_id}', json={'entry': html})
-        elif kind == 'organisations':
-            self._request('PATCH', f'organisations/{entity_local_id}', json={'entry': html})
-        elif kind == 'creatures':
-            self._request('PATCH', f'creatures/{entity_local_id}', json={'entry': html})
+        self._request('PATCH', f'{endpoint}/{entity_local_id}', json={'entry': html})
 
     def create_character(self, name, entry=None, **extra):
         """Create a new character. `name` is the only required field."""

@@ -308,15 +308,15 @@ def revert_update_entry(entry, client):
         'organization': 'organisations',
         'creature': 'creatures',
     }
+    api_kind = _KIND_MAP.get(entry['entity_kind'])
+    if not api_kind:
+        print(colors.yellow(f"  ! Skipping synopsis restore: unknown entity kind '{entry['entity_kind']}'"))
+        return
     # ``previous_entry`` has journal citation tags stripped (it feeds the UI
     # diff and info-loss detection), so writing it back would wipe citations.
     # Prefer the verbatim pre-sync text when it was recorded.
     restore_text = entry.get('previous_entry_full') or entry['previous_entry']
-    client.update_entity_entry(
-        _KIND_MAP.get(entry['entity_kind'], 'characters'),
-        entry['entity_local_id'],
-        restore_text,
-    )
+    client.update_entity_entry(api_kind, entry['entity_local_id'], restore_text)
     print(colors.green('  - Synopsis restored to its pre-review version.'))
 
 

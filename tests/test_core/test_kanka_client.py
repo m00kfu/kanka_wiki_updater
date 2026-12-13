@@ -453,3 +453,122 @@ class TestRequestRetry:
         client._request('GET', 'journals')
         called_url = client._session.request.call_args[0][1]
         assert '/campaigns/42/' in called_url
+
+
+class TestUpdateEntityEntryKinds:
+    """H5: update_entity_entry must fail loud on unknown kinds and map
+    both American and British spellings of 'organization'."""
+
+    def _make_client(self):
+        session = MagicMock()
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {'data': {}}
+        session.request.return_value = resp
+        client = KankaClient.__new__(KankaClient)
+        client._session = session
+        client._base_url = 'https://api.kanka.io/1.0'
+        client._campaign_id = 1
+        client._retry_on_rate_limit = True
+        return client, session
+
+    @pytest.mark.parametrize(
+        'kind,endpoint',
+        [
+            ('characters', 'characters'),
+            ('locations', 'locations'),
+            ('organisations', 'organisations'),
+            ('organization', 'organisations'),
+            ('organizations', 'organisations'),
+            ('creatures', 'creatures'),
+        ],
+    )
+    def test_known_kinds_map_to_endpoints(self, kind, endpoint):
+        client, session = self._make_client()
+        client.update_entity_entry(kind, 123, 'hello')
+        called_url = session.request.call_args[0][1]
+        assert called_url.endswith(f'{endpoint}/123')
+        assert session.request.call_args[0][0] == 'PATCH'
+
+    def test_unknown_kind_raises_without_requesting(self):
+        client, session = self._make_client()
+        with pytest.raises(KankaError, match='Unknown entity kind'):
+            client.update_entity_entry('items', 123, 'hello')
+        session.request.assert_not_called()
+
+
+class TestPaginationFollowsNext:
+    """H6: _get_all_pages rides _request's retry/status handling via
+    follow_pages — no silent truncation, no duplicated HTTP logic."""
+
+    def _make_mock_response(self, status_code=200, response_body=None, headers=None):
+        mock_resp = MagicMock()
+        mock_resp.status_code = status_code
+        mock_resp.headers = headers or {}
+        mock_resp.json.return_value = response_body if response_body is not None else {}
+        mock_resp.text = ''
+        return mock_resp
+
+    def _make_client(self):
+        client = KankaClient.__new__(KankaClient)
+        client._session = MagicMock()
+        client._base_url = 'https://api.kanka.io/1.0'
+        client._campaign_id = 1
+        client._retry_on_rate_limit = True
+        return client
+
+    def test_multi_page_merge(self):
+        client = self._make_client()
+        next_url = 'https://api.kanka.io/1.0/campaigns/1/characters?page=2'
+        page1 = self._make_mock_response(200, {'data': [{'id': 1}, {'id': 2}], 'links': {'next': next_url}})
+        page2 = self._make_mock_response(200, {'data': [{'id': 3}], 'links': {}})
+        client._session.request.side_effect = [page1, page2]
+
+        result = client.get_characters()
+        assert [item['id'] for item in result] == [1, 2, 3]
+        assert client._session.request.call_count == 2
+        # Second request uses the absolute next URL and drops query params.
+        second = client._session.request.call_args_list[1]
+        assert second[0][1] == next_url
+        assert 'params' not in second[1]
+
+    def test_single_page_no_links(self):
+        client = self._make_client()
+        page = self._make_mock_response(200, {'data': [{'id': 1}], 'links': {}})
+        client._session.request.side_effect = [page]
+        assert client.get_characters() == [{'id': 1}]
+        assert client._session.request.call_count == 1
+
+    def test_429_mid_pagination_respects_retry_after(self):
+        client = self._make_client()
+        next_url = 'https://api.kanka.io/1.0/campaigns/1/characters?page=2'
+        rate_limited = self._make_mock_response(429, headers={'Retry-After': '0.5'})
+        page1 = self._make_mock_response(200, {'data': [{'id': 1}], 'links': {'next': next_url}})
+        page2 = self._make_mock_response(200, {'data': [{'id': 2}], 'links': {}})
+        client._session.request.side_effect = [rate_limited, page1, page2]
+
+        with patch('kanka_wiki_updater.core.kanka_client._time') as mock_time:
+            result = client.get_characters()
+        assert [item['id'] for item in result] == [1, 2]
+        mock_time.sleep.assert_called_with(0.5)
+
+    def test_pagination_retry_exhaustion_raises_no_truncation(self):
+        client = self._make_client()
+        rate_limited = self._make_mock_response(429)
+        client._session.request.side_effect = [rate_limited] * 20
+
+        with (
+            patch('kanka_wiki_updater.core.kanka_client._time'),
+            pytest.raises(KankaError, match='Rate limit exceeded'),
+        ):
+            client.get_characters()
+
+    def test_401_mid_pagination_raises(self):
+        client = self._make_client()
+        next_url = 'https://api.kanka.io/1.0/campaigns/1/characters?page=2'
+        page1 = self._make_mock_response(200, {'data': [{'id': 1}], 'links': {'next': next_url}})
+        forbidden = self._make_mock_response(401)
+        client._session.request.side_effect = [page1, forbidden]
+
+        with pytest.raises(KankaError, match='Invalid authentication token'):
+            client.get_characters()
