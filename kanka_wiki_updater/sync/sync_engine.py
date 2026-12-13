@@ -278,6 +278,29 @@ def apply_proposal(client, proposal, entity_index_cache):
     _debug(f'=== SYNC apply_proposal: type={ptype_label}, entity={ename} ===')
     _debug(f'  raw proposal keys: {list(proposal.keys())}')
 
+    # --- Guard: never apply an update whose synopsis was never generated ----
+    # LLM failures queue retryable stubs with an empty ``proposed_entry`` (and
+    # an ``_llm_error`` flag).  Applying one would PATCH the empty string and
+    # wipe the live synopsis on Kanka.  Reject before any API call so every
+    # caller (review web status/sync routes, CLI) is covered.
+    if proposal.get('proposal_type') == 'update':
+        if proposal.get('_llm_error'):
+            reason = f'the LLM call failed ({proposal["_llm_error"]})'
+        elif not (proposal.get('proposed_entry') or '').strip():
+            reason = 'the synopsis was never generated'
+        else:
+            reason = None
+        if reason:
+            _debug(f'  GUARD: rejecting update for {ename!r}: {reason}')
+            return {
+                'ok': False,
+                'message': (
+                    f"Cannot apply update proposal for '{ename}': {reason}. "
+                    'Regenerate the proposal first (Retry button) or edit the synopsis manually.'
+                ),
+                'warnings': [],
+            }
+
     details = []
     errors = []
     warnings = []

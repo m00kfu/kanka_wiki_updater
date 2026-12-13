@@ -484,6 +484,18 @@ function renderContent() {
     regenBtn.style.display = (p.proposal_type === 'update') ? '' : 'none';
   }
 
+  // Disable Approve / Synopsis Only for LLM-error stubs whose synopsis was
+  // never generated — applying one would wipe the live entry on Kanka.
+  // Defense in depth: the server-side apply guard rejects them regardless
+  // (keyboard shortcuts included).
+  var isErrStub = p.proposal_type === 'update' && p._llm_error && !(p.proposed_entry || '').trim();
+  ['approveBtn', 'approveSynopsisBtn'].forEach(function(id) {
+    var btn = document.getElementById(id);
+    if (!btn) return;
+    btn.disabled = isErrStub;
+    btn.title = isErrStub ? 'Synopsis was never generated \u2014 regenerate or edit it first' : '';
+  });
+
   content.innerHTML = html;
 
   // ── Wire up relation type inputs (show Save on change) ───
@@ -1110,7 +1122,17 @@ async function apiCall(url, method, body) {
       opts.body = JSON.stringify(body);
     }
     var res = await fetch(url, opts);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (!res.ok) {
+      // Surface the server's actionable message (e.g. apply-guard rejections
+      // like "Regenerate the proposal first") instead of a bare "HTTP 409".
+      var msg = 'HTTP ' + res.status;
+      try {
+        var errBody = await res.json();
+        if (errBody && errBody.sync_message) msg = errBody.sync_message;
+        else if (errBody && errBody.error) msg = errBody.error;
+      } catch (e2) { /* non-JSON error body */ }
+      throw new Error(msg);
+    }
     return await res.json();
   } catch (e) {
     showToast('Error: ' + e.message, 'error');

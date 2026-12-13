@@ -124,6 +124,73 @@ class TestApiProposalStatus:
         )
         assert resp.status_code == 400
 
+    def test_approve_llm_error_stub_returns_409(self, app_with_queue):
+        """Approving an LLM-error stub (empty proposed_entry) is rejected.
+
+        The guard in apply_proposal must prevent the empty-string PATCH that
+        would wipe the live synopsis: 409 with an actionable sync_message,
+        status stays pending, no Kanka write.
+        """
+        from unittest import mock
+
+        from kanka_wiki_updater.core import state
+
+        stub = {
+            'proposal_type': 'update',
+            'entity_name': 'Kael Ironfist',
+            'entity_kind': 'character',
+            'entity_id': '42',
+            'entity_local_id': 101,
+            'source_journal': 'Session 13',
+            'previous_entry': '<p>Live synopsis.</p>',
+            'proposed_entry': '',
+            'relation_changes': [],
+            '_llm_error': 'Connection refused',
+            'status': 'pending',
+        }
+        state.save_queue({'proposals': [stub], '_tree_state': {'per_tab': {}}})
+
+        mock_client = mock.MagicMock()
+        with mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+            resp = app_with_queue.post('/api/proposals/0/status', json={'status': 'approved_all'})
+
+        assert resp.status_code == 409
+        data = resp.get_json()
+        assert data['ok'] is False
+        assert 'Regenerate' in data['sync_message']
+        mock_client.update_entity_entry.assert_not_called()
+        # Status unchanged — still pending in the DB.
+        assert _load_queue_from_file()[0]['status'] == 'pending'
+
+    def test_approve_synopsis_only_on_llm_error_stub_returns_409(self, app_with_queue):
+        """The synopsis-only approve path is guarded too."""
+        from unittest import mock
+
+        from kanka_wiki_updater.core import state
+
+        stub = {
+            'proposal_type': 'update',
+            'entity_name': 'Kael Ironfist',
+            'entity_kind': 'character',
+            'entity_id': '42',
+            'entity_local_id': 101,
+            'source_journal': 'Session 13',
+            'previous_entry': '<p>Live synopsis.</p>',
+            'proposed_entry': '   ',
+            'relation_changes': [],
+            '_llm_error': 'Connection refused',
+            'status': 'pending',
+        }
+        state.save_queue({'proposals': [stub], '_tree_state': {'per_tab': {}}})
+
+        mock_client = mock.MagicMock()
+        with mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+            resp = app_with_queue.post('/api/proposals/0/status', json={'status': 'approved_synopsis_only'})
+
+        assert resp.status_code == 409
+        mock_client.update_entity_entry.assert_not_called()
+        assert _load_queue_from_file()[0]['status'] == 'pending'
+
     def test_status_persists_to_db(self, app_with_queue):
         """After approving, the SQLite queue reflects the status change."""
         import types
@@ -182,6 +249,45 @@ class TestApiProposalEdit:
             json={'entry': 'test'},
         )
         assert resp.status_code == 404
+
+    def test_edit_nonempty_text_clears_llm_error(self, app_with_queue):
+        """Hand-entering synopsis text pops the stale _llm_error flag.
+
+        Otherwise the apply guard would keep rejecting a proposal the user
+        has just given real content to.
+        """
+        from kanka_wiki_updater.core import state
+
+        queue = _load_queue_from_file()
+        queue[1]['_llm_error'] = 'Connection refused'
+        queue[1]['proposed_entry'] = ''
+        state.save_queue(queue)
+
+        resp = app_with_queue.post(
+            '/api/proposals/1/edit',
+            json={'entry': '<p>Hand-written synopsis.</p>'},
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data['proposal']['proposed_entry'] == '<p>Hand-written synopsis.</p>'
+        assert '_llm_error' not in data['proposal']
+
+    def test_edit_empty_text_keeps_llm_error(self, app_with_queue):
+        """Clearing the text back to empty must NOT clear the error flag."""
+        from kanka_wiki_updater.core import state
+
+        queue = _load_queue_from_file()
+        queue[1]['_llm_error'] = 'Connection refused'
+        queue[1]['proposed_entry'] = ''
+        state.save_queue(queue)
+
+        resp = app_with_queue.post(
+            '/api/proposals/1/edit',
+            json={'entry': '   '},
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data['proposal']['_llm_error'] == 'Connection refused'
 
 
 class TestApiRelations:
@@ -760,6 +866,56 @@ class TestLogAppliedBatch:
 
 class TestApiProposalRegenerate:
     """Tests for the /api/proposals/<index>/regenerate endpoint."""
+
+    def test_regenerate_clears_llm_error_flag(self, app_with_queue):
+        """Successful regeneration pops the stale _llm_error flag.
+
+        Without this, the apply guard would keep rejecting the regenerated
+        proposal and the UI would keep showing the error banner.
+        """
+        import types as _types
+        from unittest import mock as umock
+
+        queue = _load_queue_from_file()
+        queue[1]['_journal_id'] = 789
+        queue[1]['_llm_error'] = 'Connection refused'
+        queue[1]['proposed_entry'] = ''
+
+        from kanka_wiki_updater.core import state
+
+        state.save_queue(queue)
+
+        mock_journal = _types.SimpleNamespace(id=789, name='Test', date='', created_at='', entry='<p>Old synopsis.</p>')
+
+        mock_entity = _types.SimpleNamespace(
+            id=101, entity_id='42', name='Kael Ironfist', local_id=101, entry='<p>Old synopsis.</p>', relations=[]
+        )
+
+        mock_client = umock.MagicMock()
+        mock_client.get_relations.return_value = []
+        mock_client.get_journal.return_value = mock_journal
+        mock_client.get_characters.return_value = [mock_entity]
+
+        with (
+            umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            umock.patch(
+                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
+            ),
+            umock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat,
+        ):
+            mock_chat.return_value = {
+                'updated_entry': '<p>Regenerated synopsis.</p>',
+                'change_summary': 'Updated.',
+                'relation_changes': [],
+            }
+            resp = app_with_queue.post('/api/proposals/1/regenerate')
+
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data['ok'] is True
+        assert '_llm_error' not in data['proposal']
+        assert data['proposal']['proposed_entry'] == '<p>Regenerated synopsis.</p>'
 
     def test_regenerate_new_entity_missing_journal_id_returns_400(self, app_with_queue):
         """Regenerating a new_entity proposal without _journal_id returns 400."""

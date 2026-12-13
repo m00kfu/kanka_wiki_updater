@@ -374,6 +374,11 @@ def create_app():
         proposal = queue[index]
 
         queue_manager.edit_proposal_text(queue, index, entry_text, proposal['proposal_type'])
+        # Non-empty hand-entered text means the proposal now has content, so
+        # any stale ``_llm_error`` flag (LLM-failure stubs) is cleared — the
+        # apply guard would otherwise keep rejecting it.
+        if entry_text.strip():
+            proposal.pop('_llm_error', None)
         _state.save_queue(data)
         return jsonify({'proposal': queue[index], 'ok': True})
 
@@ -636,7 +641,12 @@ def create_app():
                 code = 500
             return jsonify({'ok': False, 'error': result['error']}), code
 
-        # Merge the new proposal into the existing queue entry.
+        # Merge the new proposal into the existing queue entry.  A successful
+        # regeneration means content now exists, so any stale ``_llm_error``
+        # flag (LLM-failure stubs carry one) is cleared — otherwise the apply
+        # guard would block the regenerated proposal and the UI would keep
+        # showing the error banner.
+        queue[index].pop('_llm_error', None)
         if ptype == 'new_entity':
             queue[index]['draft_entry'] = result['proposed_entry']
             queue[index]['reason'] = result.get('change_summary', '')
