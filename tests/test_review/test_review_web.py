@@ -1739,7 +1739,7 @@ class TestAppliedBatchLogging:
             ]
         )
 
-        def fake_apply(client, proposal, cache):
+        def fake_apply(client, proposal, cache, apply_relations=True):
             proposal['relation_results'] = [
                 {
                     'action_taken': 'created',

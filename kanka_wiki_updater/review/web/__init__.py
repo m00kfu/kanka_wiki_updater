@@ -322,7 +322,12 @@ def create_app():
             with _sync_lock:
                 client = KankaClient()
                 index_cache = _shared_entity_index(client)
-                sync_result = sync_engine.apply_proposal(client, queue[index], index_cache)
+                sync_result = sync_engine.apply_proposal(
+                    client,
+                    queue[index],
+                    index_cache,
+                    apply_relations=(status_value == 'approved_all'),
+                )
                 # Created entities must resolve as relation targets for later
                 # proposals in the batch — register them in the shared index
                 # (even on partial failure: the entity exists in Kanka).
@@ -1158,8 +1163,11 @@ def create_app():
                         callbacks['llm_result'](candidate['entity_name'], journal_name, True, candidate)
 
                 # Existing entities
+                journal_entity_count = 0
+                cancelled_mid_retry = False
                 for eid in mentioned:
                     if _sync_cancelled.is_set():
+                        cancelled_mid_retry = True
                         break
                     try:
                         entity = index[eid]
@@ -1204,8 +1212,19 @@ def create_app():
                     else:
                         callbacks['llm_result'](entity['name'], journal_name, True, {'_no_proposal': True})
 
+                if cancelled_mid_retry:
+                    # Roll back this journal's partial proposals: nothing marks the
+                    # journal processed, so a later re-sync/retry would otherwise
+                    # duplicate everything already queued here.
+                    removed = _state.delete_pending_journal_proposals(journal_data['id'], journal_title=journal_name)
+                    if removed:
+                        print(
+                            f'[RETRY] Cancelled mid-journal; removed {removed} partial proposal(s) for {journal_name}.'
+                        )
+
                 callbacks['journal_completed'](journal_name, journal_entity_count, len(new_candidates))
-                emitter.status_change('completed')
+                if not cancelled_mid_retry:
+                    emitter.status_change('completed')
             except Exception as exc:
                 print(f'[RETRY ERROR] {exc}', file=sys.stderr)
                 import traceback

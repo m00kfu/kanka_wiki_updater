@@ -166,6 +166,38 @@ def append_to_queue(items):
     update_queue(_modifier)
 
 
+def delete_pending_journal_proposals(journal_id, journal_title=None):
+    """Drop *pending* queue entries belonging to one journal.
+
+    Used when a sync run is cancelled mid-journal: the journal stays unprocessed,
+    so the next run regenerates it — any partial proposals already queued for it
+    must go, or the re-run would duplicate them.  Entries with any other status
+    (applied/rejected) are never touched, preserving revert linkage.  Matching
+    follows the revert tooling's convention: ``_journal_id`` when present,
+    falling back to the ``source_journal`` title for older entries.
+
+    Returns the number of removed entries.
+    """
+    removed = 0
+
+    def _modifier(data):
+        nonlocal removed
+        kept = []
+        for p in data['proposals']:
+            jid = p.get('_journal_id')
+            matches = (jid is not None and journal_id is not None and str(jid) == str(journal_id)) or (
+                jid is None and journal_title is not None and p.get('source_journal') == journal_title
+            )
+            if matches and p.get('status') == 'pending':
+                removed += 1
+            else:
+                kept.append(p)
+        data['proposals'] = kept
+
+    update_queue(_modifier)
+    return removed
+
+
 # ---------------------------------------------------------------------------
 # Applied-batch log (applied_batches table)
 # ---------------------------------------------------------------------------

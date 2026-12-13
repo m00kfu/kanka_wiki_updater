@@ -445,6 +445,12 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
                         f"'{journal.get('name', '')}'."
                     )
                     cancelled_during_journal = True
+                    # Roll back this journal's partial proposals: the journal stays
+                    # unprocessed, so the next run regenerates it — leaving the
+                    # already-queued entries would duplicate them on the re-run.
+                    removed = state.delete_pending_journal_proposals(journal['id'], journal_title=journal.get('name'))
+                    if removed:
+                        print(f'      Removed {removed} partial proposal(s) for this journal.')
                     break
 
             total_entities_processed += journal_entity_count + (len(new_candidates) if new_candidates else 0)

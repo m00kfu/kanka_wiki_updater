@@ -250,7 +250,7 @@ def _get_or_build_index(client, entity_index_cache):
 # ---------------------------------------------------------------------------
 
 
-def apply_proposal(client, proposal, entity_index_cache):
+def apply_proposal(client, proposal, entity_index_cache, apply_relations=True):
     """Apply a single proposal to Kanka.io.
 
     Handles both ``new_entity`` (create in Kanka) and ``update`` (revise
@@ -267,6 +267,9 @@ def apply_proposal(client, proposal, entity_index_cache):
     entity_index_cache : dict | tuple
         Entity resolution cache — see :func:`resolve_entity`.  Must be an empty
         dict to trigger a fresh index build, or a ``(index, name_map)`` tuple.
+    apply_relations : bool
+        If ``False``, skip the relation-changes phase entirely (synopsis-only
+        approval).  The synopsis update / new-entity creation still runs.
 
     Returns
     -------
@@ -415,6 +418,10 @@ def apply_proposal(client, proposal, entity_index_cache):
 
     # --- 2. Relation changes -----------------------------------------------
     rel_changes = proposal.get('relation_changes', [])
+    if rel_changes and not apply_relations:
+        # Synopsis-only approval: synopsis synced above, relations untouched.
+        details.append(f'Skipped {len(rel_changes)} relation change(s) — synopsis-only approval.')
+        rel_changes = []
     # Memoized get_relations results per owner entity_id, scoped to this call.
     # Popped after any mutation so later changes on the same owner re-fetch.
     rels_memo = {}
