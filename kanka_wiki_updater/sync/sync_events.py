@@ -22,9 +22,9 @@ Usage
 # ── SSE event type constants ───────────────────────────────────────────────
 EVENT_ENTITY_PROGRESS = 'entity_progress'
 EVENT_PROPOSAL_PUSHED = 'proposal_pushed'
-EVENT_STATUS_CHANGE   = 'status_change'
-EVENT_SYNC_START      = 'sync_start'
-EVENT_SYNC_COMPLETE   = 'sync_complete'
+EVENT_STATUS_CHANGE = 'status_change'
+EVENT_SYNC_START = 'sync_start'
+EVENT_SYNC_COMPLETE = 'sync_complete'
 
 # Accepted entity progress statuses
 ENTITY_STATUSES = ('pending', 'processing', 'done', 'skipped', 'error')

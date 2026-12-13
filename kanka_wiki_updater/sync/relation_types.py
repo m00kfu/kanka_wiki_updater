@@ -22,46 +22,128 @@ import sys
 # Default relation types — seeded on first run when no persistence exists
 # ---------------------------------------------------------------------------
 
-DEFAULT_RELATION_TYPES: frozenset[str] = frozenset({
-    # Symmetric / bidirectional
-    'ally', 'allies', 'enemy', 'enemies', 'rival', 'rivals',
-    'nemesis', 'nemesises', 'friend', 'friends', 'foe', 'foes',
-    'opponent', 'opponents', 'comrade', 'comrades',
-    'sibling', 'siblings', 'spouse', 'spouses',
-    'partner', 'partners', 'coworker', 'coworkers',
-    'teammate', 'teammates',
-
-    # Asymmetric / inverse pairs (both directions seeded)
-    'parent', 'child', 'mother', 'father', 'son', 'daughter',
-    'brother', 'sister', 'grandparent', 'grandchild',
-    'uncle', 'aunt', 'nephew', 'niece',
-    'master', 'servant', 'employer', 'employee',
-    'teacher', 'student', 'mentor', 'mentee',
-    'guardian', 'ward',
-
-    # Additional common types
-    'lover', 'fiancee', 'crush', 'ex', 'betrothed',
-    'betrayer', 'traitor', 'assassin', 'kidnapper', 'slayer',
-    'apprentice', 'patron', 'client', 'healer', 'bodyguard',
-    'spy', 'informant', 'member of', 'leader of', 'founder',
-    'lieutenant', 'subordinate',
-    'blood oath', 'familiar', 'cursed by', 'blessed by',
-    'owes favor', 'indebted to', 'rescued by',
-})
+DEFAULT_RELATION_TYPES: frozenset[str] = frozenset(
+    {
+        # Symmetric / bidirectional
+        'ally',
+        'allies',
+        'enemy',
+        'enemies',
+        'rival',
+        'rivals',
+        'nemesis',
+        'nemesises',
+        'friend',
+        'friends',
+        'foe',
+        'foes',
+        'opponent',
+        'opponents',
+        'comrade',
+        'comrades',
+        'sibling',
+        'siblings',
+        'spouse',
+        'spouses',
+        'partner',
+        'partners',
+        'coworker',
+        'coworkers',
+        'teammate',
+        'teammates',
+        # Asymmetric / inverse pairs (both directions seeded)
+        'parent',
+        'child',
+        'mother',
+        'father',
+        'son',
+        'daughter',
+        'brother',
+        'sister',
+        'grandparent',
+        'grandchild',
+        'uncle',
+        'aunt',
+        'nephew',
+        'niece',
+        'master',
+        'servant',
+        'employer',
+        'employee',
+        'teacher',
+        'student',
+        'mentor',
+        'mentee',
+        'guardian',
+        'ward',
+        # Additional common types
+        'lover',
+        'fiancee',
+        'crush',
+        'ex',
+        'betrothed',
+        'betrayer',
+        'traitor',
+        'assassin',
+        'kidnapper',
+        'slayer',
+        'apprentice',
+        'patron',
+        'client',
+        'healer',
+        'bodyguard',
+        'spy',
+        'informant',
+        'member of',
+        'leader of',
+        'founder',
+        'lieutenant',
+        'subordinate',
+        'blood oath',
+        'familiar',
+        'cursed by',
+        'blessed by',
+        'owes favor',
+        'indebted to',
+        'rescued by',
+    }
+)
 
 # ---------------------------------------------------------------------------
 # Symmetric relations & inverse mapping (used by reciprocal generation)
 # ---------------------------------------------------------------------------
 
 # Relations that are naturally bidirectional with the same label.
-SYMMETRIC_RELATIONS = frozenset({
-    'ally', 'allies', 'enemy', 'enemies', 'rival', 'rivals',
-    'nemesis', 'nemesises', 'friend', 'friends', 'foe', 'foes',
-    'opponent', 'opponents', 'comrade', 'comrades',
-    'sibling', 'siblings', 'spouse', 'spouses',
-    'partner', 'partners', 'coworker', 'coworkers',
-    'teammate', 'teammates',
-})
+SYMMETRIC_RELATIONS = frozenset(
+    {
+        'ally',
+        'allies',
+        'enemy',
+        'enemies',
+        'rival',
+        'rivals',
+        'nemesis',
+        'nemesises',
+        'friend',
+        'friends',
+        'foe',
+        'foes',
+        'opponent',
+        'opponents',
+        'comrade',
+        'comrades',
+        'sibling',
+        'siblings',
+        'spouse',
+        'spouses',
+        'partner',
+        'partners',
+        'coworker',
+        'coworkers',
+        'teammate',
+        'teammates',
+    }
+)
 
 # Inverse mapping for asymmetric relation pairs.
 # Key = label from owner→target; value = inverse label for target→owner.
@@ -69,7 +151,7 @@ INVERSE_RELATIONS: dict[str, str] = {
     # Family
     'parent': 'child',
     'child': 'parent',
-    'mother': 'son',       # simplified — doesn't distinguish son/daughter
+    'mother': 'son',  # simplified — doesn't distinguish son/daughter
     'father': 'son',
     'son': 'father',
     'daughter': 'father',  # or could be 'parent' for gender-neutral
@@ -122,9 +204,11 @@ def _data_dir():
     """Return the data directory path."""
     try:
         from .core import config as pkg_config
+
         return pkg_config.DATA_DIR
     except ImportError:
         import kanka_wiki_updater.core.config as pkg_config  # type: ignore[import-not-found, no-redef]
+
         return pkg_config.DATA_DIR
 
 
@@ -182,13 +266,9 @@ class RelationTypeTracker:
             # Ensure tables exist (creates DB if missing)
             core_db.init_db()
             conn = core_db.connect()
-            for row in conn.execute(
-                'SELECT label, count FROM known_relation_types'
-            ):
+            for row in conn.execute('SELECT label, count FROM known_relation_types'):
                 self.known_types[row['label']] = row['count']
-            meta_row = conn.execute(
-                'SELECT value FROM meta WHERE key = ?', ('last_scraped_at',)
-            ).fetchone()
+            meta_row = conn.execute('SELECT value FROM meta WHERE key = ?', ('last_scraped_at',)).fetchone()
             if meta_row:
                 self._last_scraped_at = float(meta_row['value'])
         except Exception:  # sqlite3.DatabaseError, OSError, etc.
@@ -343,7 +423,7 @@ class RelationTypeTracker:
             except Exception as e:
                 print(f'  [relation_types] load_from_client: {kind}: ERROR — {e}', file=sys.stderr)
                 continue
-            for row in (rows or []):
+            for row in rows or []:
                 rels = row.get('relations') or []
                 for rel in rels:
                     label = (rel.get('relation') or '').strip()
@@ -351,6 +431,7 @@ class RelationTypeTracker:
                         self.known_types[label] = self.known_types.get(label, 0) + 1
 
         import time as _time
+
         self._last_scraped_at = _time.time()
         self.save()
 

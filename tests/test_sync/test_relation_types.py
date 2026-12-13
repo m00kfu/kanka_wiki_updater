@@ -27,6 +27,7 @@ def rt_db(tmp_path, monkeypatch):
     """Point the core DB at a fresh SQLite file in tmp_path."""
     import kanka_wiki_updater.core.config as config
     from kanka_wiki_updater.core import db
+
     monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
     db.close_all()
     # Drop all tables to ensure clean schema (e.g. after a previous test)
@@ -46,6 +47,7 @@ def _tmp_tracker(data_dir=None, **kwargs):
     """Create a tracker with a temporary data directory."""
     if data_dir is None:
         import tempfile
+
         data_dir = tempfile.mkdtemp()
     return RelationTypeTracker(data_dir=str(data_dir), **kwargs)
 
@@ -59,6 +61,7 @@ def test_load_save_roundtrip(rt_db):
     """Persist + reload preserves counts."""
     import kanka_wiki_updater.core.config as config
     from kanka_wiki_updater.core import db
+
     config.DATA_DIR = str(rt_db)
     db.close_all()
     db.init_db()
@@ -78,6 +81,7 @@ def test_load_save_roundtrip(rt_db):
 def test_load_nonexistent_db_is_empty():
     """Missing DB → empty known set."""
     import tempfile
+
     with tempfile.TemporaryDirectory() as tmpdir:
         # Don't init the DB — just load from a tracker pointing there
         t = RelationTypeTracker(data_dir=tmpdir)
@@ -89,6 +93,7 @@ def test_save_creates_directory(rt_db):
     """save() creates parent directories if they don't exist."""
     import kanka_wiki_updater.core.config as config
     from kanka_wiki_updater.core import db
+
     config.DATA_DIR = str(rt_db)
     db.close_all()
     db.init_db()
@@ -103,6 +108,7 @@ def test_save_creates_directory(rt_db):
 def test_load_corrupt_db_is_empty():
     """Corrupt/missing DB → falls back to empty set."""
     import tempfile
+
     with tempfile.TemporaryDirectory() as tmpdir:
         # No DB file at all — load should return empty
         t = RelationTypeTracker(data_dir=tmpdir)
@@ -178,9 +184,9 @@ def test_get_sorted_labels_by_frequency():
     t.add_type('Friend')
 
     labels = t.get_sorted_labels()
-    assert labels[0] == 'Ally'   # 5 occurrences
+    assert labels[0] == 'Ally'  # 5 occurrences
     assert labels[1] == 'Enemy'  # 3 occurrences
-    assert labels[2] == 'Friend' # 1 occurrence
+    assert labels[2] == 'Friend'  # 1 occurrence
 
 
 def test_get_sorted_labels_limit():
@@ -301,6 +307,7 @@ def test_save_format(rt_db):
     """Saved data is stored in the known_relation_types table."""
     import kanka_wiki_updater.core.config as config
     from kanka_wiki_updater.core import db
+
     config.DATA_DIR = str(rt_db)
     db.close_all()
     db.init_db()
@@ -310,9 +317,7 @@ def test_save_format(rt_db):
     t.save()
 
     conn = db.connect()
-    row = conn.execute(
-        'SELECT label, count FROM known_relation_types WHERE label = ?', ('Ally',)
-    ).fetchone()
+    row = conn.execute('SELECT label, count FROM known_relation_types WHERE label = ?', ('Ally',)).fetchone()
     assert row is not None
     assert row['label'] == 'Ally'
     assert row['count'] == 1
@@ -322,6 +327,7 @@ def test_load_preserves_last_scraped(rt_db):
     """load() restores last_scraped_at timestamp."""
     import kanka_wiki_updater.core.config as config
     from kanka_wiki_updater.core import db
+
     config.DATA_DIR = str(rt_db)
     db.close_all()
     db.init_db()
@@ -345,6 +351,7 @@ def test_load_from_client_populated(rt_db):
     """Entities with various relation labels → correct counts."""
     import kanka_wiki_updater.core.config as config
     from kanka_wiki_updater.core import db
+
     config.DATA_DIR = str(rt_db)
     db.close_all()
     db.init_db()
@@ -378,6 +385,7 @@ def test_load_from_client_empty_campaign(rt_db):
     """No relations on any entity → empty known set."""
     import kanka_wiki_updater.core.config as config
     from kanka_wiki_updater.core import db
+
     config.DATA_DIR = str(rt_db)
     db.close_all()
     db.init_db()
@@ -397,6 +405,7 @@ def test_load_from_client_api_error_is_tolerated(rt_db):
     """API error for one kind doesn't prevent others from being scraped."""
     import kanka_wiki_updater.core.config as config
     from kanka_wiki_updater.core import db
+
     config.DATA_DIR = str(rt_db)
     db.close_all()
     db.init_db()
@@ -469,6 +478,7 @@ def test_seed_defaults_populates_empty_tracker(tmp_path):
 def test_seed_defaults_noop_when_populated():
     """seed_defaults() returns False and does nothing if types exist."""
     import tempfile
+
     with tempfile.TemporaryDirectory() as tmpdir:
         t = RelationTypeTracker(data_dir=tmpdir)
         t.add_type('Ally')
@@ -479,6 +489,7 @@ def test_ensure_seeded_creates_persistence_file(tmp_path, monkeypatch):
     """ensure_seeded() seeds the DB table when it's empty."""
     import kanka_wiki_updater.core.config as config
     from kanka_wiki_updater.core import db
+
     monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
     db.close_all()
 
@@ -495,6 +506,7 @@ def test_ensure_seeded_skips_existing_data(tmp_path, monkeypatch):
     """ensure_seeded() does nothing when the table already has rows."""
     import kanka_wiki_updater.core.config as config
     from kanka_wiki_updater.core import db
+
     monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
     db.close_all()
     db.init_db()
@@ -519,6 +531,7 @@ def test_ensure_seeded_idempotent(tmp_path, monkeypatch):
     """Calling ensure_seeded twice does not double-seed."""
     import kanka_wiki_updater.core.config as config
     from kanka_wiki_updater.core import db
+
     monkeypatch.setattr(config, 'DATA_DIR', str(tmp_path))
     db.close_all()
 
@@ -533,6 +546,7 @@ def test_ensure_seeded_idempotent(tmp_path, monkeypatch):
 def test_attitude_guidance_text_format():
     """attitude_guidance_text() returns non-empty, multi-line string."""
     from kanka_wiki_updater.sync.default_attitudes import attitude_guidance_text
+
     text = attitude_guidance_text()
     assert isinstance(text, str)
     assert len(text) > 50

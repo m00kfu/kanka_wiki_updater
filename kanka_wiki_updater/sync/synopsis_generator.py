@@ -191,13 +191,13 @@ _REVIEWER_OVERRIDE_NOTE = (
 _REVIEWER_OVERRIDE_NOTE_NO_SYNOPSIS = (
     '\n\nREVIEWER OVERRIDE (this entity has no synopsis yet): The campaign '
     'reviewer has flagged this entity as one that should receive an initial '
-    'synopsis from this journal. This explicitly overrides Rule 1\'s strict '
+    "synopsis from this journal. This explicitly overrides Rule 1's strict "
     'relevance filter for this entity: if the session note mentions the entity '
     'in ANY way — even a brief introduction or a passing mention — write a '
     'short initial synopsis paragraph capturing only what the journal '
     'establishes about them (who they are, where they were seen, what they did '
     'or said, with whom). Do not return an empty updated_entry unless the '
-    'entity\'s name does not appear in the session note at all. Still obey '
+    "entity's name does not appear in the session note at all. Still obey "
     'Rule 4 (no inventions): never add facts the journal does not state.'
 )
 
@@ -289,9 +289,7 @@ def _build_prompts(entity_id, entity, journal, index, display_name_map=None, kno
     )
     if force:
         _has_synopsis = bool(strip_html(entity.get('entry') or '').strip())
-        user_prompt += (
-            _REVIEWER_OVERRIDE_NOTE if _has_synopsis else _REVIEWER_OVERRIDE_NOTE_NO_SYNOPSIS
-        )
+        user_prompt += _REVIEWER_OVERRIDE_NOTE if _has_synopsis else _REVIEWER_OVERRIDE_NOTE_NO_SYNOPSIS
     return session_text, user_prompt
 
 

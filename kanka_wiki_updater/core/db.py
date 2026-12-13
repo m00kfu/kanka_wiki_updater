@@ -162,6 +162,7 @@ def close_all():
 # Convenience context manager (module-level function returning a CM)
 # ---------------------------------------------------------------------------
 
+
 def transaction():
     """Return a context manager that commits on success, rolls back on error."""
     return _connection_manager()

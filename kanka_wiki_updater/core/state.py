@@ -290,14 +290,14 @@ def record_entity_result(journal_name, entity_name, status, error_message=None, 
 
     with db.transaction() as conn:
         conn.execute(
-            '''INSERT INTO sync_entity_results
+            """INSERT INTO sync_entity_results
                    (journal_name, entity_name, status, error_message, run_id, updated_at)
                VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT (journal_name, entity_name) DO UPDATE SET
                    status        = excluded.status,
                    error_message = excluded.error_message,
                    run_id        = excluded.run_id,
-                   updated_at    = excluded.updated_at''',
+                   updated_at    = excluded.updated_at""",
             (
                 journal_name,
                 entity_name,
@@ -315,10 +315,7 @@ def get_entity_results(status=None, journal_name=None, limit=None):
     Returns a list of dicts with keys ``journal_name``, ``entity_name``,
     ``status``, ``error_message``, ``run_id``, ``updated_at``.
     """
-    sql = (
-        'SELECT journal_name, entity_name, status, error_message, run_id, updated_at '
-        'FROM sync_entity_results'
-    )
+    sql = 'SELECT journal_name, entity_name, status, error_message, run_id, updated_at FROM sync_entity_results'
     clauses, params = [], []
     if status:
         clauses.append('status = ?')

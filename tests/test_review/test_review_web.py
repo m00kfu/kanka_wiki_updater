@@ -1719,8 +1719,7 @@ class TestRevertRoutes:
 class TestSyncEntityResults:
     """GET /api/sync/entity-results and POST /api/sync/regenerate-entity."""
 
-    def _run_regenerate(self, app_with_queue, body, journals=None, index=None,
-                        mentioned=None, llm_result=None):
+    def _run_regenerate(self, app_with_queue, body, journals=None, index=None, mentioned=None, llm_result=None):
         """POST /api/sync/regenerate-entity with all external deps mocked.
 
         Returns (response, mock of build_synopsis_proposal).
@@ -1770,19 +1769,13 @@ class TestSyncEntityResults:
     def test_regenerate_missing_params_400(self, app_with_queue):
         resp = app_with_queue.post('/api/sync/regenerate-entity', json={})
         assert resp.status_code == 400
-        resp = app_with_queue.post(
-            '/api/sync/regenerate-entity', json={'journal': 'J'}
-        )
+        resp = app_with_queue.post('/api/sync/regenerate-entity', json={'journal': 'J'})
         assert resp.status_code == 400
-        resp = app_with_queue.post(
-            '/api/sync/regenerate-entity', json={'entity': 'A'}
-        )
+        resp = app_with_queue.post('/api/sync/regenerate-entity', json={'entity': 'A'})
         assert resp.status_code == 400
 
     def test_regenerate_unknown_journal_404(self, app_with_queue):
-        resp, _ = self._run_regenerate(
-            app_with_queue, {'journal': 'Nope', 'entity': 'A'}, journals=[]
-        )
+        resp, _ = self._run_regenerate(app_with_queue, {'journal': 'Nope', 'entity': 'A'}, journals=[])
         assert resp.status_code == 404
 
     def test_regenerate_unknown_entity_404(self, app_with_queue):

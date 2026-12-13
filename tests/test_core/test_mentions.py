@@ -18,10 +18,7 @@ def test_strip_journal_links_bare_format():
 
 
 def test_strip_journal_links_display_name_format():
-    assert (
-        strip_journal_links('[journal:9423110|Last time on Phandelver Z pt 1]Text here')
-        == 'Text here'
-    )
+    assert strip_journal_links('[journal:9423110|Last time on Phandelver Z pt 1]Text here') == 'Text here'
 
 
 def test_journal_link_re_matches_bare_and_fully_formatted():

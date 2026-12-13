@@ -669,9 +669,7 @@ def create_app():
                 progress[key] = entry
             # Persist the outcome so the Sync tab can offer regeneration of
             # skipped entities even after a page reload.
-            _state.record_entity_result(
-                journal_name, entity_name, status, error_message=error_msg, run_id=run_id
-            )
+            _state.record_entity_result(journal_name, entity_name, status, error_message=error_msg, run_id=run_id)
             emitter.entity_progress(
                 status,
                 name=entity_name,
@@ -954,9 +952,7 @@ def create_app():
                     entry['error_message'] = error_msg
                 progress[key] = entry
             # Persist the outcome (see run_sync for rationale).
-            _state.record_entity_result(
-                journal_name_, entity_name, status, error_message=error_msg, run_id=run_id
-            )
+            _state.record_entity_result(journal_name_, entity_name, status, error_message=error_msg, run_id=run_id)
             emitter.entity_progress(
                 status,
                 name=entity_name,
@@ -1190,9 +1186,7 @@ def create_app():
                 src_journal = None
         if src_journal is None and journal_name:
             try:
-                journals = client.get_journals(
-                    journal_types=pkg_config.SESSION_JOURNAL_TYPES or None
-                )
+                journals = client.get_journals(journal_types=pkg_config.SESSION_JOURNAL_TYPES or None)
             except Exception as exc:
                 return jsonify({'ok': False, 'error': f'Cannot contact Kanka: {exc}'}), 502
             for j in journals:
@@ -1232,9 +1226,7 @@ def create_app():
         # --- Regenerate with the gentle reviewer-override note -----------
         tracker = RelationTypeTracker()
         tracker.load()
-        result = build_synopsis_proposal(
-            eid, ent, src_journal, index, relation_tracker=tracker, force=True
-        )
+        result = build_synopsis_proposal(eid, ent, src_journal, index, relation_tracker=tracker, force=True)
 
         if result is None:
             _state.record_entity_result(jname, entity_name, 'skipped', run_id=run_id)
