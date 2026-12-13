@@ -322,32 +322,67 @@ def apply_proposal(client, proposal, entity_index_cache):
 
         if ptype == 'new_entity':
             _debug(f'  creating {ptype}: suggested_type={proposal.get("suggested_type")!r}')
-            entity_type = proposal.get('suggested_type', 'character')
-            kind_param_map = {
-                'character': 'characters',
-                'location': 'locations',
-                'organization': 'organisations',
-                'creature': 'creatures',
-            }
-            kind_param = kind_param_map.get(entity_type, 'characters')
 
-            result = getattr(client, f'create_{entity_type}')(
-                proposal['entity_name'], entry=proposal.get('draft_entry', '')
-            )
-            data = result.get('data', {}) if isinstance(result, dict) else {}
-            new_entity_id = data.get('entity_id')
-            _debug(f'  create response: {result}')
-
-            # Record what was actually created (revert.py needs this)
-            proposal['created_local_id'] = data.get('id')
-            proposal['created_kind'] = entity_type
-            proposal['created_entity_id'] = new_entity_id
-
-            details.append(f"Created {entity_type} '{proposal['entity_name']}'")
-            if new_entity_id:
-                details.append(f' (entity_id={new_entity_id})')
+            # --- Guard: never recreate an entity a previous attempt already created.
+            # A partial apply (entity created, later phase failed) leaves
+            # ``created_*`` on the proposal; the web routes persist those and keep
+            # the proposal pending, so a retry re-enters this branch. Creating
+            # again would silently duplicate the entity in Kanka.
+            if proposal.get('created_entity_id'):
+                # Entity already exists from a previous attempt — reuse its id
+                # and fall through to the relations phase, which reads
+                # ``created_entity_id`` for new entities.
+                _debug(
+                    f'  REUSE: created_entity_id={proposal["created_entity_id"]!r} already recorded — skipping creation'
+                )
+                details.append(
+                    f"Reusing entity '{proposal['entity_name']}' created in a previous attempt "
+                    f'(entity_id={proposal["created_entity_id"]})'
+                )
+            elif proposal.get('created_local_id'):
+                # Entity was created, but the response had no readable entity_id
+                # (known Kanka quirk). Recreating would silently duplicate it —
+                # fail with an actionable message instead. Early return avoids
+                # stacking the relations phase's misleading "no entity_id"
+                # error on top.
+                _debug('  GUARD: created_local_id recorded but no created_entity_id — refusing to recreate')
+                return {
+                    'ok': False,
+                    'message': (
+                        f"Cannot apply proposal for '{proposal['entity_name']}': the entity was "
+                        'created in a previous attempt but its entity_id could not be read. '
+                        'Resolve the entity in Kanka (or delete the draft) and update the proposal, '
+                        'or reject it.'
+                    ),
+                    'warnings': [],
+                }
             else:
-                errors.append(f"Created entity but couldn't read entity_id from response. Raw response: {result}")
+                entity_type = proposal.get('suggested_type', 'character')
+                kind_param_map = {
+                    'character': 'characters',
+                    'location': 'locations',
+                    'organization': 'organisations',
+                    'creature': 'creatures',
+                }
+                kind_param = kind_param_map.get(entity_type, 'characters')
+
+                result = getattr(client, f'create_{entity_type}')(
+                    proposal['entity_name'], entry=proposal.get('draft_entry', '')
+                )
+                data = result.get('data', {}) if isinstance(result, dict) else {}
+                new_entity_id = data.get('entity_id')
+                _debug(f'  create response: {result}')
+
+                # Record what was actually created (revert.py needs this)
+                proposal['created_local_id'] = data.get('id')
+                proposal['created_kind'] = entity_type
+                proposal['created_entity_id'] = new_entity_id
+
+                details.append(f"Created {entity_type} '{proposal['entity_name']}'")
+                if new_entity_id:
+                    details.append(f' (entity_id={new_entity_id})')
+                else:
+                    errors.append(f"Created entity but couldn't read entity_id from response. Raw response: {result}")
 
         elif ptype == 'update':
             kind_map = {

@@ -191,6 +191,49 @@ class TestApiProposalStatus:
         mock_client.update_entity_entry.assert_not_called()
         assert _load_queue_from_file()[0]['status'] == 'pending'
 
+    def test_retry_new_entity_with_created_id_does_not_recreate(self, app_with_queue):
+        """Retrying a partially-applied new_entity must not create a second entity.
+
+        A partial apply persists ``created_entity_id`` on the pending proposal;
+        approving again must reuse that id (H2 duplicate guard) — no create_*
+        call, and the proposal becomes applied.
+        """
+        from unittest import mock
+
+        from kanka_wiki_updater.core import state
+
+        proposal = {
+            'proposal_type': 'new_entity',
+            'entity_name': 'Newcomer',
+            'suggested_type': 'character',
+            'draft_entry': '<p>Draft synopsis.</p>',
+            'source_journal': 'Session 14',
+            'relation_changes': [],
+            'status': 'pending',
+            # Partial state from a previous attempt: entity exists in Kanka.
+            'created_local_id': 55,
+            'created_kind': 'character',
+            'created_entity_id': 202,
+        }
+        state.save_queue({'proposals': [proposal], '_tree_state': {'per_tab': {}}})
+
+        mock_client = mock.MagicMock()
+        mock_client.get_relations.return_value = []
+        with (
+            mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            mock.patch(
+                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                side_effect=lambda c: {},
+            ),
+        ):
+            resp = app_with_queue.post('/api/proposals/0/status', json={'status': 'approved_all'})
+
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data['ok'] is True
+        assert data['proposal']['status'] == 'applied'
+        mock_client.create_character.assert_not_called()
+
     def test_status_persists_to_db(self, app_with_queue):
         """After approving, the SQLite queue reflects the status change."""
         import types
