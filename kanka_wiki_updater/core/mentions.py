@@ -25,6 +25,18 @@ TAG_RE = re.compile(r'<[^>]+>')
 BLOCK_TAGS_RE = re.compile(r'<\s*(p|div)\b[^>]*>|</(?:p|div)\s*>', re.IGNORECASE)
 INLINE_BREAKS_RE = re.compile(r'<br\s*/?>', re.IGNORECASE)
 
+# --- fuzzy_name_matches tuning constants ---
+_DEFAULT_FUZZY_THRESHOLD = 0.84  # SequenceMatcher ratio for first-word fuzzy match
+_MIN_FUZZY_WORD_LENGTH = 4  # min chars for fuzzy candidates (3-char words are noisy)
+_OVERLAP_ALLOWED_RATIO = 0.7  # full-name similarity needed to overlap an exact-owned span
+_COMPOUND_MIN_WORDS = 2  # min words for a name to count as compound
+_COMPOUND_CONTEXT_PAD = 2  # extra words inspected past a match for context/nearby checks
+_PUNCT = '.,!?;:\'"'  # punctuation stripped off text words before comparison
+
+
+def _clean_word(word):
+    return word.strip(_PUNCT)
+
 
 def strip_html(raw):
     if not raw:
@@ -93,7 +105,7 @@ def _extends_into_known_name(matched_words, known_names):
     """
     # Only check candidates with 2+ words to avoid matching single-word
     # entities against themselves (e.g., 'xanathar' in all_names_lower)
-    for i in range(2, len(matched_words) + 1):
+    for i in range(_COMPOUND_MIN_WORDS, len(matched_words) + 1):
         candidate = ' '.join(matched_words[:i])
         if candidate in known_names:
             return True
@@ -116,7 +128,120 @@ def _is_likely_plural(word):
     return w.endswith('s') and not w.endswith('us') and not w.endswith('is')
 
 
-def fuzzy_name_matches(text, names_by_entity_id, threshold=0.84):
+def _build_exact_spans(text_lower, names_by_entity_id):
+    """Pre-compute exact-match character spans so fuzzy matches don't overlap.
+
+    When "Cragmaw Castle" is an exact match in the text, we must not also
+    fuzzy-match "castle" into "Castle Ward". Returns a list of
+    (start_char, end_char, entity_id) triples.
+    """
+    spans = []  # list of (start_char, end_char, entity_id)
+    for eid, name in names_by_entity_id.items():
+        pat = r'\b' + re.escape(name.lower()) + r'\b(?!\s*\')'
+        for m in re.finditer(pat, text_lower):
+            spans.append((m.start(), m.end(), eid))
+    return spans
+
+
+def _find_word_char_pos(text_str, idx):
+    """Find the character start position of the *idx*-th word in *text_str*."""
+    pos = 0
+    for i in range(idx + 1):
+        if i == idx:
+            return pos
+        # skip past this word and any trailing whitespace
+        while pos < len(text_str) and text_str[pos] != ' ':
+            pos += 1
+        while pos < len(text_str) and text_str[pos] == ' ':
+            pos += 1
+    return pos
+
+
+def _span_covers_word(spans, word_start_char):
+    """Return (True, owning_eid) if any exact-match span covers the given char offset."""
+    for s, e, eid in spans:
+        if s <= word_start_char < e:
+            return True, eid
+    return False, None
+
+
+def _all_occurrences_in_compounds(exact_pattern, text_lower, word_parts, all_names_lower):
+    """True if every occurrence of *exact_pattern* in *text_lower* is followed by
+    enough words to form a known compound entity's full name (e.g. "Xanathar"
+    inside "Xanathar Guild"). Used to skip single-word names that are
+    interchangeable with a compound entity they only ever appear inside."""
+    for m in re.finditer(exact_pattern, text_lower):
+        match_text = m.group()
+        # Get everything after this match and extract the following words
+        following_words = [
+            _clean_word(w) for w in text_lower[m.end() :].split()[: len(word_parts) + _COMPOUND_CONTEXT_PAD]
+        ]
+        if not _extends_into_known_name([match_text, *following_words], all_names_lower):
+            return False
+    return True
+
+
+def _prepare_fuzzy_word(word, is_compound):
+    """Strip punctuation (and possessive suffixes for compound names) from a text
+    word before fuzzy comparison. Returns None to skip the word.
+
+    For compound names, strip possessive suffixes so "Xanathar's" fuzzy-matches
+    the first word of "Xanathar Guild", then let the context check decide whether
+    to accept or skip based on following words (e.g. "guild" → compound owns this
+    region). For single-word names, block fuzzy matching when the text word has a
+    possessive suffix -- this preserves the original intent of the exact-match
+    possessive exclusion.
+    """
+    clean_word = _clean_word(word)
+    if is_compound:
+        return re.sub(r"'s$", '', clean_word)
+    if "'s" in clean_word or "'" in clean_word:
+        return None  # possessive form -- skip to respect original exclusion
+    return clean_word
+
+
+def _passes_fuzzy_guards(clean_word, first_word, threshold):
+    """Apply the fuzzy-match guards: plural-vs-singular rejection, minimum
+    length, and the SequenceMatcher ratio comparison against *threshold*.
+
+    Skip fuzzy matching when the text word is a likely English plural but the
+    entity name's first word is singular (e.g. "orders" vs "Order"). Require the
+    text word to be at least _MIN_FUZZY_WORD_LENGTH characters -- three-character
+    words produce noisy ratios that lead to false positives (e.g. "the" → "The").
+    """
+    if _is_likely_plural(clean_word) and not _is_likely_plural(first_word):
+        return False
+    if len(clean_word) < _MIN_FUZZY_WORD_LENGTH:
+        return False
+    return SequenceMatcher(None, first_word, clean_word).ratio() >= threshold
+
+
+def _has_nearby_name_word(words, word_idx, word_parts):
+    """For compound names, require at least one additional word from the entity
+    name to appear within the search window. Prevents "black" alone from
+    fuzzy-matching into "Black Viper" when only that single adjective appears."""
+    remaining_words = {w.lower() for w in word_parts[1:]}
+    search_window = min(len(words) - word_idx - 1, len(word_parts) + _COMPOUND_CONTEXT_PAD)
+    nearby = [_clean_word(w).lower() for w in words[word_idx + 1 : word_idx + search_window]]
+    return any(rw in remaining_words for rw in nearby)
+
+
+def _region_owned_by_other_entity(name_lower, names_by_entity_id, spans, text_lower, words, word_idx):
+    """True if an exact match for a different entity already covers this text
+    position (e.g. "cragmaw castle" should not also fuzzy-match into
+    "Castle Ward").
+
+    Only allows overlap when our name is very similar to the owning entity's
+    name (e.g. "Alic" vs "Alice", ratio >= _OVERLAP_ALLOWED_RATIO)."""
+    word_char_start = _find_word_char_pos(text_lower, word_idx)
+    covered, covering_eid = _span_covers_word(spans, word_char_start)
+    if not (covered and covering_eid is not None):
+        return False
+    covering_name = names_by_entity_id[covering_eid].lower()
+    return SequenceMatcher(None, name_lower, covering_name).ratio() < _OVERLAP_ALLOWED_RATIO
+
+
+def fuzzy_name_matches(text, names_by_entity_id, threshold=_DEFAULT_FUZZY_THRESHOLD):
     """Catch plain-text mentions of known names that weren't @-linked.
 
     Uses word-boundary matching for exact matches and fuzzy first-word
@@ -131,36 +256,7 @@ def fuzzy_name_matches(text, names_by_entity_id, threshold=0.84):
     rather than trusting this blindly."""
     text_lower = (text or '').lower()
     words = text_lower.split()
-
-    # Pre-compute exact-match character spans so fuzzy matches don't overlap.
-    # When "Cragmaw Castle" is an exact match in the text, we must not also
-    # fuzzy-match "castle" into "Castle Ward".
-    _exact_spans = []  # list of (start_char, end_char, entity_id)
-    for eid_check, name_check in names_by_entity_id.items():
-        pat = r'\b' + re.escape(name_check.lower()) + r'\b(?!\s*\')'
-        for m in re.finditer(pat, text_lower):
-            _exact_spans.append((m.start(), m.end(), eid_check))
-
-    def _find_word_char_pos(text_str, wrds, idx):
-        """Find the character start position of *idx*-th word in *text_str*."""
-        pos = 0
-        for i in range(idx + 1):
-            if i == idx:
-                return pos
-            # skip past this word and any trailing whitespace
-            while pos < len(text_str) and text_str[pos] != ' ':
-                pos += 1
-            while pos < len(text_str) and text_str[pos] == ' ':
-                pos += 1
-        return pos
-
-    def _span_covers_word(word_start_char):
-        """Return (True, owning_eid) if any exact-match span covers the given char offset."""
-        for s, e, eid in _exact_spans:
-            if s <= word_start_char < e:
-                return True, eid
-        return False, None
-
+    exact_spans = _build_exact_spans(text_lower, names_by_entity_id)
     found = set()
 
     # Build lowercase lookup of all known names for context checks.
@@ -180,103 +276,47 @@ def fuzzy_name_matches(text, names_by_entity_id, threshold=0.84):
             # known compound entity names (e.g. "Xanathar" inside
             # "Xanathar Guild"). If so, skip to avoid treating them as
             # interchangeable mentions.
-            if len(word_parts) == 1:
-                all_inside_compounds = True
-                for m in re.finditer(exact_pattern, text_lower):
-                    match_text = m.group()
-                    # Get everything after this match and extract the following words
-                    remainder = text_lower[m.end() :]
-                    remaining_words = remainder.split()
-                    following_words = [w.strip('.,!?;:\'"') for w in remaining_words[: len(word_parts) + 2]]
-
-                    if not _extends_into_known_name([match_text, *following_words], all_names_lower):
-                        all_inside_compounds = False
-                        break
-
-                if all_inside_compounds:
-                    continue  # every occurrence is part of a compound entity
+            if len(word_parts) == 1 and _all_occurrences_in_compounds(
+                exact_pattern, text_lower, word_parts, all_names_lower
+            ):
+                continue  # every occurrence is part of a compound entity
 
             found.add(entity_id)
             continue
 
         first_word = word_parts[0] if word_parts else name_lower
-        if len(first_word) < 4:
+        if len(first_word) < _MIN_FUZZY_WORD_LENGTH:
             continue
 
         # For compound names, check whether the fuzzy-matched region
         # extends into another known entity's full name. If so, skip
         # this partial match to avoid treating 'Xanathar' and
         # 'Xanathar Guild' as interchangeable entities.
-        is_compound = len(word_parts) > 1
+        is_compound = len(word_parts) >= _COMPOUND_MIN_WORDS
 
         for word_idx, word in enumerate(words):
-            clean_word = word.strip('.,!?;:\'"')
-            # For compound names, strip possessive suffixes so "Xanathar's"
-            # fuzzy-matches the first-word of "Xanathar Guild", then let the
-            # context check decide whether to accept or skip based on following
-            # words (e.g. "guild" → compound owns this region).
-            # For single-word names, block fuzzy matching when the text word
-            # has a possessive suffix -- this preserves the original intent of
-            # the exact-match possessive exclusion.
-            if is_compound:
-                clean_word = re.sub(r"'s$", '', clean_word)
-            elif "'s" in clean_word or "'" in clean_word:
+            clean_word = _prepare_fuzzy_word(word, is_compound)
+            if clean_word is None:
                 continue  # possessive form -- skip to respect original exclusion
-
-            # Skip fuzzy matching when the text word is a likely English plural
-            # but the entity name's first word is singular (e.g. "orders" vs
-            # "Order").  This prevents common nouns from triggering false
-            # positives on unrelated entity names.
-            if _is_likely_plural(clean_word) and not _is_likely_plural(first_word):
+            if not _passes_fuzzy_guards(clean_word, first_word, threshold):
                 continue
 
-            # Require the text word to be at least 4 characters for fuzzy
-            # matching. Three-character words produce noisy ratios that lead
-            # to false positives (e.g. "the" → "The").  Longer common nouns
-            # are still caught by the plural check above.
-            if len(clean_word) < 4:
+            # Compound names need an additional name word nearby ...
+            if is_compound and not _has_nearby_name_word(words, word_idx, word_parts):
+                continue  # no additional name word found nearby
+
+            # ... and the matched region must not extend into another entity's name
+            if is_compound:
+                following_words = [_clean_word(w) for w in words[word_idx + 1 : word_idx + len(word_parts)]]
+                if _extends_into_known_name([clean_word, *following_words], all_names_lower):
+                    continue  # another compound owns this region
+
+            # Skip if an exact match for a different entity owns this position.
+            if _region_owned_by_other_entity(name_lower, names_by_entity_id, exact_spans, text_lower, words, word_idx):
                 continue
 
-            if SequenceMatcher(None, first_word, clean_word).ratio() >= threshold:
-                # For compound names, require at least one additional word from
-                # the entity name to appear nearby. This prevents "black" alone
-                # from fuzzy-matching into "Black Viper" when only that single
-                # adjective appears in the text.
-                if is_compound:
-                    remaining_words = {w.lower() for w in word_parts[1:]}
-                    search_window = min(len(words) - word_idx - 1, len(word_parts) + 2)
-                    nearby = [w.strip('.,!?;:\'"').lower() for w in words[word_idx + 1 : word_idx + search_window]]
-                    if not any(rw in remaining_words for rw in nearby):
-                        continue  # no additional name word found nearby
-
-                # Check context: are subsequent words part of another entity?
-                if is_compound:
-                    following_words = [w.strip('.,!?;:\'"') for w in words[word_idx + 1 : word_idx + len(word_parts)]]
-                    if _extends_into_known_name(
-                        [clean_word, *following_words],
-                        all_names_lower,
-                    ):
-                        continue  # another compound owns this region
-
-                # Skip if an exact match for a different entity already covers
-                # this position in the text (e.g. "cragmaw castle" should not
-                # also fuzzy-match into "Castle Ward").
-                word_char_start = _find_word_char_pos(text_lower, words, word_idx)
-                covered, covering_eid = _span_covers_word(word_char_start)
-                if covered and covering_eid is not None:
-                    # Only allow overlap when our name is very similar to the
-                    # owning entity's name (e.g. "Alic" vs "Alice").  This
-                    # prevents "Castle Ward" from matching where
-                    # "Cragmaw Castle" already has an exact match.
-                    covering_name = names_by_entity_id[covering_eid].lower()
-                    full_ratio = SequenceMatcher(None, name_lower, covering_name).ratio()
-                    if full_ratio < 0.7:
-                        continue  # this region is owned by a different entity
-                    # full_ratio >= 0.7 means our name is very similar to the
-                    # owning entity's — allow overlap (e.g. "Alic"/"Alice")
-
-                found.add(entity_id)
-                break
+            found.add(entity_id)
+            break
 
     return found
 
