@@ -105,8 +105,7 @@ Defines the contract between the web frontend and `ingest_journal.run_ingest()`:
 - Event types: `EVENT_ENTITY_PROGRESS`, `EVENT_PROPOSAL_PUSHED`, `EVENT_STATUS_CHANGE`, `EVENT_SYNC_START`, `EVENT_SYNC_COMPLETE`
 - Entity statuses: `'pending'`, `'processing'`, `'done'`, `'skipped'`, `'error'`
 
-### 13. Relation Support — `sync/relation_conflicts.py`, `sync/relation_types.py`, `sync/default_attitudes.py`
-- **`relation_conflicts.py`**: `resolve_creates_to_updates()` (converts 'create' to 'update' when a prior relation exists), `detect_cross_proposal_conflicts()` (competing proposals for the same owner→target pair), `apply_resolutions()`
+### 13. Relation Support — `sync/relation_types.py`, `sync/default_attitudes.py`
 - **`relation_types.py`**: tracks known relation types, fuzzy matching, symmetric/inverse mappings; seeds from defaults on first run; approved types persist to the `known_relation_types` table
 - **`default_attitudes.py`**: suggested starting attitude values (−80 to +85) per relation type, used as LLM prompt guidelines
 
@@ -239,7 +238,6 @@ sync_orchestrator.py ← ingest_journal.py, kanka_client.py, config (threading, 
 sync_engine.py       ← kanka_client.py, config (apply proposals to Kanka)
 sync_events.py       ← stdlib only (event type constants)
 queue_manager.py     ← state.py, config (proposals table I/O + in-memory helpers)
-relation_conflicts.py ← stdlib only (conflict detection/resolution)
 review/web/          ← synopsis_generator.py, mentions.py, kanka_client.py,
                       queue_manager.py, sync_engine.py, sync_orchestrator.py, state, flask
 cli/revert.py        ← kanka_client.py, state.py
@@ -309,7 +307,6 @@ graph TB
     end
 
     subgraph Conflicts["Relation Support"]
-        RC[sync/relation_conflicts.py]
         RT[sync/relation_types.py]
         DA[sync/default_attitudes.py]
     end
@@ -401,5 +398,4 @@ graph TB
 - **Revert scopes**: default revert = most recent unreverted batch only; `--journal` = every unreverted change from one journal + purge + unmark. Batches applied before the revert tool existed lack sufficient detail to undo automatically
 - **Rate limits**: default 1 request / 2.1s (`KANKA_REQUEST_INTERVAL`); adjust via env var
 - **Background sync jobs**: web UI runs sync in daemon threads with per-entity progress tracking and cancellation support via `sync_orchestrator`
-- **Relation conflict detection**: `relation_conflicts.py` detects label mismatches (existing relation vs proposed) and cross-proposal conflicts (same owner→target pair in multiple proposals)
 - **Synopsis-only mode**: `GENERATE_RELATIONS=false` skips relation extraction entirely
