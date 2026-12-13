@@ -43,6 +43,15 @@ _ENTRY_KINDS = {
     'creatures': 'creatures',
 }
 
+# Response fields kept from create-entity responses (dropping Kanka's other
+# payload fields so callers get a stable, minimal shape).
+_RESPONSE_KEYS = ('id', 'entity_id', 'name', 'entry')
+
+
+def _entry_to_html(text):
+    """Convert plain-text entry content to Kanka's HTML line-break format."""
+    return text.replace('\n\n', '<br><br>').replace('\n', '<br>')
+
 
 class KankaClient:
     # Fallback for instances built via __new__ without __init__ (some unit
@@ -267,68 +276,50 @@ class KankaClient:
         endpoint = _ENTRY_KINDS.get(kind)
         if endpoint is None:
             raise KankaError(f'Unknown entity kind: {kind!r}')
-        html = entry_text.replace('\n\n', '<br><br>').replace('\n', '<br>')
-        self._request('PATCH', f'{endpoint}/{entity_local_id}', json={'entry': html})
+        self._request('PATCH', f'{endpoint}/{entity_local_id}', json={'entry': _entry_to_html(entry_text)})
+
+    def _create_entity(self, endpoint, name, entry=None, **extra):
+        """Shared implementation for the per-type create_* methods."""
+        data = {'name': name}
+        if entry:
+            data['entry'] = _entry_to_html(entry)
+        data.update(extra)
+        resp = self._request('POST', endpoint, json=data)
+        resp_data = resp.get('data') or {}
+        return {'data': {k: resp_data.get(k) for k in _RESPONSE_KEYS}}
+
+    def _delete_entity(self, endpoint, local_id):
+        """Shared implementation for the per-type delete_* methods."""
+        self._request('DELETE', f'{endpoint}/{local_id}')
+        return True
 
     def create_character(self, name, entry=None, **extra):
         """Create a new character. `name` is the only required field."""
-        data = {'name': name}
-        if entry:
-            html = entry.replace('\n\n', '<br><br>').replace('\n', '<br>')
-            data['entry'] = html
-        data.update(extra)
-        resp = self._request('POST', 'characters', json=data)
-        char_data = resp.get('data') or {}
-        return {'data': {k: char_data.get(k) for k in ['id', 'entity_id', 'name', 'entry']}}
+        return self._create_entity('characters', name, entry, **extra)
 
     def create_location(self, name, entry=None, **extra):
         """Create a new location. `name` is the only required field."""
-        data = {'name': name}
-        if entry:
-            html = entry.replace('\n\n', '<br><br>').replace('\n', '<br>')
-            data['entry'] = html
-        data.update(extra)
-        resp = self._request('POST', 'locations', json=data)
-        loc_data = resp.get('data') or {}
-        return {'data': {k: loc_data.get(k) for k in ['id', 'entity_id', 'name', 'entry']}}
+        return self._create_entity('locations', name, entry, **extra)
 
     def delete_character(self, local_id):
-        self._request('DELETE', f'characters/{local_id}')
-        return True
+        return self._delete_entity('characters', local_id)
 
     def delete_location(self, local_id):
-        self._request('DELETE', f'locations/{local_id}')
-        return True
+        return self._delete_entity('locations', local_id)
 
     def create_creature(self, name, entry=None, **extra):
         """Create a new creature. `name` is the only required field."""
-        data = {'name': name}
-        if entry:
-            html = entry.replace('\n\n', '<br><br>').replace('\n', '<br>')
-            data['entry'] = html
-        data.update(extra)
-        resp = self._request('POST', 'creatures', json=data)
-        creature_data = resp.get('data') or {}
-        return {'data': {k: creature_data.get(k) for k in ['id', 'entity_id', 'name', 'entry']}}
+        return self._create_entity('creatures', name, entry, **extra)
 
     def delete_creature(self, local_id):
-        self._request('DELETE', f'creatures/{local_id}')
-        return True
+        return self._delete_entity('creatures', local_id)
 
     def create_organization(self, name, entry=None, **extra):
         """Create a new organisation. `name` is the only required field."""
-        data = {'name': name}
-        if entry:
-            html = entry.replace('\n\n', '<br><br>').replace('\n', '<br>')
-            data['entry'] = html
-        data.update(extra)
-        resp = self._request('POST', 'organisations', json=data)
-        org_data = resp.get('data') or {}
-        return {'data': {k: org_data.get(k) for k in ['id', 'entity_id', 'name', 'entry']}}
+        return self._create_entity('organisations', name, entry, **extra)
 
     def delete_organization(self, local_id):
-        self._request('DELETE', f'organisations/{local_id}')
-        return True
+        return self._delete_entity('organisations', local_id)
 
     # -- Relations --------------------------------------------------------
 

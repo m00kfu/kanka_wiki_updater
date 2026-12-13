@@ -3,7 +3,7 @@ LLM provider implementations for the Kanka wiki updater pipeline.
 
 Supports LM Studio and Strata (local OpenAI-compatible servers), Google Gemini
 via API, and OpenCode Zen (cloud OpenAI-compatible API). Provider-specific HTTP
-logic lives here; llm_client.py re-exports chat_json() so existing callers
+logic lives here; llm/client.py re-exports chat_json() so existing callers
 don't need to change their imports.
 """
 
