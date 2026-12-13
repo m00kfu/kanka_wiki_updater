@@ -1,8 +1,9 @@
 """Local state backed by a single SQLite database.
 
-All persistence now lives in ``{DATA_DIR}/kanka_wiki_updater.db`` with six
+All persistence now lives in ``{DATA_DIR}/kanka_wiki_updater.db`` with seven
 tables: ``proposals``, ``tree_state``, ``meta``, ``applied_batches``,
-``processed_journals``, and ``known_relation_types``.  Public function names
+``processed_journals``, ``known_relation_types``, and ``sync_entity_results``.
+Public function names
 and signatures are identical to the previous JSON-based implementation so that
 ``ingest_journal.py``, ``cli/revert.py``, and the CLI never need changes.
 """
@@ -136,15 +137,12 @@ def update_queue(modifier):
                 raise  # give up after max retries
 
 
-def save_queue(data, path=None):
+def save_queue(data):
     """Persist *data* to the database.
 
     Accepts either the new wrapped format { proposals: [...], _tree_state: {...} }
     or a plain list for backward compatibility (legacy callers).
     When called with a plain list, existing _tree_state is preserved.
-
-    NOTE: *path* is accepted for backward compatibility but ignored — all data
-    goes to the SQLite database.
     """
     with db.transaction() as conn:
         # Load current tree_state if we have one

@@ -59,6 +59,51 @@ class TestKankaError:
         err = KankaError('bad thing')
         assert 'bad thing' in str(err)
 
+    def test_status_code_defaults_to_none(self):
+        assert KankaError('bad thing').status_code is None
+
+    def test_status_code_carried(self):
+        assert KankaError('missing', 404).status_code == 404
+
+
+class TestGetJournalErrorHandling:
+    """get_journal swallows only 404; auth/server errors propagate."""
+
+    def _make_client(self):
+        client = KankaClient.__new__(KankaClient)
+        client._session = MagicMock()
+        client._base_url = 'https://api.kanka.io/1.0'
+        client._campaign_id = 1
+        client._retry_on_rate_limit = True
+        return client
+
+    def test_404_returns_none(self):
+        client = self._make_client()
+        client._request = MagicMock(side_effect=KankaError('Resource not found: journals/5', status_code=404))
+        assert client.get_journal(5) is None
+
+    def test_auth_error_propagates(self):
+        client = self._make_client()
+        client._request = MagicMock(side_effect=KankaError('Invalid authentication token', status_code=401))
+        with pytest.raises(KankaError, match='Invalid authentication'):
+            client.get_journal(5)
+
+    def test_server_error_propagates(self):
+        client = self._make_client()
+        client._request = MagicMock(side_effect=KankaError('API error 500: boom', status_code=500))
+        with pytest.raises(KankaError, match='API error 500'):
+            client.get_journal(5)
+
+    def test_request_attaches_status_code_on_404(self):
+        client = self._make_client()
+        resp = MagicMock()
+        resp.status_code = 404
+        resp.text = ''
+        client._session.request.return_value = resp
+        with pytest.raises(KankaError) as exc_info:
+            client._request('GET', 'journals/5')
+        assert exc_info.value.status_code == 404
+
 
 class TestRequestErrors:
     @patch('kanka_wiki_updater.core.kanka_client.requests.Session')

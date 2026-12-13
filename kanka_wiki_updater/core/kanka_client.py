@@ -26,9 +26,17 @@ def _debug(*args):
 
 
 class KankaError(RuntimeError):
-    """Raised when a Kanka operation fails (backward-compatible alias)."""
+    """Raised when a Kanka operation fails (backward-compatible alias).
 
-    pass
+    ``status_code`` carries the HTTP status for API-status failures (401,
+    403, 404, other >= 400, exhausted 429s) so callers can distinguish,
+    e.g. a missing resource (404) from an auth failure. ``None`` for
+    non-HTTP failures (connection errors, retry-logic bugs).
+    """
+
+    def __init__(self, message, status_code=None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 # Maps accepted entity ``kind`` values to their Kanka API endpoint segment.
@@ -46,6 +54,9 @@ _ENTRY_KINDS = {
 # Response fields kept from create-entity responses (dropping Kanka's other
 # payload fields so callers get a stable, minimal shape).
 _RESPONSE_KEYS = ('id', 'entity_id', 'name', 'entry')
+
+# Kanka relation visibility level used for all tool-created relations.
+_DEFAULT_RELATION_VISIBILITY_ID = 1
 
 
 def _entry_to_html(text):
@@ -132,7 +143,7 @@ class KankaClient:
             if response.status_code == 429:
                 attempts += 1
                 if not self._retry_on_rate_limit or attempts > max_retries:
-                    raise KankaError('Rate limit exceeded after retries')
+                    raise KankaError('Rate limit exceeded after retries', status_code=429)
                 retry_after = response.headers.get('Retry-After')
                 if retry_after:
                     try:
@@ -141,7 +152,7 @@ class KankaClient:
                         try:
                             delta = _parsed(retry_after) - _parsed(response.headers.get('Date', ''))
                             delay = max(0, delta.total_seconds())
-                        except Exception:
+                        except (ValueError, TypeError):
                             delay *= 2
                 else:
                     remaining = response.headers.get('X-RateLimit-Remaining')
@@ -160,14 +171,14 @@ class KankaClient:
                 continue
 
             if response.status_code == 401:
-                raise KankaError('Invalid authentication token')
+                raise KankaError('Invalid authentication token', status_code=401)
             elif response.status_code == 403:
-                raise KankaError('Access forbidden')
+                raise KankaError('Access forbidden', status_code=403)
             elif response.status_code == 404:
-                raise KankaError(f'Resource not found: {endpoint}')
+                raise KankaError(f'Resource not found: {endpoint}', status_code=404)
             elif response.status_code >= 400:
                 msg = response.text or f'HTTP {response.status_code}'
-                raise KankaError(f'API error {response.status_code}: {msg}')
+                raise KankaError(f'API error {response.status_code}: {msg}', status_code=response.status_code)
 
             if method == 'DELETE':
                 return {}
@@ -188,6 +199,9 @@ class KankaClient:
             kwargs.pop('params', None)  # next URLs are self-contained
             attempts = 0  # each page gets its own retry budget
 
+        # Defensive safety net: unreachable today (every loop path returns or
+        # raises), kept so a future edit to the retry loop can't silently
+        # fall through and return None from a `-> dict` function.
         raise KankaError('Unexpected error in request retry logic')
 
     # -- Journals (session notes) ---------------------------------------
@@ -222,12 +236,16 @@ class KankaClient:
 
         Uses the Kanka ``GET 1.0/journals/{id}`` endpoint directly,
         which is more reliable than filtering the list endpoint.
-        Returns ``None`` when the journal does not exist or an error occurs.
+        Returns ``None`` when the journal does not exist (404). Other
+        KankaErrors (auth failures, server errors) propagate so callers
+        can distinguish "missing journal" from "couldn't check".
         """
         try:
             resp = self._request('GET', f'journals/{journal_id}')
-        except KankaError:
-            return None
+        except KankaError as exc:
+            if exc.status_code == 404:
+                return None  # journal does not exist
+            raise
         data = resp.get('data') if isinstance(resp, dict) else {}
         # The single-journal endpoint returns the journal object directly,
         # not wrapped in a list.
@@ -332,7 +350,15 @@ class KankaClient:
         _debug(f'  -> {len(data)} relations returned')
         return data
 
-    def create_relation(self, entity_id, target_id, relation, attitude=None, two_way=False, visibility_id=1):
+    def create_relation(
+        self,
+        entity_id,
+        target_id,
+        relation,
+        attitude=None,
+        two_way=False,
+        visibility_id=_DEFAULT_RELATION_VISIBILITY_ID,
+    ):
         _debug(
             f'create_relation(entity_id={entity_id}, target_id={target_id}, relation={relation!r}, '
             f'attitude={attitude!r}, two_way={two_way}, visibility_id={visibility_id})'
