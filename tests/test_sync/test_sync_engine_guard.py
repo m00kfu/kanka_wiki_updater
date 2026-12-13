@@ -83,7 +83,7 @@ class TestEmptySynopsisGuard:
         client = make_client()
         result = apply_proposal(client, update_proposal(proposed_entry=''), {})
 
-        assert set(result.keys()) == {'ok', 'message', 'warnings'}
+        assert set(result.keys()) == {'ok', 'message', 'warnings', 'details'}
         assert result['warnings'] == []
 
 
