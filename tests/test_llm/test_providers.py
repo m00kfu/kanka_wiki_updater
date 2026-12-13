@@ -251,6 +251,24 @@ class TestGeminiChat:
             gemini_chat('system', 'user')
         assert 'no parts' in str(exc_info.value).lower() or 'empty content' in str(exc_info.value).lower()
 
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_gemini_logs_mapped_finish_reason(self, mock_post, capsys):
+        """MAX_TOKENS is logged as finish_reason=length, not the raw Gemini value."""
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            'candidates': [
+                {
+                    'content': {'parts': [{'text': '{"updated_entry": "X"}'}]},
+                    'finishReason': 'MAX_TOKENS',
+                }
+            ],
+        }
+        mock_post.return_value = mock_response
+
+        gemini_chat('system', 'user')
+        err = capsys.readouterr().err
+        assert 'finish_reason=length' in err
+
 
 class TestLmStudioChat:
     """Tests for the LM Studio provider (unchanged behavior)."""
@@ -271,6 +289,16 @@ class TestLmStudioChat:
 
         result = lmstudio_chat('system prompt', 'user prompt')
         assert result == {'updated_entry': 'Test'}
+
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_lmstudio_chat_connection_error(self, mock_post):
+        """Connection failure raises a helpful LLMError (parity with strata)."""
+        import requests as requests_lib
+
+        mock_post.side_effect = requests_lib.exceptions.ConnectionError('connection refused')
+
+        with pytest.raises(LLMError, match='Could not connect to LM Studio'):
+            lmstudio_chat('system', 'user')
 
 
 class TestStrataChat:
@@ -508,6 +536,32 @@ class TestChatJsonDispatcher:
 
         result = chat_json('system', 'user')
         assert result == {'updated_entry': 'Y'}
+
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_dispatcher_uses_llm_temperature_default(self, mock_post):
+        """chat_json resolves the default temperature from config.LLM_TEMPERATURE."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.LLM_PROVIDER = 'lmstudio'
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            'choices': [
+                {
+                    'message': {'content': '{"updated_entry": "X"}'},
+                    'finish_reason': 'stop',
+                }
+            ],
+        }
+        mock_post.return_value = mock_response
+
+        original_temp = config_mod.LLM_TEMPERATURE
+        try:
+            config_mod.LLM_TEMPERATURE = 0.77
+            chat_json('system', 'user')
+        finally:
+            config_mod.LLM_TEMPERATURE = original_temp
+
+        assert mock_post.call_args.kwargs['json']['temperature'] == 0.77
 
 
 class TestConfigValidation:

@@ -29,19 +29,6 @@ class LLMError(RuntimeError):
     pass
 
 
-# Heuristic patterns that suggest the LLM output was cut off mid-string.
-_TRUNCATION_END_PATTERNS = (
-    ',',
-    ' ',
-    '\n',  # ends with trailing whitespace/punctuation (common when cut mid-sentence)
-    ':',
-    ';',
-    '(',
-    '[',
-    '{',  # structural punctuation suggesting incomplete content
-)
-
-
 def _looks_truncated(result):
     """Heuristic: does the updated_entry look like it was cut off?"""
     if not isinstance(result, dict):
@@ -165,13 +152,37 @@ def _log_usage(provider, model, usage, finish_reason=None):
         pass
 
 
-def lmstudio_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
-    """Send a request to LM Studio's local OpenAI-compatible server."""
+def _openai_chat(
+    provider_name,
+    system_prompt,
+    user_prompt,
+    *,
+    url,
+    headers=None,
+    model,
+    temperature,
+    max_tokens,
+    timeout_msg,
+    connection_msg=None,
+    status_msgs=None,
+    length_hint,
+    reasoning_hint,
+):
+    """Shared request/parse flow for the OpenAI-compatible chat providers.
+
+    Each wrapper supplies its own URL, headers, model, and operator-facing
+    message strings; this function carries the POST, usage logging, and
+    empty-content handling exactly once.
+    """
+    post_kwargs = {}
+    if headers is not None:
+        post_kwargs['headers'] = headers
+
     try:
         resp = requests.post(
-            f'{config.LMSTUDIO_BASE_URL}/chat/completions',
+            url,
             json={
-                'model': config.LMSTUDIO_MODEL,
+                'model': model,
                 'temperature': temperature,
                 'max_tokens': max_tokens or config.LLM_MAX_TOKENS,
                 'messages': [
@@ -180,23 +191,25 @@ def lmstudio_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
                 ],
             },
             timeout=config.LLM_TIMEOUT_SECONDS,
+            **post_kwargs,
         )
     except requests.exceptions.Timeout as e:
-        raise LLMError(
-            f"LM Studio didn't respond within {config.LLM_TIMEOUT_SECONDS}s. This usually "
-            f'just means generation is legitimately slower than that on your hardware/model '
-            f'combo (especially with a large max_tokens or a reasoning model) -- raise '
-            f"LLM_TIMEOUT_SECONDS in your .env. If it's timing out on every single request "
-            f"rather than just occasionally, check LM Studio's own logs for how long a "
-            f'typical response is actually taking.'
-        ) from e
+        raise LLMError(timeout_msg) from e
+    except requests.exceptions.ConnectionError as e:
+        if connection_msg:
+            raise LLMError(connection_msg) from e
+        raise
+
+    if status_msgs and resp.status_code in status_msgs:
+        raise LLMError(status_msgs[resp.status_code])
+
     resp.raise_for_status()
     data = resp.json()
     choice = data['choices'][0]
     message = choice.get('message', {})
     content = (message.get('content') or '').strip()
     finish_reason = choice.get('finish_reason')
-    _log_usage('lmstudio', config.LMSTUDIO_MODEL, data.get('usage'), finish_reason)
+    _log_usage(provider_name, model, data.get('usage'), finish_reason)
 
     if not content:
         reasoning = message.get('reasoning_content') or message.get('reasoning') or ''
@@ -204,19 +217,47 @@ def lmstudio_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
             raise LLMError(
                 'Model returned no content -- it hit the token limit '
                 f'(max_tokens={max_tokens or config.LLM_MAX_TOKENS}) before producing an '
-                "answer. If this is a reasoning/'thinking' model, either switch to a "
-                "non-thinking/Instruct build, disable thinking in LM Studio's model "
-                'settings, or raise LLM_MAX_TOKENS in your .env.'
+                f'answer. {length_hint}'
             )
         if reasoning:
             raise LLMError(
-                'Model produced reasoning text but no final answer '
-                f'(finish_reason={finish_reason}). It likely needs thinking '
-                'disabled, or a stop sequence/template fix in LM Studio.'
+                f'Model produced reasoning text but no final answer (finish_reason={finish_reason}). {reasoning_hint}'
             )
         raise LLMError(f'Model returned empty content (finish_reason={finish_reason}).')
 
     return _extract_json(content, finish_reason=finish_reason)
+
+
+def lmstudio_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
+    """Send a request to LM Studio's local OpenAI-compatible server."""
+    return _openai_chat(
+        'lmstudio',
+        system_prompt,
+        user_prompt,
+        url=f'{config.LMSTUDIO_BASE_URL}/chat/completions',
+        model=config.LMSTUDIO_MODEL,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout_msg=(
+            f"LM Studio didn't respond within {config.LLM_TIMEOUT_SECONDS}s. This usually "
+            f'just means generation is legitimately slower than that on your hardware/model '
+            f'combo (especially with a large max_tokens or a reasoning model) -- raise '
+            f"LLM_TIMEOUT_SECONDS in your .env. If it's timing out on every single request "
+            f"rather than just occasionally, check LM Studio's own logs for how long a "
+            f'typical response is actually taking.'
+        ),
+        connection_msg=(
+            f'Could not connect to LM Studio at {config.LMSTUDIO_BASE_URL}. '
+            'Make sure LM Studio is running with its local server started, and that '
+            'LMSTUDIO_BASE_URL points at the server URL LM Studio shows (ending in /v1).'
+        ),
+        length_hint=(
+            "If this is a reasoning/'thinking' model, either switch to a "
+            "non-thinking/Instruct build, disable thinking in LM Studio's model "
+            'settings, or raise LLM_MAX_TOKENS in your .env.'
+        ),
+        reasoning_hint='It likely needs thinking disabled, or a stop sequence/template fix in LM Studio.',
+    )
 
 
 # Cache of auto-detected Strata model IDs, keyed by base URL, so discovery
@@ -281,70 +322,41 @@ def strata_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
     STRATA_API_KEY is configured (keyless local servers are the norm).
     """
     model = _resolve_strata_model()
-    try:
-        resp = requests.post(
-            f'{config.STRATA_BASE_URL}/chat/completions',
-            headers=_strata_headers(),
-            json={
-                'model': model,
-                'temperature': temperature,
-                'max_tokens': max_tokens or config.LLM_MAX_TOKENS,
-                'messages': [
-                    {'role': 'system', 'content': system_prompt},
-                    {'role': 'user', 'content': user_prompt},
-                ],
-            },
-            timeout=config.LLM_TIMEOUT_SECONDS,
-        )
-    except requests.exceptions.Timeout as e:
-        raise LLMError(
+    return _openai_chat(
+        'strata',
+        system_prompt,
+        user_prompt,
+        url=f'{config.STRATA_BASE_URL}/chat/completions',
+        headers=_strata_headers(),
+        model=model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout_msg=(
             f"Strata didn't respond within {config.LLM_TIMEOUT_SECONDS}s. This usually "
             f'just means generation is legitimately slower than that on your hardware/model '
             f'combo (especially with a large max_tokens or a reasoning model) -- raise '
             f"LLM_TIMEOUT_SECONDS in your .env. If it's timing out on every single request "
             f"rather than just occasionally, check Strata's own logs for how long a "
             f'typical response is actually taking.'
-        ) from e
-    except requests.exceptions.ConnectionError as e:
-        raise LLMError(
+        ),
+        connection_msg=(
             f'Could not connect to the Strata server at {config.STRATA_BASE_URL}. '
             'Make sure Strata is running and that STRATA_BASE_URL points at its API '
             'endpoint (the URL ending in /v1 printed by your Strata launch script).'
-        ) from e
-
-    if resp.status_code == 401:
-        raise LLMError(
-            'Strata rejected the API key (401). If your server was started with an API key '
-            '(--api-key or STRATA_API_KEY on the server side), set the same value as '
-            'STRATA_API_KEY in your .env file.'
-        )
-
-    resp.raise_for_status()
-    data = resp.json()
-    choice = data['choices'][0]
-    message = choice.get('message', {})
-    content = (message.get('content') or '').strip()
-    finish_reason = choice.get('finish_reason')
-    _log_usage('strata', model, data.get('usage'), finish_reason)
-
-    if not content:
-        reasoning = message.get('reasoning_content') or message.get('reasoning') or ''
-        if finish_reason == 'length':
-            raise LLMError(
-                'Model returned no content -- it hit the token limit '
-                f'(max_tokens={max_tokens or config.LLM_MAX_TOKENS}) before producing an '
-                "answer. If this is a reasoning/'thinking' model, raise LLM_MAX_TOKENS in "
-                "your .env or disable thinking in Strata's model settings."
-            )
-        if reasoning:
-            raise LLMError(
-                'Model produced reasoning text but no final answer '
-                f'(finish_reason={finish_reason}). It likely needs thinking '
-                'disabled, or a stop sequence/template fix in Strata.'
-            )
-        raise LLMError(f'Model returned empty content (finish_reason={finish_reason}).')
-
-    return _extract_json(content, finish_reason=finish_reason)
+        ),
+        status_msgs={
+            401: (
+                'Strata rejected the API key (401). If your server was started with an API key '
+                '(--api-key or STRATA_API_KEY on the server side), set the same value as '
+                'STRATA_API_KEY in your .env file.'
+            ),
+        },
+        length_hint=(
+            "If this is a reasoning/'thinking' model, raise LLM_MAX_TOKENS in "
+            "your .env or disable thinking in Strata's model settings."
+        ),
+        reasoning_hint='It likely needs thinking disabled, or a stop sequence/template fix in Strata.',
+    )
 
 
 def opencode_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
@@ -354,56 +366,26 @@ def opencode_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
     if not api_key:
         raise LLMError('OPENCODE_API_KEY is not set. Add it to your .env file.')
 
-    try:
-        resp = requests.post(
-            'https://opencode.ai/zen/v1/chat/completions',
-            headers={'Authorization': f'Bearer {api_key}'},
-            json={
-                'model': config.OPENCODE_MODEL,
-                'temperature': temperature,
-                'max_tokens': max_tokens or config.LLM_MAX_TOKENS,
-                'messages': [
-                    {'role': 'system', 'content': system_prompt},
-                    {'role': 'user', 'content': user_prompt},
-                ],
-            },
-            timeout=config.LLM_TIMEOUT_SECONDS,
-        )
-    except requests.exceptions.Timeout as e:
-        raise LLMError(
+    return _openai_chat(
+        'opencode',
+        system_prompt,
+        user_prompt,
+        url='https://opencode.ai/zen/v1/chat/completions',
+        headers={'Authorization': f'Bearer {api_key}'},
+        model=config.OPENCODE_MODEL,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout_msg=(
             f"OpenCode Zen didn't respond within {config.LLM_TIMEOUT_SECONDS}s. "
             'Check your network connection or raise LLM_TIMEOUT_SECONDS in .env.'
-        ) from e
-
-    if resp.status_code == 401:
-        raise LLMError('OpenCode API returned 401 -- invalid or expired API key.')
-    if resp.status_code == 429:
-        raise LLMError('OpenCode API returned 429 -- rate limit hit. Wait a moment and retry.')
-
-    resp.raise_for_status()
-    data = resp.json()
-    choice = data['choices'][0]
-    message = choice.get('message', {})
-    content = (message.get('content') or '').strip()
-    finish_reason = choice.get('finish_reason')
-    _log_usage('opencode', config.OPENCODE_MODEL, data.get('usage'), finish_reason)
-
-    if not content:
-        reasoning = message.get('reasoning_content') or message.get('reasoning') or ''
-        if finish_reason == 'length':
-            raise LLMError(
-                'Model returned no content -- it hit the token limit '
-                f'(max_tokens={max_tokens or config.LLM_MAX_TOKENS}) before producing an '
-                'answer. Raise LLM_MAX_TOKENS in your .env.'
-            )
-        if reasoning:
-            raise LLMError(
-                'Model produced reasoning text but no final answer '
-                f'(finish_reason={finish_reason}). Disable thinking or fix stop sequence.'
-            )
-        raise LLMError(f'Model returned empty content (finish_reason={finish_reason}).')
-
-    return _extract_json(content, finish_reason=finish_reason)
+        ),
+        status_msgs={
+            401: 'OpenCode API returned 401 -- invalid or expired API key.',
+            429: 'OpenCode API returned 429 -- rate limit hit. Wait a moment and retry.',
+        },
+        length_hint='Raise LLM_MAX_TOKENS in your .env.',
+        reasoning_hint='Disable thinking or fix stop sequence.',
+    )
 
 
 def gemini_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
@@ -476,12 +458,20 @@ def gemini_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
     except (KeyError, IndexError, TypeError) as e:
         raise LLMError(f'Gemini returned unexpected response format:\n{resp.text[:500]}') from e
 
-    _log_usage('gemini', model, data.get('usageMetadata'), finish_reason_raw)
+    _log_usage('gemini', model, data.get('usageMetadata'), finish_reason)
 
     if not text:
         raise LLMError('Gemini returned empty content.')
 
     return _extract_json(text, finish_reason=finish_reason)
+
+
+_PROVIDER_FUNCS = {
+    'lmstudio': lmstudio_chat,
+    'strata': strata_chat,
+    'opencode': opencode_chat,
+    'gemini': gemini_chat,
+}
 
 
 def chat_json(system_prompt, user_prompt, temperature=None, max_tokens=None):
@@ -490,19 +480,9 @@ def chat_json(system_prompt, user_prompt, temperature=None, max_tokens=None):
     This is the only function callers should import -- it dispatches to LM
     Studio, Strata, Gemini, or OpenCode Zen based on LLM_PROVIDER in config.
     """
-    if config.LLM_PROVIDER == 'gemini':
-        temp = temperature if temperature is not None else config.GEMINI_TEMPERATURE
-        tokens = max_tokens if max_tokens is not None else config.GEMINI_MAX_TOKENS
-        return gemini_chat(system_prompt, user_prompt, temp, tokens)
-    elif config.LLM_PROVIDER == 'opencode':
-        temp = temperature if temperature is not None else 0.2
-        tokens = max_tokens if max_tokens is not None else config.LLM_MAX_TOKENS
-        return opencode_chat(system_prompt, user_prompt, temp, tokens)
-    elif config.LLM_PROVIDER == 'strata':
-        temp = temperature if temperature is not None else 0.2
-        tokens = max_tokens if max_tokens is not None else config.LLM_MAX_TOKENS
-        return strata_chat(system_prompt, user_prompt, temp, tokens)
-    else:
-        temp = temperature if temperature is not None else 0.2
-        tokens = max_tokens if max_tokens is not None else config.LLM_MAX_TOKENS
-        return lmstudio_chat(system_prompt, user_prompt, temp, tokens)
+    provider = config.LLM_PROVIDER if config.LLM_PROVIDER in _PROVIDER_FUNCS else 'lmstudio'
+    if temperature is None:
+        temperature = config.GEMINI_TEMPERATURE if provider == 'gemini' else config.LLM_TEMPERATURE
+    if max_tokens is None:
+        max_tokens = config.GEMINI_MAX_TOKENS if provider == 'gemini' else config.LLM_MAX_TOKENS
+    return _PROVIDER_FUNCS[provider](system_prompt, user_prompt, temperature, max_tokens)

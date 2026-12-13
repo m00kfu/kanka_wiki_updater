@@ -61,6 +61,10 @@ SESSION_JOURNAL_TYPES = [t.strip() for t in _raw_type.split(',') if t.strip()]
 # numbers (observed max x1.5-2) to size this setting.
 LLM_MAX_TOKENS = int(os.environ.get('LLM_MAX_TOKENS', '4096'))
 
+# Default sampling temperature for the OpenAI-compatible providers (LM Studio,
+# Strata, OpenCode Zen); Gemini uses GEMINI_TEMPERATURE instead.
+LLM_TEMPERATURE = float(os.environ.get('LLM_TEMPERATURE', '0.2'))
+
 # How long to wait for one LM Studio response before giving up on it, in
 # seconds. Generating a few thousand tokens can legitimately take a while on
 # consumer hardware -- especially with a reasoning model, or a high
