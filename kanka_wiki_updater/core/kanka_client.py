@@ -99,10 +99,11 @@ class KankaClient:
         rate-limited or failed page raises instead of silently truncating.
         """
         url = endpoint if endpoint.startswith('http') else f'{self._base_url}/campaigns/{self._campaign_id}/{endpoint}'
-        # Pace the first attempt of each logical request. 429 retry attempts
-        # are NOT additionally paced: the server's Retry-After already paces
-        # them, and double-pacing would stretch recovery delays.
-        self._throttle()
+        # Pace every HTTP attempt -- including each page of a paginated fetch,
+        # which are separate attempts -- except 429 retries: the server's
+        # Retry-After already paces those, and double-pacing would stretch
+        # recovery delays.
+        skip_throttle = False
         attempts = 0
         delay = 1.0
         max_delay = 15.0
@@ -111,6 +112,9 @@ class KankaClient:
         merged = None
 
         while attempts <= max_retries:
+            if not skip_throttle:
+                self._throttle()
+            skip_throttle = False
             try:
                 response = self._session.request(method, url, **kwargs)
             except requests.RequestException as exc:
@@ -143,6 +147,7 @@ class KankaClient:
                         delay *= 2
                 delay = min(delay, max_delay)
                 _time.sleep(delay)
+                skip_throttle = True  # next iteration is a server-paced retry
                 continue
 
             if response.status_code == 401:

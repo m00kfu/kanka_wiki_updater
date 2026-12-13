@@ -668,3 +668,39 @@ class TestRequestThrottling:
             clock.t += 1.0  # other work happens for a second
             client._request('GET', 'journals')  # only 1.1s left to wait
         assert clock.sleeps == [1.1]
+
+    def test_pagination_paces_each_page(self):
+        """Pages of one paginated fetch are separate HTTP attempts: every
+        page after the first is paced, not fired back-to-back."""
+        client = self._make_client(2.1)
+        page1 = MagicMock()
+        page1.status_code = 200
+        page1.json.return_value = {
+            'data': [{'id': 1}],
+            'links': {'next': 'https://api.kanka.io/1.0/campaigns/1/characters?page=2'},
+        }
+        page2 = MagicMock()
+        page2.status_code = 200
+        page2.json.return_value = {'data': [{'id': 2}], 'links': {}}
+        client._session.request.side_effect = [page1, page2]
+        clock = _FakeClock()
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            client.get_characters()
+        assert client._session.request.call_count == 2
+        assert clock.sleeps == [2.1]  # first page free, second page paced
+
+    def test_429_retry_is_not_additionally_paced(self):
+        """A retry after 429 rides the server's Retry-After only; the pacing
+        interval must not stretch it further."""
+        client = self._make_client(2.1)
+        rate_limited = MagicMock()
+        rate_limited.status_code = 429
+        rate_limited.headers = {'Retry-After': '0.5'}
+        ok = MagicMock()
+        ok.status_code = 200
+        ok.json.return_value = {'data': []}
+        client._session.request.side_effect = [rate_limited, ok]
+        clock = _FakeClock()
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            client.get_characters()
+        assert clock.sleeps == [0.5]
