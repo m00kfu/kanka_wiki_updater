@@ -1,5 +1,6 @@
 """Tests for Gemini provider integration."""
 
+from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -565,51 +566,26 @@ class TestChatJsonDispatcher:
 
 
 class TestConfigValidation:
-    """Tests for config.py validation logic."""
+    """Tests for config.load_config() validation logic (hermetic, no env patching)."""
+
+    _BASE: ClassVar[dict] = {'KANKA_TOKEN': 'test-token', 'KANKA_CAMPAIGN_ID': '1'}
 
     def test_gemini_without_api_key_raises(self):
         """Setting LLM_PROVIDER=gemini without API key raises ValueError."""
-        import importlib
-        import unittest.mock as mock
+        from kanka_wiki_updater.core.config import load_config
 
-        import kanka_wiki_updater.core.config as config_mod
-
-        # Save original values
-        _orig_provider = config_mod.LLM_PROVIDER
-        _orig_key = config_mod.GEMINI_API_KEY
-
-        try:
-            with mock.patch('kanka_wiki_updater.core.config.load_dotenv', return_value=None):
-                config_mod.os.environ['LLM_PROVIDER'] = 'gemini'
-                config_mod.os.environ['GEMINI_API_KEY'] = ''
-
-                with pytest.raises(ValueError) as exc_info:
-                    importlib.reload(config_mod)
-
-            assert 'GEMINI_API_KEY' in str(exc_info.value)
-        finally:
-            config_mod.LLM_PROVIDER = _orig_provider
-            config_mod.GEMINI_API_KEY = _orig_key
+        env = {**self._BASE, 'LLM_PROVIDER': 'gemini', 'GEMINI_API_KEY': ''}
+        with pytest.raises(ValueError) as exc_info:
+            load_config(env)
+        assert 'GEMINI_API_KEY' in str(exc_info.value)
 
     def test_lmstudio_without_api_key_ok(self):
         """LM Studio provider works without GEMINI_API_KEY."""
-        import importlib
-        import unittest.mock as mock
+        from kanka_wiki_updater.core.config import load_config
 
-        import kanka_wiki_updater.core.config as config_mod
-
-        # Save original values
-        _orig_provider = config_mod.LLM_PROVIDER
-        _orig_key = config_mod.GEMINI_API_KEY
-
-        try:
-            with mock.patch('kanka_wiki_updater.core.config.load_dotenv', return_value=None):
-                config_mod.os.environ['LLM_PROVIDER'] = 'lmstudio'
-                config_mod = importlib.reload(config_mod)
-                assert config_mod.LLM_PROVIDER == 'lmstudio'
-        finally:
-            config_mod.LLM_PROVIDER = _orig_provider
-            config_mod.GEMINI_API_KEY = _orig_key
+        env = {**self._BASE, 'LLM_PROVIDER': 'lmstudio'}
+        cfg = load_config(env)
+        assert cfg.llm_provider == 'lmstudio'
 
 
 class TestLogUsage:

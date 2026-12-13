@@ -95,7 +95,7 @@ Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfil
 
 | Module | Purpose |
 |---|---|
-| `core/config.py` | Loads `.env`; required: `KANKA_TOKEN`, `KANKA_CAMPAIGN_ID`. Defaults for LLM, rate limits, batch size. |
+| `core/config.py` | Loads `.env`; required: `KANKA_TOKEN`, `KANKA_CAMPAIGN_ID`. `Config` dataclass + `load_config(env)` (pure/testable); module-level constants are a compat layer computed at import. Defaults for LLM, rate limits, batch size. |
 | `core/kanka_client.py` | Thin HTTP wrapper around Kanka API v1 (characters, locations, relations, journals). Throttled requests. |
 | `core/mentions.py` | Entity resolution: parses `[entity:N]` wiki links + fuzzy name-match fallback for plain-text mentions. |
 | `llm/client.py` | Sends prompts to OpenAI-compatible `/v1/chat/completions`. Parses JSON with `json_repair` fallback. |
@@ -128,6 +128,7 @@ Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfil
 - **Synopsis-only mode:** `GENERATE_RELATIONS=false` (or `0`) skips relation extraction — synopses only. Default: true.
 - **LLM providers:** defaults to LM Studio (local OpenAI-compatible server). Set `LMSTUDIO_MODEL` for LM Studio, set `LLM_PROVIDER=strata` plus `STRATA_BASE_URL` (the `/v1` URL printed by Strata) for a local Strata server — optionally `STRATA_MODEL` (empty = auto-detect the loaded model from `GET /v1/models`) and `STRATA_API_KEY` (only if the server was started with a key) — set `LLM_PROVIDER=gemini` plus `GEMINI_API_KEY` + `GEMINI_MODEL` in `.env` to use Google Gemini, or set `LLM_PROVIDER=opencode` plus `OPENCODE_API_KEY` (+ optional `OPENCODE_MODEL`) for OpenCode Zen. Provider logic lives in `llm/providers.py`. If you see JSON parsing failures, try a model that's better at structured output, or lower `temperature`.
 - **Batch limit:** `JOURNAL_BATCH_LIMIT` controls how many journals are processed per sync run. Defaults to 1 when multiple journal types are configured; unset for unlimited.
+- **Journal types:** `SESSION_JOURNAL_TYPES` is comma-separated; unset/empty ingests ALL journal types (no filter). The old `SESSION_JOURNAL_TYPE` name still works as a fallback source.
 
 ## External references
 
