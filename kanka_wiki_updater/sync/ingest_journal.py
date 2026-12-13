@@ -245,6 +245,178 @@ def propose_new_entities(journal, known_names):
 # ---------------------------------------------------------------------------
 
 
+def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=None, label=None):
+    """Process a single journal end-to-end and queue its proposals.
+
+    Shared core for both :func:`run_ingest` and the web retry-journal path:
+    entity discovery, new-entity scanning, per-entity synopsis proposals
+    (with an LLM-error fallback proposal), callback emission, and mid-journal
+    cancellation with partial-proposal rollback.
+
+    Parameters
+    ----------
+    journal : dict
+        Journal as returned by ``KankaClient.get_journals``.
+    index : dict
+        Entity index keyed by entity ID (see :func:`build_entity_index`).
+    known_names : set[str]
+        Mutable set of known entity names; new-entity suggestions are added
+        to it so later journals don't re-propose them.
+    cbs : dict[str, callable]
+        Callback map (see :func:`_default_callbacks`).
+    tracker : RelationTypeTracker
+        Loaded relation-type tracker passed through to ``propose_update``.
+    cancelled_event : threading.Event | None
+        Checked after each entity's LLM call completes; when set, processing
+        stops for this journal and its partial proposals are rolled back.
+    label : str | None
+        Fallback journal name for the ``journal_completed`` callback when the
+        journal dict has no ``name`` key.
+
+    Returns
+    -------
+    dict
+        ``{'updates_queued': int, 'new_entities': int, 'has_units': bool,
+        'cancelled': bool}`` — counts for the caller to accumulate.
+    """
+    cancelled_during_journal = False
+
+    mentioned = find_mentioned_entities(journal.get('entry', ''), index)
+    new_candidates = propose_new_entities(journal, known_names)
+    total_units = len(mentioned) + (1 if new_candidates else 0)
+
+    journal_entity_count = 0
+
+    # --- Discover entities for this journal (fast, no LLM) ---------------
+    # New-entity names first so they appear before existing updates
+    # both in the sync progress display and in the proposal queue.
+    entity_names_for_journal = []
+    for candidate in new_candidates:
+        entity_names_for_journal.append(candidate['entity_name'])
+    for eid in mentioned:
+        if eid in index:
+            entity_names_for_journal.append(index[eid]['name'])
+
+    if total_units > 0:
+        print(f'      {journal.get("name")}')
+
+        # Emit full list of entities upfront so the UI can display them all.
+        cbs['journal_entities_discovered'](
+            journal.get('name', ''),
+            entity_names_for_journal,
+        )
+
+        # Track per-entity success/failure for individual status emission
+        entity_ok = {}
+
+        # New-entity scanning (first, so they appear before updates in the queue)
+        if new_candidates and not cancelled_during_journal:
+            print(
+                f'      + {len(new_candidates)} new entity suggestion(s): '
+                + ', '.join(f'{c["entity_name"]} ({c["suggested_type"]})' for c in new_candidates)
+            )
+            journal_name = journal.get('name', '')
+            for candidate in new_candidates:
+                state.append_to_queue([candidate])
+                known_names.add(candidate['entity_name'])
+                cbs['new_entity_suggestion'](candidate, journal_name)
+
+        for eid in mentioned:
+            try:
+                entity = index[eid]
+            except KeyError:
+                print(f'      ! Entity {eid} not found in index — skipping', file=sys.stderr)
+                continue
+
+            cbs['entity_started'](entity['name'], journal.get('name', ''))
+
+            try:
+                proposal = propose_update(eid, entity, journal, index, relation_tracker=tracker)
+            except Exception as e:
+                print(f'      ! Error processing {entity["name"]}: {e}', file=sys.stderr)
+                proposal = {'_llm_error': str(e)}
+
+            llm_result_data = None  # payload for llm_result callback
+
+            if isinstance(proposal, dict) and 'proposal_type' in proposal:
+                state.append_to_queue([proposal])
+                journal_entity_count += 1
+                entity_ok[eid] = True
+                cbs['proposal_queued'](proposal)
+            elif isinstance(proposal, dict) and '_llm_error' in proposal:
+                # LLM call failed — still queue a minimal proposal so the user
+                # can retry it (regenerate) from the review UI instead of needing
+                # to re-run the entire sync pipeline.
+                error_proposal = {
+                    'proposal_type': 'update',
+                    'entity_id': eid,
+                    'entity_kind': entity['kind'],
+                    'entity_local_id': entity['local_id'],
+                    'entity_name': entity['name'],
+                    'source_journal': journal.get('name'),
+                    '_journal_id': journal['id'],
+                    '_source_journal_url': _build_journal_url(journal['id']),
+                    'previous_entry': entity['entry'] or '',
+                    'previous_entry_full': entity['entry'] or '',
+                    'proposed_entry': '',
+                    'change_summary': '',
+                    'relation_changes': [],
+                    'uncertain': [],
+                    'truncated': False,
+                    '_llm_error': proposal['_llm_error'],
+                    'status': 'pending',
+                }
+                state.append_to_queue([error_proposal])
+                journal_entity_count += 1
+                entity_ok[eid] = False
+                llm_result_data = proposal  # carries _llm_error key
+                cbs['proposal_queued'](error_proposal)
+            else:
+                # No meaningful change — LLM decided skip (not an error).
+                # Pass _no_proposal flag so downstream can mark as 'skipped'.
+                entity_ok[eid] = True
+                llm_result_data = {'_no_proposal': True}
+
+            # Emit completion status IMMEDIATELY after this entity's LLM call
+            # completes, so the UI updates in real-time instead of waiting for
+            # ALL entities to finish before showing any results.
+            ok = entity_ok.get(eid, False)
+            cbs['llm_result'](entity['name'], journal.get('name', ''), ok, llm_result_data)
+
+            # Check for cancellation after each entity's LLM call completes.
+            # The in-flight LLM call cannot be interrupted, but subsequent
+            # entities won't start processing once cancelled.
+            if cancelled_event is not None and cancelled_event.is_set():
+                print(
+                    f'\nSync cancelled by user after processing {journal_entity_count} entity(ies) for '
+                    f"'{journal.get('name', '')}'."
+                )
+                cancelled_during_journal = True
+                # Roll back this journal's partial proposals: the journal stays
+                # unprocessed, so the next run regenerates it — leaving the
+                # already-queued entries would duplicate them on the re-run.
+                removed = state.delete_pending_journal_proposals(journal['id'], journal_title=journal.get('name'))
+                if removed:
+                    print(f'      Removed {removed} partial proposal(s) for this journal.')
+                break
+
+        # New-entity candidates always succeed (no LLM synopsis step).
+        if new_candidates and not cancelled_during_journal:
+            for candidate in new_candidates:
+                cbs['llm_result'](candidate['entity_name'], journal.get('name', ''), True, candidate)
+
+    # Mark journal as completed. The callback fires even when cancelled —
+    # callers decide what to do with a partially-processed journal.
+    cbs['journal_completed'](journal.get('name', label or ''), journal_entity_count, len(new_candidates))
+
+    return {
+        'updates_queued': journal_entity_count,
+        'new_entities': len(new_candidates),
+        'has_units': total_units > 0,
+        'cancelled': cancelled_during_journal,
+    }
+
+
 def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
     """Run the journal ingestion pipeline.
 
@@ -324,153 +496,25 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
             print(f'\nSync cancelled by user after processing {total_journals_processed} journal(s).')
             break
 
-        cancelled_during_journal = False
-
         t0 = time.time()
-        mentioned = find_mentioned_entities(journal.get('entry', ''), index)
-        new_candidates = propose_new_entities(journal, known_names)
-        total_units = len(mentioned) + (1 if new_candidates else 0)
-
-        journal_entity_count = 0
-
-        # Track which entities were started so we can emit completion callbacks
-        # even if one crashes mid-processing.
-        started_eids: list[int] = []
-
-        # --- Discover entities for this journal (fast, no LLM) ---------------
-        # New-entity names first so they appear before existing updates
-        # both in the sync progress display and in the proposal queue.
-        entity_names_for_journal = []
-        for candidate in new_candidates:
-            entity_names_for_journal.append(candidate['entity_name'])
-        for eid in mentioned:
-            entity_names_for_journal.append(index[eid]['name'])
-
-        if total_units > 0:
-            print(f'      {journal.get("name")}')
-
-            # Emit full list of entities upfront so the UI can display them all.
-            cbs['journal_entities_discovered'](
-                journal.get('name', ''),
-                entity_names_for_journal,
-            )
-
-            # Track per-entity success/failure for individual status emission
-            entity_ok = {}
-
-            # New-entity scanning (first, so they appear before updates in the queue)
-            if new_candidates and not cancelled_during_journal:
-                print(
-                    f'      + {len(new_candidates)} new entity suggestion(s): '
-                    + ', '.join(f'{c["entity_name"]} ({c["suggested_type"]})' for c in new_candidates)
-                )
-                journal_name = journal.get('name', '')
-                for candidate in new_candidates:
-                    state.append_to_queue([candidate])
-                    known_names.add(candidate['entity_name'])
-                    total_new_entities += 1
-                    cbs['new_entity_suggestion'](candidate, journal_name)
-
-            for eid in mentioned:
-                try:
-                    entity = index[eid]
-                except KeyError:
-                    print(f'      ! Entity {eid} not found in index — skipping', file=sys.stderr)
-                    continue
-
-                cbs['entity_started'](entity['name'], journal.get('name', ''))
-                started_eids.append(eid)
-
-                try:
-                    proposal = propose_update(eid, entity, journal, index, relation_tracker=relation_tracker)
-                except Exception as e:
-                    print(f'      ! Error processing {entity["name"]}: {e}', file=sys.stderr)
-                    proposal = {'_llm_error': str(e)}
-
-                llm_result_data = None  # payload for llm_result callback
-
-                if isinstance(proposal, dict) and 'proposal_type' in proposal:
-                    state.append_to_queue([proposal])
-                    total_proposals += 1
-                    cbs['proposal_queued'](proposal)
-                    journal_entity_count += 1
-                    entity_ok[eid] = True
-                elif isinstance(proposal, dict) and '_llm_error' in proposal:
-                    # LLM call failed — still queue a minimal proposal so the user
-                    # can retry it (regenerate) from the review UI instead of needing
-                    # to re-run the entire sync pipeline.
-                    error_proposal = {
-                        'proposal_type': 'update',
-                        'entity_id': eid,
-                        'entity_kind': entity['kind'],
-                        'entity_local_id': entity['local_id'],
-                        'entity_name': entity['name'],
-                        'source_journal': journal.get('name'),
-                        '_journal_id': journal['id'],
-                        '_source_journal_url': _build_journal_url(journal['id']),
-                        'previous_entry': entity['entry'] or '',
-                        'previous_entry_full': entity['entry'] or '',
-                        'proposed_entry': '',
-                        'change_summary': '',
-                        'relation_changes': [],
-                        'uncertain': [],
-                        'truncated': False,
-                        '_llm_error': proposal['_llm_error'],
-                        'status': 'pending',
-                    }
-                    state.append_to_queue([error_proposal])
-                    total_proposals += 1
-                    cbs['proposal_queued'](error_proposal)
-                    journal_entity_count += 1
-                    entity_ok[eid] = False
-                    llm_result_data = proposal  # carries _llm_error key
-                else:
-                    # No meaningful change — LLM decided skip (not an error).
-                    # Pass _no_proposal flag so downstream can mark as 'skipped'.
-                    entity_ok[eid] = True
-                    llm_result_data = {'_no_proposal': True}
-
-                # Emit completion status IMMEDIATELY after this entity's LLM call
-                # completes, so the UI updates in real-time instead of waiting for
-                # ALL entities to finish before showing any results.
-                ok = entity_ok.get(eid, False)
-                cbs['llm_result'](entity['name'], journal.get('name', ''), ok, llm_result_data)
-
-                # Check for cancellation after each entity's LLM call completes.
-                # The in-flight LLM call cannot be interrupted, but subsequent
-                # entities won't start processing once cancelled.
-                if cancelled_event is not None and cancelled_event.is_set():
-                    print(
-                        f'\nSync cancelled by user after processing {journal_entity_count} entity(ies) for '
-                        f"'{journal.get('name', '')}'."
-                    )
-                    cancelled_during_journal = True
-                    # Roll back this journal's partial proposals: the journal stays
-                    # unprocessed, so the next run regenerates it — leaving the
-                    # already-queued entries would duplicate them on the re-run.
-                    removed = state.delete_pending_journal_proposals(journal['id'], journal_title=journal.get('name'))
-                    if removed:
-                        print(f'      Removed {removed} partial proposal(s) for this journal.')
-                    break
-
-            total_entities_processed += journal_entity_count + (len(new_candidates) if new_candidates else 0)
-
-        # Note: llm_result is now called inside the entity loop above,
-        # immediately after each entity's LLM call completes. This ensures
-        # real-time status updates in the UI instead of waiting for all
-        # entities to finish before showing any results.
-
-        # New-entity candidates always succeed (no LLM synopsis step).
-        if new_candidates and not cancelled_during_journal:
-            for candidate in new_candidates:
-                cbs['llm_result'](candidate['entity_name'], journal.get('name', ''), True, candidate)
+        result = _process_journal(
+            journal,
+            index,
+            known_names,
+            cbs,
+            relation_tracker,
+            cancelled_event=cancelled_event,
+            label=f'Journal {i}',
+        )
+        total_proposals += result['updates_queued']
+        total_new_entities += result['new_entities']
+        if result['has_units']:
+            total_entities_processed += result['updates_queued'] + result['new_entities']
 
         # Mark journal as completed.
         total_journals_processed += 1
-        cbs['journal_completed'](journal.get('name', f'Journal {i}'), journal_entity_count, len(new_candidates))
-        if not cancelled_during_journal:
+        if not result['cancelled']:
             state.mark_journal_processed(journal['id'], title=journal.get('name'))
-        if not cancelled_during_journal:
             elapsed = time.time() - t0
             mins, secs = divmod(int(elapsed), 60)
             print(f"      ({i}/{len(to_process)}) '{journal.get('name')}' processed in {mins:02d}:{secs:02d}")

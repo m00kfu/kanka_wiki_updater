@@ -1119,15 +1119,16 @@ def create_app():
                 # Import here to avoid circular imports at module level
                 from kanka_wiki_updater.sync.ingest_journal import (
                     RelationTypeTracker,
-                    _build_journal_url,
+                    _process_journal,
                     build_entity_index,
-                    find_mentioned_entities,
-                    propose_new_entities,
-                    propose_update,
                 )
 
                 index = build_entity_index(client)
-                known_names = set(index.keys())
+                # Known-entity names for new-entity dedup: the index is keyed by
+                # entity IDs, so map back through the names (passing IDs here
+                # would silently disable new-entity dedup).
+                name_to_id = {data['name']: eid for eid, data in index.items()}
+                known_names = set(name_to_id.keys())
                 tracker = RelationTypeTracker()
                 tracker.load()
 
@@ -1145,85 +1146,19 @@ def create_app():
                     emitter.status_change('error')
                     return
 
-                # Emit discovery for all entities in this journal
-                mentioned = find_mentioned_entities(journal_data.get('entry', ''), index)
-                new_candidates = propose_new_entities(journal_data, known_names)
-                entity_names = [c['entity_name'] for c in new_candidates] + [
-                    index[eid]['name'] for eid in mentioned if eid in index
-                ]
-                callbacks['journal_entities_discovered'](journal_name, entity_names)
-
-                # New entities first
-                journal_entity_count = 0
-                if new_candidates:
-                    for candidate in new_candidates:
-                        _state.append_to_queue([candidate])
-                        known_names.add(candidate['entity_name'])
-                        callbacks['new_entity_suggestion'](candidate, journal_name)
-                        callbacks['llm_result'](candidate['entity_name'], journal_name, True, candidate)
-
-                # Existing entities
-                journal_entity_count = 0
-                cancelled_mid_retry = False
-                for eid in mentioned:
-                    if _sync_cancelled.is_set():
-                        cancelled_mid_retry = True
-                        break
-                    try:
-                        entity = index[eid]
-                    except KeyError:
-                        continue
-                    callbacks['entity_started'](entity['name'], journal_name)
-                    try:
-                        proposal = propose_update(eid, entity, journal_data, index, relation_tracker=tracker)
-                    except Exception as exc:
-                        print(f'  ! Error processing {entity["name"]}: {exc}', file=sys.stderr)
-                        proposal = {'_llm_error': str(exc)}
-
-                    if isinstance(proposal, dict) and 'proposal_type' in proposal:
-                        _state.append_to_queue([proposal])
-                        callbacks['proposal_queued'](proposal)
-                        journal_entity_count += 1
-                        callbacks['llm_result'](entity['name'], journal_name, True, proposal)
-                    elif isinstance(proposal, dict) and '_llm_error' in proposal:
-                        error_proposal = {
-                            'proposal_type': 'update',
-                            'entity_id': eid,
-                            'entity_kind': entity['kind'],
-                            'entity_local_id': entity['local_id'],
-                            'entity_name': entity['name'],
-                            'source_journal': journal_name,
-                            '_journal_id': journal_data['id'],
-                            '_source_journal_url': _build_journal_url(journal_data['id']),
-                            'previous_entry': entity['entry'] or '',
-                            'previous_entry_full': entity['entry'] or '',
-                            'proposed_entry': '',
-                            'change_summary': '',
-                            'relation_changes': [],
-                            'uncertain': [],
-                            'truncated': False,
-                            '_llm_error': proposal['_llm_error'],
-                            'status': 'pending',
-                        }
-                        _state.append_to_queue([error_proposal])
-                        callbacks['proposal_queued'](error_proposal)
-                        journal_entity_count += 1
-                        callbacks['llm_result'](entity['name'], journal_name, False, proposal)
-                    else:
-                        callbacks['llm_result'](entity['name'], journal_name, True, {'_no_proposal': True})
-
-                if cancelled_mid_retry:
-                    # Roll back this journal's partial proposals: nothing marks the
-                    # journal processed, so a later re-sync/retry would otherwise
-                    # duplicate everything already queued here.
-                    removed = _state.delete_pending_journal_proposals(journal_data['id'], journal_title=journal_name)
-                    if removed:
-                        print(
-                            f'[RETRY] Cancelled mid-journal; removed {removed} partial proposal(s) for {journal_name}.'
-                        )
-
-                callbacks['journal_completed'](journal_name, journal_entity_count, len(new_candidates))
-                if not cancelled_mid_retry:
+                # Delegate to the shared per-journal engine (same code path as
+                # run_ingest). Retries deliberately do NOT mark the journal
+                # processed, so a later re-sync can still pick it up.
+                result = _process_journal(
+                    journal_data,
+                    index,
+                    known_names,
+                    callbacks,
+                    tracker,
+                    cancelled_event=_sync_cancelled,
+                    label=journal_name,
+                )
+                if not result['cancelled']:
                     emitter.status_change('completed')
             except Exception as exc:
                 print(f'[RETRY ERROR] {exc}', file=sys.stderr)
