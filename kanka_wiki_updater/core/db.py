@@ -7,6 +7,7 @@ a context-manager that auto-commits on success / rolls back on exception.
 import os
 import sqlite3
 import threading
+from contextlib import suppress
 
 from . import config
 
@@ -81,6 +82,11 @@ def connect():
         with db.connect() as conn:
             conn.execute("INSERT ...")
         # committed automatically; rolled back on exception
+
+    Note: the bare connection CM above uses sqlite3's implicit transaction
+    handling and does *not* take the reserved lock.  Writers doing
+    read-modify-write cycles should prefer :func:`transaction`, which starts
+    an explicit ``BEGIN IMMEDIATE`` and serializes against other writers.
     """
     path = db_path()
     if not hasattr(_local, 'connections'):
@@ -126,7 +132,7 @@ class _connection_manager:
 def init_db():
     """Create all tables and seed the schema_version meta row."""
     os.makedirs(config.DATA_DIR, exist_ok=True)
-    with connect() as conn:
+    with transaction() as conn:
         conn.executescript(SCHEMA)
         conn.execute(
             'INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)',
@@ -136,7 +142,7 @@ def init_db():
 
 def reset_db():
     """Drop all seven tables.  Used by Phase 3's ``reset_to_first``."""
-    with connect() as conn:
+    with transaction() as conn:
         conn.execute('DROP TABLE IF EXISTS proposals')
         conn.execute('DROP TABLE IF EXISTS tree_state')
         conn.execute('DROP TABLE IF EXISTS meta')
@@ -147,11 +153,15 @@ def reset_db():
 
 
 def close_all():
-    """Close every cached connection (test hygiene)."""
+    """Close all connections cached **by the calling thread** (test hygiene).
+
+    The connection pool is thread-local, so connections cached by other,
+    still-live threads are not closed here; they are reclaimed when those
+    threads exit.  All current callers run this on the thread that opened
+    the connections.
+    """
     conns = getattr(_local, 'connections', None)
     if conns:
-        from contextlib import suppress
-
         for c in conns.values():
             with suppress(sqlite3.ProgrammingError):
                 c.close()
