@@ -86,6 +86,68 @@ except ImportError:
 
 _sync_lock = threading.Lock()
 
+# Shared entity-index cache for the apply paths (update_status / sync_proposal).
+# Rebuilding the full index (paginated get_characters + get_locations) costs
+# several paced requests and dominated batch-approve time when every proposal
+# rebuilt it. All access happens under _sync_lock (every apply/revert path
+# holds it). Staleness is bounded by ENTITY_INDEX_CACHE_TTL; reverts invalidate
+# immediately, and entities created during review are inserted into the cache
+# so later proposals resolve them as relation targets.
+ENTITY_INDEX_CACHE_TTL = 300.0
+_entity_index_cache = None  # (index_dict, name_map, built_at) or None
+
+
+def _invalidate_entity_index():
+    """Drop the shared entity-index cache (call after Kanka entity changes)."""
+    global _entity_index_cache
+    _entity_index_cache = None
+
+
+def _shared_entity_index(client):
+    """Return ``(index, name_map)``, rebuilding only when missing or stale.
+
+    The tuple form is what ``sync_engine._get_or_build_index`` accepts, so
+    ``apply_proposal`` uses it directly without a fresh build. Mutating the
+    returned ``index``/``name_map`` mutates the cache (used for insert-on-create).
+    """
+    global _entity_index_cache
+    now = time.monotonic()
+    if _entity_index_cache is None or (now - _entity_index_cache[2]) > ENTITY_INDEX_CACHE_TTL:
+        index = sync_engine.build_entity_index(client)
+        name_map = {}
+        for eid, data in index.items():
+            name_map[data['name'].strip().lower()] = eid
+        _entity_index_cache = (index, name_map, now)
+        _debug(f'built shared entity index with {len(index)} entities')
+    return _entity_index_cache[0], _entity_index_cache[1]
+
+
+def _register_created_entity(proposal, index_cache):
+    """Add a freshly created entity to the shared index cache so later
+    proposals in the same batch can resolve it as a relation target.
+
+    This is the insert-on-create mechanism that replaces per-proposal index
+    rebuilds; without it, relations pointing at entities created earlier in
+    the batch would not resolve until the cache expires.
+    """
+    index, name_map = index_cache
+    name = (proposal.get('entity_name') or '').strip()
+    if not name:
+        return
+    try:
+        eid = int(proposal.get('created_entity_id'))
+    except (TypeError, ValueError):
+        return  # no readable entity_id — nothing to register
+    index[eid] = {
+        'kind': proposal.get('created_kind') or 'character',
+        'local_id': proposal.get('created_local_id'),
+        'name': name,
+        'entry': proposal.get('draft_entry', '') or '',
+        'relations': [],
+    }
+    name_map[name.lower()] = eid
+    _debug(f'registered created entity {name!r} (eid={eid}) in shared index')
+
 
 def _revert_identity(entry):
     """Stable identity of the entity a batch entry touches: (kind, local_id).
@@ -259,7 +321,13 @@ def create_app():
         if status_value in ('approved_all', 'approved_synopsis_only'):
             with _sync_lock:
                 client = KankaClient()
-                sync_result = sync_engine.apply_proposal(client, queue[index], {})
+                index_cache = _shared_entity_index(client)
+                sync_result = sync_engine.apply_proposal(client, queue[index], index_cache)
+                # Created entities must resolve as relation targets for later
+                # proposals in the batch — register them in the shared index
+                # (even on partial failure: the entity exists in Kanka).
+                if queue[index].get('created_entity_id'):
+                    _register_created_entity(queue[index], index_cache)
             # apply_proposal mutated this dict in place (created_local_id,
             # relation_results, ...). The reload below fetches a fresh copy
             # from SQLite, so carry those mutations over — otherwise the
@@ -368,7 +436,10 @@ def create_app():
 
         with _sync_lock:
             client = KankaClient()
-            sync_result = sync_engine.apply_proposal(client, queue[index], {})
+            index_cache = _shared_entity_index(client)
+            sync_result = sync_engine.apply_proposal(client, queue[index], index_cache)
+            if queue[index].get('created_entity_id'):
+                _register_created_entity(queue[index], index_cache)
 
         result = {
             'ok': sync_result['ok'],
@@ -456,6 +527,9 @@ def create_app():
                 return jsonify({'error': f'No unreverted changes found for journal "{journal_key}"'}), 404
             client = KankaClient()
             result = revert_core.revert_journal(journal_key, client, collect=True)
+            # Reverted entities may have been deleted or rolled back — the
+            # cached index must not keep resolving them.
+            _invalidate_entity_index()
         result['warnings'] = [m for r in result['results'] for m in r['messages'] if m.startswith('!')]
         return jsonify(result)
 

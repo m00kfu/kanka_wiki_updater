@@ -282,15 +282,16 @@ def apply_proposal(client, proposal, entity_index_cache):
     errors = []
     warnings = []
 
-    # --- Build / warm cache if needed (always fresh per call) -------------
-    override_map = {}
+    # --- Build / warm cache if needed --------------------------------------
+    # An empty dict triggers a fresh index build; callers that apply several
+    # proposals in a row (review web) pass a shared (index, name_map) tuple
+    # instead, and register newly created entities in it themselves.
     if isinstance(entity_index_cache, dict):
         entity_index_cache = _get_or_build_index(client, entity_index_cache)
 
     def _resolve(name):
-        """Thin wrapper that also updates the override map for newly-created entities."""
-        result = resolve_entity(client, name, entity_index_cache)
-        return result
+        """Resolve a name to an entity_id against the (shared) entity index."""
+        return resolve_entity(client, name, entity_index_cache)
 
     # --- 1. Synopsis / new-entity creation ---------------------------------
     try:
@@ -322,8 +323,6 @@ def apply_proposal(client, proposal, entity_index_cache):
             details.append(f"Created {entity_type} '{proposal['entity_name']}'")
             if new_entity_id:
                 details.append(f' (entity_id={new_entity_id})')
-                # Make immediately available as relation target for later proposals in same batch
-                override_map[proposal['entity_name'].strip().lower()] = new_entity_id
             else:
                 errors.append(f"Created entity but couldn't read entity_id from response. Raw response: {result}")
 
@@ -358,6 +357,9 @@ def apply_proposal(client, proposal, entity_index_cache):
 
     # --- 2. Relation changes -----------------------------------------------
     rel_changes = proposal.get('relation_changes', [])
+    # Memoized get_relations results per owner entity_id, scoped to this call.
+    # Popped after any mutation so later changes on the same owner re-fetch.
+    rels_memo = {}
     if rel_changes:
         _debug(f'  relation_changes count={len(rel_changes)}')
         for i, rc in enumerate(rel_changes):
@@ -412,8 +414,12 @@ def apply_proposal(client, proposal, entity_index_cache):
                     else:
                         apply_entity_id = entity_id
 
-                    # Fetch existing relations for the entity this change applies to.
-                    existing_relations = client.get_relations(apply_entity_id)
+                    # Fetch existing relations for the entity this change applies
+                    # to. Memoized per owner within this call: R changes on the
+                    # same owner share one fetch.
+                    if apply_entity_id not in rels_memo:
+                        rels_memo[apply_entity_id] = client.get_relations(apply_entity_id)
+                    existing_relations = rels_memo[apply_entity_id]
                     _debug(f'  existing_relations ({len(existing_relations)} total) on {apply_entity_id}:')
                     for ri, er in enumerate(existing_relations):
                         rel_name = er.get('relation') if isinstance(er, dict) else getattr(er, 'relation', None)
@@ -443,6 +449,7 @@ def apply_proposal(client, proposal, entity_index_cache):
                             rid = _rel_id(existing)
                             _debug(f'    calling delete_relation eid={apply_entity_id} rid={rid}')
                             client.delete_relation(apply_entity_id, rid)
+                            rels_memo.pop(apply_entity_id, None)  # list changed
                             _record_relation_result(
                                 proposal,
                                 'deleted',
@@ -514,6 +521,7 @@ def apply_proposal(client, proposal, entity_index_cache):
                                 resp = client.create_relation(
                                     apply_entity_id, target_entity_id, rc['relation'], rc.get('attitude')
                                 )
+                                rels_memo.pop(apply_entity_id, None)  # list changed
                                 _debug(
                                     f'    create_relation response keys: '
                                     f'{list(resp.keys()) if isinstance(resp, dict) else type(resp)}'
@@ -554,6 +562,7 @@ def apply_proposal(client, proposal, entity_index_cache):
                                     relation=rc['relation'],
                                     attitude=rc.get('attitude'),
                                 )
+                                rels_memo.pop(apply_entity_id, None)  # list changed
                                 _debug('    update_relation succeeded')
                                 _record_relation_result(
                                     proposal,
