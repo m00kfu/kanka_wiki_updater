@@ -7,6 +7,7 @@ and signatures are identical to the previous JSON-based implementation so that
 ``ingest_journal.py``, ``cli/revert.py``, and the CLI never need changes.
 """
 
+import datetime as _dt
 import json
 import sqlite3
 import time
@@ -17,17 +18,20 @@ from . import db
 # Default shapes
 # ---------------------------------------------------------------------------
 
-_DEFAULT_TREE_STATE = {
-    'per_tab': {
-        'new': {'expanded': [], 'selected_id': None},
-        'reviewed': {'expanded': [], 'selected_id': None},
-        'sync': {'expanded': [], 'selected_id': None},
-    },
-}
 
+def _default_tree_state():
+    """Build a fresh default tree-state dict.
 
-def _default_queue():
-    return {'proposals': [], '_tree_state': dict(_DEFAULT_TREE_STATE)}
+    A factory (not a shared constant) so callers can mutate the result in
+    place without corrupting a module-level default for other callers.
+    """
+    return {
+        'per_tab': {
+            'new': {'expanded': [], 'selected_id': None},
+            'reviewed': {'expanded': [], 'selected_id': None},
+            'sync': {'expanded': [], 'selected_id': None},
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -66,7 +70,7 @@ def load_queue():
         proposals = [json.loads(r['payload']) for r in rows]
 
         row = conn.execute('SELECT state FROM tree_state WHERE id = 1').fetchone()
-        ts = json.loads(row['state']) if row and row['state'] else dict(_DEFAULT_TREE_STATE)
+        ts = json.loads(row['state']) if row and row['state'] else _default_tree_state()
 
     return {'proposals': proposals, '_tree_state': ts}
 
@@ -108,7 +112,7 @@ def update_queue(modifier):
                 rows = conn.execute('SELECT payload FROM proposals ORDER BY id').fetchall()
                 data = {
                     'proposals': [json.loads(r['payload']) for r in rows],
-                    '_tree_state': _DEFAULT_TREE_STATE,
+                    '_tree_state': _default_tree_state(),
                 }
                 ts_row = conn.execute('SELECT state FROM tree_state WHERE id = 1').fetchone()
                 if ts_row and ts_row['state']:
@@ -121,7 +125,11 @@ def update_queue(modifier):
                 _save_proposals(conn, data['proposals'])
                 _save_tree_state(conn, data['_tree_state'])
             return  # success — break out of retry loop
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as exc:
+            # Only retry lock contention; real SQL errors (e.g. 'no such
+            # table') can never succeed on retry and must propagate at once.
+            if 'locked' not in str(exc).lower() and 'busy' not in str(exc).lower():
+                raise
             if _attempt < _MAX_RETRIES - 1:
                 time.sleep(0.05 * (2**_attempt))  # exponential back-off
             else:
@@ -141,7 +149,7 @@ def save_queue(data, path=None):
     with db.transaction() as conn:
         # Load current tree_state if we have one
         ts_row = conn.execute('SELECT state FROM tree_state WHERE id = 1').fetchone()
-        current_ts = _DEFAULT_TREE_STATE
+        current_ts = _default_tree_state()
         if ts_row and ts_row['state']:
             current_ts = json.loads(ts_row['state'])
 
@@ -169,8 +177,6 @@ def log_applied_batch(entries):
     """Record one full batch of changes applied by a single review run."""
     if not entries:
         return
-    import datetime as _dt
-
     with db.transaction() as conn:
         run_id = _dt.datetime.now(_dt.timezone.utc).isoformat()
         conn.execute(
@@ -286,8 +292,6 @@ def record_entity_result(journal_name, entity_name, status, error_message=None, 
     during sync so the Sync tab can offer regeneration of entities the LLM
     skipped (no proposal was queued for them) — even after a page reload.
     """
-    import datetime as _dt
-
     with db.transaction() as conn:
         conn.execute(
             """INSERT INTO sync_entity_results

@@ -133,6 +133,90 @@ def test_update_queue_empty_initial(state_db):
     assert result['proposals'] == [{'new': True}]
 
 
+# ── Default tree-state isolation ───────────────────────────────────────
+
+
+def test_default_tree_state_factory_returns_fresh_nested_dicts():
+    a = state._default_tree_state()
+    b = state._default_tree_state()
+    assert a == b
+    a['per_tab']['new']['expanded'].append('x')
+    a['per_tab']['sync']['selected_id'] = 1
+    assert b['per_tab']['new']['expanded'] == []
+    assert b['per_tab']['sync']['selected_id'] is None
+
+
+def test_update_queue_modifier_does_not_corrupt_module_default(state_db):
+    # DB has no tree_state row, so update_queue starts from the default.
+    def _corrupt(data):
+        data['_tree_state']['per_tab']['new']['expanded'].append('polluted')
+
+    state.update_queue(_corrupt)
+
+    # The persisted value may contain the mutation, but a fresh default
+    # must be pristine (regression: default was assigned by reference).
+    fresh = state._default_tree_state()
+    assert fresh['per_tab']['new']['expanded'] == []
+    # And loading from the *same* DB must still work with a clean default
+    # for tabs that were never written... (tree_state row now exists, so
+    # the key check is that the factory itself is untouched).
+    fresh['per_tab']['sync']['selected_id'] = 42
+    assert state._default_tree_state()['per_tab']['sync']['selected_id'] is None
+
+
+# ── update_queue retry scoping ─────────────────────────────────────────
+
+
+def test_update_queue_does_not_retry_on_sql_error(state_db, monkeypatch):
+    calls = []
+
+    def _fake_transaction():
+        calls.append(1)
+
+        class _Boom:
+            def __enter__(self):
+                raise sqlite3.OperationalError('no such table: proposals')
+
+            def __exit__(self, *exc):
+                return False
+
+        return _Boom()
+
+    monkeypatch.setattr(db, 'transaction', _fake_transaction)
+
+    with pytest.raises(sqlite3.OperationalError, match='no such table'):
+        state.update_queue(lambda data: None)
+
+    # Non-lock errors must surface immediately — exactly one attempt.
+    assert len(calls) == 1
+
+
+def test_update_queue_retries_on_locked_error(state_db, monkeypatch):
+    calls = []
+
+    def _fake_transaction():
+        calls.append(1)
+
+        class _Locked:
+            def __enter__(self):
+                raise sqlite3.OperationalError('database is locked')
+
+            def __exit__(self, *exc):
+                return False
+
+        return _Locked()
+
+    monkeypatch.setattr(db, 'transaction', _fake_transaction)
+    monkeypatch.setattr(state, '_MAX_RETRIES', 3)
+    monkeypatch.setattr(state.time, 'sleep', lambda *_: None)
+
+    with pytest.raises(sqlite3.OperationalError, match='locked'):
+        state.update_queue(lambda data: None)
+
+    # Lock errors exhaust the retry budget before propagating.
+    assert len(calls) == 3
+
+
 # ── set_last_sync / get_last_sync ──────────────────────────────────────────
 
 
