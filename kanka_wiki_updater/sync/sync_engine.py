@@ -14,54 +14,24 @@ of ``(index_dict, name_map)`` or an empty dict to trigger a fresh build). No
 module-level globals are used.
 """
 
-import sys
 import traceback
-from pathlib import Path
 
+# Module-level imports (absolute) so tests can mock them at module level
+# (same pattern as review_web.py).
+from kanka_wiki_updater.core import config as pkg_config
 from kanka_wiki_updater.core.debug import make_debug
+from kanka_wiki_updater.core.entity_match import (
+    get_or_build_index,
+    rel_fields,
+    rel_id,
+    rel_owner,
+    rel_target,
+    resolve_entity_name,
+)
+from kanka_wiki_updater.core.kanka_client import KankaClient, KankaError, endpoint_for_kind
+from kanka_wiki_updater.sync.sync_events import PROPOSAL_TYPE_NEW_ENTITY, PROPOSAL_TYPE_UPDATE
 
 _debug = make_debug('SYNC')
-
-if __name__ == '__main__' and __package__ is None:
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-# These imports are intentionally loaded for side-effects so that tests can
-# mock them at module level (same pattern as review_web.py).  The except-
-# branch provides a fallback when the module is imported directly rather
-# than via ``python -m``.
-try:
-    from .core import config as pkg_config
-except ImportError:
-    from kanka_wiki_updater.core import config as pkg_config
-
-try:
-    from .core.kanka_client import KankaClient, KankaError, endpoint_for_kind
-except ImportError:
-    from kanka_wiki_updater.core.kanka_client import KankaClient, KankaError, endpoint_for_kind
-
-try:
-    from .sync_events import PROPOSAL_TYPE_NEW_ENTITY, PROPOSAL_TYPE_UPDATE
-except ImportError:
-    from kanka_wiki_updater.sync.sync_events import PROPOSAL_TYPE_NEW_ENTITY, PROPOSAL_TYPE_UPDATE
-
-try:
-    from .core.entity_match import (
-        get_or_build_index,
-        rel_fields,
-        rel_id,
-        rel_owner,
-        rel_target,
-        resolve_entity_name,
-    )
-except ImportError:
-    from kanka_wiki_updater.core.entity_match import (
-        get_or_build_index,
-        rel_fields,
-        rel_id,
-        rel_owner,
-        rel_target,
-        resolve_entity_name,
-    )
 
 
 def _record_relation_result(proposal, action_taken, target_id, target_name, owner_id, previous_relation):

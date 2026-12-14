@@ -39,28 +39,10 @@ import sys
 import threading
 import time
 import traceback
-from pathlib import Path
 
-# ---------------------------------------------------------------------------
-# Dynamic imports for package + direct-execution compatibility
-# ---------------------------------------------------------------------------
-
-if __name__ == '__main__' and __package__ is None:
-    _sys_path_0 = str(Path(__file__).resolve().parent.parent)
-    if _sys_path_0 not in sys.path:
-        sys.path.insert(0, _sys_path_0)
-
-try:
-    from .core import config as pkg_config
-    from .ingest_journal import run_ingest
-except ImportError:
-    from kanka_wiki_updater.core import config as pkg_config  # type: ignore[no-redef]
-    from kanka_wiki_updater.sync.ingest_journal import run_ingest  # type: ignore[import-not-found,assignment]
-
-try:
-    from .core.kanka_client import KankaClient
-except ImportError:
-    from kanka_wiki_updater.core.kanka_client import KankaClient  # type: ignore[import-not-found,assignment]
+from kanka_wiki_updater.core import config as pkg_config
+from kanka_wiki_updater.core.kanka_client import KankaClient
+from kanka_wiki_updater.sync.ingest_journal import run_ingest
 
 # ---------------------------------------------------------------------------
 # Job state (protected by _lock)
@@ -146,7 +128,7 @@ def set_entity_status(job_id, key, status, **extra):
         Additional fields (e.g. ``error_message``, ``source_journal_url``).
     """
     # Import here to avoid circular imports at module load time
-    from .sync_events import ENTITY_STATUSES
+    from kanka_wiki_updater.sync.sync_events import ENTITY_STATUSES
 
     if status not in ENTITY_STATUSES:
         raise ValueError(f'Invalid entity status {status!r}; must be one of {ENTITY_STATUSES}')

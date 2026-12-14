@@ -29,22 +29,11 @@ import contextlib
 import io
 import re
 import sys
-from pathlib import Path
 
-if __name__ == '__main__' and __package__ is None:
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-try:
-    from ..core import colors, state
-    from ..core.entity_match import rel_id, rel_target
-    from ..core.kanka_client import KankaClient, KankaError, endpoint_for_kind
-    from ..sync.sync_events import PROPOSAL_TYPE_NEW_ENTITY
-except ImportError:
-    from kanka_wiki_updater.core import colors, state
-    from kanka_wiki_updater.core.entity_match import rel_id, rel_target
-    from kanka_wiki_updater.core.kanka_client import KankaClient, KankaError, endpoint_for_kind
-    from kanka_wiki_updater.sync.sync_events import PROPOSAL_TYPE_NEW_ENTITY
-
+from kanka_wiki_updater.core import colors, state
+from kanka_wiki_updater.core.entity_match import rel_id, rel_target
+from kanka_wiki_updater.core.kanka_client import KankaClient, KankaError, endpoint_for_kind
+from kanka_wiki_updater.sync.sync_events import PROPOSAL_TYPE_NEW_ENTITY
 
 _ANSI_RE = re.compile(r'\x1b\[[0-9;]*m')
 

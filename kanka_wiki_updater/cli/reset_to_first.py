@@ -13,21 +13,13 @@ Usage:
 """
 
 import sys
-from pathlib import Path
 
-if __name__ == '__main__' and __package__ is None:
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-try:
-    from ..core import colors
-    from ..core.kanka_client import KankaClient, KankaError, endpoint_for_kind
-except ImportError:
-    from kanka_wiki_updater.core import colors
-    from kanka_wiki_updater.core.kanka_client import KankaClient, KankaError, endpoint_for_kind
+from kanka_wiki_updater.core import colors
+from kanka_wiki_updater.core.kanka_client import KankaClient, KankaError, endpoint_for_kind
 
 
 def main(dry_run: bool = False, auto_confirm: bool = False):
-    from ..core import state
+    from kanka_wiki_updater.core import state
 
     data = state.load_queue()
     queue = data['proposals']
@@ -134,7 +126,7 @@ def main(dry_run: bool = False, auto_confirm: bool = False):
 
 def _reset_state_db():
     """Truncate all tables in the local state database."""
-    from ..core import db as core_db
+    from kanka_wiki_updater.core import db as core_db
 
     core_db.reset_db()
     print(colors.green('  Local state database has been reset (all tables truncated).'))

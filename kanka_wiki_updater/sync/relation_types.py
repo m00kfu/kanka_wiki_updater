@@ -206,14 +206,9 @@ def get_inverse_label(label: str) -> str:
 
 def _data_dir():
     """Return the data directory path."""
-    try:
-        from .core import config as pkg_config
+    from kanka_wiki_updater.core import config as pkg_config
 
-        return pkg_config.DATA_DIR
-    except ImportError:
-        import kanka_wiki_updater.core.config as pkg_config  # type: ignore[import-not-found, no-redef]
-
-        return pkg_config.DATA_DIR
+    return pkg_config.DATA_DIR
 
 
 class RelationTypeTracker:
@@ -230,10 +225,8 @@ class RelationTypeTracker:
 
     def _import_db(self):
         """Lazy-import the core db module."""
-        try:
-            from ..core import db as core_db  # type: ignore[import-not-found]
-        except ImportError:
-            import kanka_wiki_updater.core.db as core_db  # type: ignore[import-not-found, no-redef]
+        from kanka_wiki_updater.core import db as core_db
+
         return core_db
 
     def _db_path(self) -> str:
@@ -246,20 +239,16 @@ class RelationTypeTracker:
         Returns a (core_db, saved_data_dir) tuple so the caller can restore it.
         """
         core_db = self._import_db()
-        try:
-            from ..core import config as pkg_config
-        except ImportError:
-            import kanka_wiki_updater.core.config as pkg_config  # type: ignore[import-not-found, no-redef]
+        from kanka_wiki_updater.core import config as pkg_config
+
         saved_data_dir = pkg_config.DATA_DIR
         pkg_config.DATA_DIR = self.data_dir
         return core_db, pkg_config, saved_data_dir
 
     def _restore_data_dir(self, config_module, saved_data_dir):
         """Restore the original DATA_DIR after a DB operation."""
-        try:
-            from ..core import db as core_db  # type: ignore[import-not-found]
-        except ImportError:
-            import kanka_wiki_updater.core.db as core_db  # type: ignore[import-not-found, no-redef]
+        from kanka_wiki_updater.core import db as core_db
+
         config_module.DATA_DIR = saved_data_dir
         core_db.close_all()
 

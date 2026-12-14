@@ -30,10 +30,6 @@ import logging
 import re
 import sys
 import time
-from pathlib import Path
-
-if __name__ == '__main__' and __package__ is None:
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kanka_wiki_updater.core import config, state
 from kanka_wiki_updater.core.debug import make_debug

@@ -12,29 +12,13 @@ All functions are pure (load/save excepted) and operate on a queue list
 returned by :func:`load_queue`.
 """
 
-from pathlib import Path
-
-# ---------------------------------------------------------------------------
-# Dynamic imports for package + direct-execution compatibility
-# ---------------------------------------------------------------------------
-
-if __name__ == '__main__' and __package__ is None:
-    _sys_path_0 = str(Path(__file__).resolve().parent.parent)
-    if _sys_path_0 not in __import__('sys').path:
-        __import__('sys').path.insert(0, _sys_path_0)
-
-
-try:
-    from ..core import state
-except ImportError:
-    from kanka_wiki_updater.core import state
-
-# ---------------------------------------------------------------------------
-# Relation type tracker (shared across queue operations)
-# ---------------------------------------------------------------------------
-
-from ..sync.relation_types import RelationTypeTracker, ensure_seeded
-from ..sync.sync_events import PROPOSAL_STATUS_APPLIED, PROPOSAL_STATUS_REJECTED, PROPOSAL_TYPE_NEW_ENTITY
+from kanka_wiki_updater.core import state
+from kanka_wiki_updater.sync.relation_types import RelationTypeTracker, ensure_seeded
+from kanka_wiki_updater.sync.sync_events import (
+    PROPOSAL_STATUS_APPLIED,
+    PROPOSAL_STATUS_REJECTED,
+    PROPOSAL_TYPE_NEW_ENTITY,
+)
 
 # Seed default relation types on first run (when persistence file is missing).
 # Wrapped in try/except so module import doesn't fail when the DB isn't

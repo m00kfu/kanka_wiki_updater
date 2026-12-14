@@ -15,79 +15,41 @@ import sys
 import threading
 import time
 from collections import deque
-from pathlib import Path
 
-from kanka_wiki_updater.core.debug import make_debug
-
-_debug = make_debug('WEB')
-
-if __name__ == '__main__' and __package__ is None:
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from flask import Flask, jsonify, render_template, request  # noqa: E402
-
-try:
-    from ..core import config as pkg_config
-    from ..core import db as _db
-    from ..core import state as _state
-except ImportError:
-    from kanka_wiki_updater.core import config as pkg_config
-    from kanka_wiki_updater.core import db as _db
-    from kanka_wiki_updater.core import state as _state
+from flask import Flask, jsonify, render_template, request
 
 # Backend modules — thin routes call these for all business logic.
-# EVENT_SYNC_* below are explicit re-exports: the SSE schema contract asserted by tests.
-try:
-    from .. import queue_manager
-    from ..cli import revert as revert_core
-    from ..core import entity_match
-    from ..sync import sync_engine, sync_orchestrator, synopsis_generator
-    from ..sync.sync_events import (
-        ENTITY_STATUSES as ENTITY_STATUSES,
-    )
-    from ..sync.sync_events import (
-        EVENT_ENTITY_PROGRESS,
-        EVENT_PROPOSAL_PUSHED,
-        EVENT_STATUS_CHANGE,
-        PROPOSAL_STATUS_PENDING,
-        PROPOSAL_TYPE_NEW_ENTITY,
-        PROPOSAL_TYPE_UPDATE,
-    )
-    from ..sync.sync_events import (
-        EVENT_SYNC_COMPLETE as EVENT_SYNC_COMPLETE,
-    )
-    from ..sync.sync_events import (
-        EVENT_SYNC_START as EVENT_SYNC_START,
-    )
-except ImportError:
-    from kanka_wiki_updater.cli import revert as revert_core
-    from kanka_wiki_updater.core import entity_match
-    from kanka_wiki_updater.review import queue_manager
-    from kanka_wiki_updater.sync import sync_engine, sync_orchestrator, synopsis_generator
-    from kanka_wiki_updater.sync.sync_events import (
-        ENTITY_STATUSES as ENTITY_STATUSES,
-    )
-    from kanka_wiki_updater.sync.sync_events import (
-        EVENT_ENTITY_PROGRESS,
-        EVENT_PROPOSAL_PUSHED,
-        EVENT_STATUS_CHANGE,
-        PROPOSAL_STATUS_PENDING,
-        PROPOSAL_TYPE_NEW_ENTITY,
-        PROPOSAL_TYPE_UPDATE,
-    )
-    from kanka_wiki_updater.sync.sync_events import (
-        EVENT_SYNC_COMPLETE as EVENT_SYNC_COMPLETE,
-    )
-    from kanka_wiki_updater.sync.sync_events import (
-        EVENT_SYNC_START as EVENT_SYNC_START,
-    )
+# EVENT_* re-exports below are the SSE schema contract asserted by tests
+# (explicit ``as`` bindings keep them importable from this module).
+# KankaClient is imported at module level so tests can mock it directly.
+from kanka_wiki_updater.cli import revert as revert_core
+from kanka_wiki_updater.core import config as pkg_config
+from kanka_wiki_updater.core import db as _db
+from kanka_wiki_updater.core import entity_match
+from kanka_wiki_updater.core import state as _state
+from kanka_wiki_updater.core.debug import make_debug
+from kanka_wiki_updater.core.kanka_client import KankaClient
+from kanka_wiki_updater.review import queue_manager
+from kanka_wiki_updater.sync import sync_engine, sync_orchestrator, synopsis_generator
+from kanka_wiki_updater.sync.sync_events import (
+    ENTITY_STATUSES as ENTITY_STATUSES,
+)
+from kanka_wiki_updater.sync.sync_events import (
+    EVENT_ENTITY_PROGRESS,
+    EVENT_PROPOSAL_PUSHED,
+    EVENT_STATUS_CHANGE,
+    PROPOSAL_STATUS_PENDING,
+    PROPOSAL_TYPE_NEW_ENTITY,
+    PROPOSAL_TYPE_UPDATE,
+)
+from kanka_wiki_updater.sync.sync_events import (
+    EVENT_SYNC_COMPLETE as EVENT_SYNC_COMPLETE,
+)
+from kanka_wiki_updater.sync.sync_events import (
+    EVENT_SYNC_START as EVENT_SYNC_START,
+)
 
-# KankaClient imported at module level so tests can mock it directly.
-# (sync_engine also imports it, but mocking review_web is more convenient.)
-try:
-    from ..core.kanka_client import KankaClient
-except ImportError:
-    from kanka_wiki_updater.core.kanka_client import KankaClient
+_debug = make_debug('WEB')
 
 _sync_lock = threading.Lock()
 
