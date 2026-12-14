@@ -98,7 +98,7 @@ Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfil
 | `core/config.py` | Loads `.env`; required: `KANKA_TOKEN`, `KANKA_CAMPAIGN_ID`. `Config` dataclass + `load_config(env)` (pure/testable); module-level constants are a compat layer computed at import. Defaults for LLM, rate limits, batch size. |
 | `core/kanka_client.py` | Thin HTTP wrapper around Kanka API v1 (characters, locations, relations, journals). Throttled requests. |
 | `core/entity_match.py` | Single home for name→id resolution: tiered `resolve_entity_name` (wiki link → exact → substring → difflib fuzzy) for apply-time, strict `exact_entity_match` for attitude/regenerate lookups; entity index building (`build_entity_index`, `build_name_map`, `get_or_build_index`) and relation accessors (`rel_target`, `rel_owner`, `rel_id`, `rel_fields`). Used by sync_engine, synopsis_generator, ingest_journal, revert, and review web. |
-| `core/mentions.py` | Entity resolution: parses `[entity:N]` wiki links + fuzzy name-match fallback for plain-text mentions. |
+| `core/mentions.py` | Entity resolution: parses `[entity:N]` wiki links + fuzzy name-match fallback for plain-text mentions. Single source of truth for entity-link kinds (`ENTITY_KINDS`/`KINDS_ALT`) — all wiki-link regexes in the codebase compose from it. |
 | `llm/client.py` | Sends prompts to OpenAI-compatible `/v1/chat/completions`. Parses JSON with `json_repair` fallback. |
 | `llm/providers.py` | Provider implementations: LM Studio, Strata, Google Gemini, OpenCode Zen. Re-exports `chat_json()`. |
 | `sync/ingest_journal.py` | **Ingest core:** entity index → fetch journals → identify entities → LLM per entity → queue proposals. Idempotent via processed-journal tracking. |

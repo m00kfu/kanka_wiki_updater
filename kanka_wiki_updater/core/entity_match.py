@@ -23,6 +23,8 @@ import os
 import re
 import sys
 
+from kanka_wiki_updater.core.mentions import KINDS_ALT
+
 _DEBUG = bool(os.environ.get('KANKA_DEBUG'))
 
 
@@ -142,9 +144,7 @@ def get_or_build_index(client, entity_index_cache):
 # Name resolution
 # ---------------------------------------------------------------------------
 
-_WIKI_LINK_RE = re.compile(
-    r'\[(?:entity|character|location|organisation|monster|deity|background|class|subrace|race):(\d+)',
-)
+_WIKI_LINK_RE = re.compile(rf'\[(?:{KINDS_ALT}):(\d+)')
 
 
 def resolve_entity_name(client, name, entity_index_cache):

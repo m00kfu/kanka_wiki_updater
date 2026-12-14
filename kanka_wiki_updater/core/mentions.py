@@ -11,15 +11,26 @@ import html
 import re
 from difflib import SequenceMatcher
 
-MENTION_RE = re.compile(
-    r'\[(?:entity|character|location|organisation|monster|deity|background|class|subrace|race):(\d+)'
+# Single source of truth for the entity kinds Kanka uses in wiki-link syntax
+# ([character:123|Name], [entity:456], ...). All wiki-link regexes in the
+# codebase are composed from ENTITY_KINDS -- adding a kind here updates them all.
+ENTITY_KINDS = (
+    'entity',
+    'character',
+    'location',
+    'organisation',
+    'monster',
+    'deity',
+    'background',
+    'class',
+    'subrace',
+    'race',
 )
-MENTION_DISPLAY_RE = re.compile(
-    r'(\[(?:entity|character|location|organisation|monster|deity|background|class|subrace|race):\d+)\|[^\]]*\]'
-)
-LINK_SPAN_RE = re.compile(
-    r'\[(?:entity|character|location|organisation|monster|deity|background|class|subrace|race):\d+(?:\|[^\]]*)?\]'
-)
+KINDS_ALT = '|'.join(ENTITY_KINDS)  # raw alternation fragment for regex composition
+
+MENTION_RE = re.compile(rf'\[(?:{KINDS_ALT}):(\d+)')
+MENTION_DISPLAY_RE = re.compile(rf'(\[(?:{KINDS_ALT}):\d+)\|[^\]]*\]')
+LINK_SPAN_RE = re.compile(rf'\[(?:{KINDS_ALT}):\d+(?:\|[^\]]*)?\]')
 JOURNAL_LINK_RE = re.compile(r'\[journal:\d+(?:\|[^\]]*)?\]')
 TAG_RE = re.compile(r'<[^>]+>')
 BLOCK_TAGS_RE = re.compile(r'<\s*(p|div)\b[^>]*>|</(?:p|div)\s*>', re.IGNORECASE)

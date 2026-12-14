@@ -1,7 +1,11 @@
 """Tests for entity resolution in session notes."""
 
 from kanka_wiki_updater.core.mentions import (
+    ENTITY_KINDS,
     JOURNAL_LINK_RE,
+    LINK_SPAN_RE,
+    MENTION_DISPLAY_RE,
+    MENTION_RE,
     add_missing_entity_tags,
     auto_link_entry,
     find_unlinked_mentions,
@@ -292,3 +296,37 @@ def test_add_missing_entity_tags_none_input():
     result_text, details = add_missing_entity_tags(None, {})
     assert result_text == ''
     assert details == []
+
+
+def test_entity_kinds_are_regex_safe():
+    # KINDS_ALT is interpolated raw into every wiki-link regex; a regex
+    # metacharacter in a kind name would silently change matching semantics.
+    import re
+
+    for kind in ENTITY_KINDS:
+        assert re.fullmatch(r'[a-z]+', kind), f'unsafe kind name: {kind!r}'
+
+
+def test_all_wiki_link_regexes_cover_every_entity_kind():
+    # Divergence guard (review finding M4): every wiki-link regex in the
+    # codebase is composed from ENTITY_KINDS, so they must all agree on
+    # which kinds they accept. If a new kind is added to ENTITY_KINDS and
+    # any regex still hardcodes the old alternation, this test fails.
+    from kanka_wiki_updater.core.entity_match import _WIKI_LINK_RE
+    from kanka_wiki_updater.sync.synopsis_generator import _ENTITY_LINK_ID_ONLY_RE
+
+    for kind in ENTITY_KINDS:
+        bare = f'[{kind}:123]'
+        display = f'[{kind}:123|Some Name]'
+        # ID-extracting regexes match both bare and display forms.
+        assert MENTION_RE.search(bare), kind
+        assert MENTION_RE.search(display), kind
+        assert _WIKI_LINK_RE.search(bare), kind
+        assert _WIKI_LINK_RE.search(display), kind
+        # Display-aware regexes match both forms.
+        assert MENTION_DISPLAY_RE.search(display), kind
+        assert LINK_SPAN_RE.search(bare), kind
+        assert LINK_SPAN_RE.search(display), kind
+        # ID-only contract: matches the bare form, NOT links with display text.
+        assert _ENTITY_LINK_ID_ONLY_RE.search(bare), kind
+        assert not _ENTITY_LINK_ID_ONLY_RE.search(display), kind

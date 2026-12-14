@@ -39,6 +39,7 @@ from kanka_wiki_updater.core.entity_match import (
 )
 from kanka_wiki_updater.core.mentions import (
     JOURNAL_LINK_RE,
+    KINDS_ALT,
     normalize_text,
     strip_html,
 )
@@ -169,9 +170,7 @@ _REVIEWER_OVERRIDE_NOTE_NO_SYNOPSIS = (
 # Matches ID-only entity links like [character:9851063] (no |Display text).
 # Links that already carry display text do NOT match, because the regex
 # requires ']' immediately after the digits.
-_ENTITY_LINK_ID_ONLY_RE = re.compile(
-    r'\[(entity|character|location|organisation|monster|deity|background|class|subrace|race):(\d+)\]'
-)
+_ENTITY_LINK_ID_ONLY_RE = re.compile(rf'\[({KINDS_ALT}):(\d+)\]')
 
 
 def _resolve_entity_links(text, index):
