@@ -2,8 +2,10 @@
 
 Defines the contract between any frontend (web, TUI, CLI) and
 ``ingest_journal.run_ingest()``: the SSE event type constants used by the web
-UI, the accepted entity-progress statuses, and the callback signatures that
-``run_ingest`` emits.  Importable standalone — no Flask or web dependencies.
+UI, the accepted entity-progress statuses, the proposal kind/status constants
+shared by the sync pipeline, review layer, and CLI, and the callback
+signatures that ``run_ingest`` emits.  Importable standalone — no Flask or
+web dependencies.
 
 Usage
 -----
@@ -107,3 +109,20 @@ EVENT_SYNC_COMPLETE = 'sync_complete'
 
 # Accepted entity progress statuses
 ENTITY_STATUSES = ('pending', 'processing', 'done', 'skipped', 'error')
+
+# ── Proposal contract constants ─────────────────────────────────────────────
+# Proposal kinds (the ``proposal_type`` field).  Written by ingest_journal and
+# synopsis_generator, branched on by sync_engine / queue_manager / revert, and
+# sent to the web UI as the ``type`` field of ``proposal_pushed`` payloads.
+PROPOSAL_TYPE_UPDATE = 'update'
+PROPOSAL_TYPE_NEW_ENTITY = 'new_entity'
+PROPOSAL_TYPES = (PROPOSAL_TYPE_UPDATE, PROPOSAL_TYPE_NEW_ENTITY)
+
+# Proposal statuses (the ``status`` field of a queued proposal).
+# NOTE: distinct from ENTITY_STATUSES above — both contain 'pending', but that
+# tuple tracks per-entity sync progress, while these track a proposal's
+# lifecycle in the review queue.
+PROPOSAL_STATUS_PENDING = 'pending'
+PROPOSAL_STATUS_APPLIED = 'applied'
+PROPOSAL_STATUS_REJECTED = 'rejected'
+PROPOSAL_STATUSES = (PROPOSAL_STATUS_PENDING, PROPOSAL_STATUS_APPLIED, PROPOSAL_STATUS_REJECTED)

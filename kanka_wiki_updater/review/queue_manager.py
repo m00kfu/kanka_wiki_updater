@@ -34,6 +34,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 from ..sync.relation_types import RelationTypeTracker, ensure_seeded
+from ..sync.sync_events import PROPOSAL_STATUS_APPLIED, PROPOSAL_STATUS_REJECTED, PROPOSAL_TYPE_NEW_ENTITY
 
 # Seed default relation types on first run (when persistence file is missing).
 # Wrapped in try/except so module import doesn't fail when the DB isn't
@@ -127,7 +128,7 @@ def edit_proposal_text(queue, index, text, proposal_type):
     IndexError
         If *index* is out of range (same as bare dict access).
     """
-    if proposal_type == 'new_entity':
+    if proposal_type == PROPOSAL_TYPE_NEW_ENTITY:
         queue[index]['draft_entry'] = text
     else:
         queue[index]['proposed_entry'] = text
@@ -155,7 +156,7 @@ def update_status(queue, index, status_value):
     if status_value not in valid:
         return None
 
-    queue[index]['status'] = 'applied' if status_value != 'rejected' else 'rejected'
+    queue[index]['status'] = PROPOSAL_STATUS_APPLIED if status_value != 'rejected' else PROPOSAL_STATUS_REJECTED
     return queue[index]['status']
 
 

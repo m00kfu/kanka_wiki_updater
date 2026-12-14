@@ -38,10 +38,12 @@ try:
     from ..core import colors, state
     from ..core.entity_match import rel_id, rel_target
     from ..core.kanka_client import KankaClient
+    from ..sync.sync_events import PROPOSAL_TYPE_NEW_ENTITY
 except ImportError:
     from kanka_wiki_updater.core import colors, state
     from kanka_wiki_updater.core.entity_match import rel_id, rel_target
     from kanka_wiki_updater.core.kanka_client import KankaClient
+    from kanka_wiki_updater.sync.sync_events import PROPOSAL_TYPE_NEW_ENTITY
 
 
 _ANSI_RE = re.compile(r'\x1b\[[0-9;]*m')
@@ -131,7 +133,7 @@ def collect_journal_batches(journal_key=None):
 def _revert_entry(entry, client):
     """Revert one batch entry (new-entity creation or update); prints progress."""
     print('\n' + colors.dim('-' * 70))
-    if entry.get('proposal_type') == 'new_entity':
+    if entry.get('proposal_type') == PROPOSAL_TYPE_NEW_ENTITY:
         revert_new_entity_entry(entry, client)
     else:
         revert_update_entry(entry, client)
@@ -366,8 +368,8 @@ def main(journal=None):
         return
 
     entries = batch['entries']
-    new_entity_entries = [e for e in entries if e.get('proposal_type') == 'new_entity']
-    update_entries = [e for e in entries if e.get('proposal_type') != 'new_entity']
+    new_entity_entries = [e for e in entries if e.get('proposal_type') == PROPOSAL_TYPE_NEW_ENTITY]
+    update_entries = [e for e in entries if e.get('proposal_type') != PROPOSAL_TYPE_NEW_ENTITY]
 
     print(colors.bold(f'Last review run ({batch["run_id"]}) applied {len(entries)} change(s):'))
     for e in update_entries:
@@ -388,7 +390,7 @@ def main(journal=None):
     for entry in reversed(entries):
         print('\n' + colors.dim('-' * 70))
         try:
-            if entry.get('proposal_type') == 'new_entity':
+            if entry.get('proposal_type') == PROPOSAL_TYPE_NEW_ENTITY:
                 revert_new_entity_entry(entry, client)
             else:
                 revert_update_entry(entry, client)
@@ -423,7 +425,7 @@ def _main_journal(journal_key):
         )
     )
     for entry in reversed(group['entries']):
-        if entry.get('proposal_type') == 'new_entity':
+        if entry.get('proposal_type') == PROPOSAL_TYPE_NEW_ENTITY:
             print(
                 f'  - new {entry.get("created_kind") or entry.get("suggested_type") or "?"}: {entry.get("entity_name")}'
             )

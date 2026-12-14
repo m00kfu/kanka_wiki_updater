@@ -53,6 +53,9 @@ try:
         EVENT_ENTITY_PROGRESS,
         EVENT_PROPOSAL_PUSHED,
         EVENT_STATUS_CHANGE,
+        PROPOSAL_STATUS_PENDING,
+        PROPOSAL_TYPE_NEW_ENTITY,
+        PROPOSAL_TYPE_UPDATE,
     )
     from ..sync.sync_events import (
         EVENT_SYNC_COMPLETE as EVENT_SYNC_COMPLETE,
@@ -72,6 +75,9 @@ except ImportError:
         EVENT_ENTITY_PROGRESS,
         EVENT_PROPOSAL_PUSHED,
         EVENT_STATUS_CHANGE,
+        PROPOSAL_STATUS_PENDING,
+        PROPOSAL_TYPE_NEW_ENTITY,
+        PROPOSAL_TYPE_UPDATE,
     )
     from kanka_wiki_updater.sync.sync_events import (
         EVENT_SYNC_COMPLETE as EVENT_SYNC_COMPLETE,
@@ -577,7 +583,7 @@ def create_app():
             return jsonify({'error': 'Proposal not found'}), 404
 
         proposal = queue[index]
-        ptype = proposal.get('proposal_type', 'update')
+        ptype = proposal.get('proposal_type', PROPOSAL_TYPE_UPDATE)
         if _DEBUG:
             _debug(
                 'regenerate #{} type={} truncated={} entity_id={} journal_id={} source_journal={}'.format(
@@ -624,7 +630,7 @@ def create_app():
         # guard would block the regenerated proposal and the UI would keep
         # showing the error banner.
         queue[index].pop('_llm_error', None)
-        if ptype == 'new_entity':
+        if ptype == PROPOSAL_TYPE_NEW_ENTITY:
             queue[index]['draft_entry'] = result['proposed_entry']
             queue[index]['reason'] = result.get('change_summary', '')
             queue[index]['uncertain'] = result.get('uncertain', [])
@@ -731,11 +737,11 @@ def create_app():
         def on_proposal_queued(proposal):
             emitter.proposal_pushed(
                 {
-                    'type': proposal.get('proposal_type', 'update'),
+                    'type': proposal.get('proposal_type', PROPOSAL_TYPE_UPDATE),
                     'name': proposal.get('entity_name', ''),
                     'kind': proposal.get('entity_kind', ''),
                     'suggested_type': proposal.get('suggested_type', ''),
-                    'status': 'pending',
+                    'status': PROPOSAL_STATUS_PENDING,
                     'journal': proposal.get('source_journal', ''),
                 }
             )
@@ -750,11 +756,11 @@ def create_app():
             )
             emitter.proposal_pushed(
                 {
-                    'type': suggestion.get('proposal_type', 'new_entity'),
+                    'type': suggestion.get('proposal_type', PROPOSAL_TYPE_NEW_ENTITY),
                     'name': suggestion.get('entity_name', ''),
                     'kind': suggestion.get('entity_kind', ''),
                     'suggested_type': suggestion.get('suggested_type', ''),
-                    'status': 'pending',
+                    'status': PROPOSAL_STATUS_PENDING,
                     'journal': journal_name,
                 }
             )
@@ -999,11 +1005,11 @@ def create_app():
         def on_proposal_queued(proposal):
             emitter.proposal_pushed(
                 {
-                    'type': proposal.get('proposal_type', 'update'),
+                    'type': proposal.get('proposal_type', PROPOSAL_TYPE_UPDATE),
                     'name': proposal.get('entity_name', ''),
                     'kind': proposal.get('entity_kind', ''),
                     'suggested_type': proposal.get('suggested_type', ''),
-                    'status': 'pending',
+                    'status': PROPOSAL_STATUS_PENDING,
                     'journal': journal_name,
                 }
             )
@@ -1014,11 +1020,11 @@ def create_app():
             )
             emitter.proposal_pushed(
                 {
-                    'type': suggestion.get('proposal_type', 'new_entity'),
+                    'type': suggestion.get('proposal_type', PROPOSAL_TYPE_NEW_ENTITY),
                     'name': suggestion.get('entity_name', ''),
                     'kind': suggestion.get('entity_kind', ''),
                     'suggested_type': suggestion.get('suggested_type', ''),
-                    'status': 'pending',
+                    'status': PROPOSAL_STATUS_PENDING,
                     'journal': jn,
                 }
             )

@@ -249,3 +249,15 @@ OPENCODE_MODEL = _config.opencode_model
 JOURNAL_BATCH_LIMIT = _config.journal_batch_limit
 GENERATE_RELATIONS = _config.generate_relations
 DATA_DIR = str(_config.data_dir)
+
+
+def active_max_tokens() -> int:
+    """Return the default ``max_tokens`` for the currently configured provider.
+
+    Gemini has its own cap (``GEMINI_MAX_TOKENS``); every other provider
+    shares ``LLM_MAX_TOKENS``.  Single home for the provider→token-cap branch
+    so pipeline code (e.g. synopsis regeneration) doesn't need to know
+    provider internals.  Reads the module-level constants above, so tests can
+    monkeypatch them.
+    """
+    return GEMINI_MAX_TOKENS if LLM_PROVIDER == 'gemini' else LLM_MAX_TOKENS

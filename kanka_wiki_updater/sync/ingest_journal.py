@@ -47,7 +47,13 @@ from kanka_wiki_updater.core.mentions import (
 )
 from kanka_wiki_updater.core.text_utils import looks_truncated
 from kanka_wiki_updater.sync.relation_types import RelationTypeTracker
-from kanka_wiki_updater.sync.sync_events import default_callbacks, merge_callbacks
+from kanka_wiki_updater.sync.sync_events import (
+    PROPOSAL_STATUS_PENDING,
+    PROPOSAL_TYPE_NEW_ENTITY,
+    PROPOSAL_TYPE_UPDATE,
+    default_callbacks,
+    merge_callbacks,
+)
 from kanka_wiki_updater.sync.synopsis_generator import (
     NEW_ENTITY_SYSTEM_PROMPT,
     NEW_ENTITY_USER_PROMPT_TEMPLATE,
@@ -166,7 +172,7 @@ def propose_new_entities(journal, known_names):
         journal_id = getattr(journal, 'id', None) or (journal.get('id') if isinstance(journal, dict) else None)
         proposals.append(
             {
-                'proposal_type': 'new_entity',
+                'proposal_type': PROPOSAL_TYPE_NEW_ENTITY,
                 'entity_name': name,
                 'suggested_type': suggested_type,
                 'draft_entry': candidate.get('draft_entry', ''),
@@ -175,7 +181,7 @@ def propose_new_entities(journal, known_names):
                 '_journal_id': journal_id,
                 '_source_journal_url': _build_journal_url(journal_id) if journal_id else None,
                 'truncated': is_truncated,
-                'status': 'pending',
+                'status': PROPOSAL_STATUS_PENDING,
             }
         )
         known_lower.add(name.lower())
@@ -291,7 +297,7 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
                 # can retry it (regenerate) from the review UI instead of needing
                 # to re-run the entire sync pipeline.
                 error_proposal = {
-                    'proposal_type': 'update',
+                    'proposal_type': PROPOSAL_TYPE_UPDATE,
                     'entity_id': eid,
                     'entity_kind': entity['kind'],
                     'entity_local_id': entity['local_id'],
@@ -307,7 +313,7 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
                     'uncertain': [],
                     'truncated': False,
                     '_llm_error': proposal['_llm_error'],
-                    'status': 'pending',
+                    'status': PROPOSAL_STATUS_PENDING,
                 }
                 state.append_to_queue([error_proposal])
                 journal_entity_count += 1

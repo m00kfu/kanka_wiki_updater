@@ -49,6 +49,24 @@ from kanka_wiki_updater.core.prompts import (
 )
 from kanka_wiki_updater.core.text_utils import looks_truncated
 from kanka_wiki_updater.llm.client import LLMError, chat_json
+from kanka_wiki_updater.sync.sync_events import (
+    PROPOSAL_STATUS_PENDING,
+    PROPOSAL_TYPE_NEW_ENTITY,
+    PROPOSAL_TYPE_UPDATE,
+    PROPOSAL_TYPES,
+)
+
+# ---------------------------------------------------------------------------
+# Tunable thresholds (audit L3).  Deliberately NOT unified with the fuzzy
+# ratios in core/entity_match.py or core/mentions.py — different domains,
+# tuned separately; changing one must not silently change another.
+# ---------------------------------------------------------------------------
+
+JOURNAL_NAME_MAX_LENGTH = 120  # journal "names" longer than this are entry-body pastes, not names
+INFO_LOSS_THRESHOLD = 0.65  # new text < 65% of previous length → flag as potentially truncated
+KNOWN_NAME_SHORT_THRESHOLD = 4  # skip substring/fuzzy known-name checks for shorter names
+KNOWN_NAME_FUZZY_RATIO = 0.65  # first-word fuzzy-match ratio for known-name dedup
+REGEN_TOKEN_MULTIPLIER = 2  # regeneration calls get 2x the normal token budget
 
 # ---------------------------------------------------------------------------
 # Journal text annotation
@@ -231,7 +249,8 @@ def _build_prompts(entity_id, entity, journal, index, display_name_map=None, kno
     # Kanka can return empty strings, whitespace-only values, or (rarely)
     # large chunks of the entry body as "name".  Fall back to a short session
     # reference when the name looks suspicious.
-    display_name = f'Session {_journal_ref}' if not raw_name.strip() or len(raw_name) > 120 else raw_name
+    _name_suspicious = not raw_name.strip() or len(raw_name) > JOURNAL_NAME_MAX_LENGTH
+    display_name = f'Session {_journal_ref}' if _name_suspicious else raw_name
     session_text = _annotate_journals(clean_raw_text, _journal_ref, display_name=display_name)
 
     # Build a map so post-processing can re-inject <i> tags if the LLM
@@ -571,8 +590,7 @@ def _detect_info_loss(proposed_text: str, entity: dict) -> tuple[str, bool]:
     _prev_stripped = JOURNAL_LINK_RE.sub('', _prev_raw)
     previous_text = _prev_stripped if _prev_stripped.strip() else _prev_raw
 
-    _info_loss_threshold = 0.65  # flag if new text < 65% of old text length
-    is_potentially_truncated = len(proposed_text) < _info_loss_threshold * len(previous_text)
+    is_potentially_truncated = len(proposed_text) < INFO_LOSS_THRESHOLD * len(previous_text)
     return previous_text, is_potentially_truncated
 
 
@@ -754,7 +772,7 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, 
         validated_rels = []
 
     return {
-        'proposal_type': 'update',
+        'proposal_type': PROPOSAL_TYPE_UPDATE,
         'entity_id': entity_id,
         'entity_kind': entity['kind'],
         'entity_local_id': entity['local_id'],
@@ -773,7 +791,7 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, 
         'uncertain': synopsis_result.get('uncertain', []),
         'truncated': truncated,
         '_info_loss_warning': info_loss_warning,
-        'status': 'pending',
+        'status': PROPOSAL_STATUS_PENDING,
     }
 
 
@@ -795,8 +813,6 @@ def _is_known_entity(name: str, known_names: list[str]) -> bool:
     if name.lower().strip() in lower_known:
         return True
 
-    SHORT_THRESHOLD = 4  # skip substring/fuzzy for very short names
-
     def _accent_strip(text: str) -> str:
         return unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode()
 
@@ -812,14 +828,14 @@ def _is_known_entity(name: str, known_names: list[str]) -> bool:
             continue
 
         # --- substring checks --------------------------------------------
-        if len(name) >= SHORT_THRESHOLD and known_lower.find(suggestion_lower) != -1:
+        if len(name) >= KNOWN_NAME_SHORT_THRESHOLD and known_lower.find(suggestion_lower) != -1:
             return True  # suggestion is a substring of a known name
 
-        if len(known_stripped) >= SHORT_THRESHOLD and suggestion_lower.find(known_lower) != -1:
+        if len(known_stripped) >= KNOWN_NAME_SHORT_THRESHOLD and suggestion_lower.find(known_lower) != -1:
             return True  # known name is a substring of the suggestion
 
         # --- fuzzy first-word match --------------------------------------
-        if len(name) < SHORT_THRESHOLD:
+        if len(name) < KNOWN_NAME_SHORT_THRESHOLD:
             continue  # skip for short names to avoid false positives
 
         sugg_first = suggestion_normalized.split()[0] if suggestion_normalized.split() else ''
@@ -827,7 +843,7 @@ def _is_known_entity(name: str, known_names: list[str]) -> bool:
 
         if sugg_first and know_first:
             ratio = difflib.SequenceMatcher(None, sugg_first, know_first).ratio()
-            if ratio > 0.65:
+            if ratio > KNOWN_NAME_FUZZY_RATIO:
                 return True
 
     return False
@@ -868,7 +884,7 @@ def regenerate_proposal(client, proposal, force=False, relation_tracker=None):
     """
     # --- Validate proposal type -------------------------------------------
     ptype = proposal.get('proposal_type')
-    if ptype not in ('update', 'new_entity'):
+    if ptype not in PROPOSAL_TYPES:
         return {'ok': False, 'error': f'Unsupported proposal type: {ptype}'}
 
     journal_id = proposal.get('_journal_id')
@@ -890,10 +906,10 @@ def regenerate_proposal(client, proposal, force=False, relation_tracker=None):
         return {'ok': False, 'error': 'Source journal not found.'}
 
     # --- Compute 2x max_tokens for regeneration ---------------------------
-    regen_max = config.LLM_MAX_TOKENS * 2 if config.LLM_PROVIDER != 'gemini' else config.GEMINI_MAX_TOKENS * 2
+    regen_max = REGEN_TOKEN_MULTIPLIER * config.active_max_tokens()
 
     # --- Dispatch by proposal type ----------------------------------------
-    if ptype == 'new_entity':
+    if ptype == PROPOSAL_TYPE_NEW_ENTITY:
         return _regenerate_new_entity(
             client,
             proposal,

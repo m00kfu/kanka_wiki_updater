@@ -18,6 +18,10 @@ import difflib
 import os
 import sys
 
+# SequenceMatcher ratio floor for suggest_similar's fuzzy matching — labels
+# scoring below this are not offered as suggestions.
+SUGGEST_FUZZY_RATIO = 0.6
+
 # ---------------------------------------------------------------------------
 # Default relation types — seeded on first run when no persistence exists
 # ---------------------------------------------------------------------------
@@ -310,14 +314,14 @@ class RelationTypeTracker:
         return any(k.lower() == lower for k in self.known_types)
 
     def suggest_similar(self, label: str, n: int = 3) -> list[str]:
-        """Fuzzy match against known types. Returns top-N by SequenceMatcher ratio > 0.6."""
+        """Fuzzy match against known types. Returns top-N by SequenceMatcher ratio > SUGGEST_FUZZY_RATIO."""
         if not label or not self.known_types:
             return []
         needle = label.strip().lower()
         scored: list[tuple[float, str]] = []
         for k in self.known_types:
             ratio = difflib.SequenceMatcher(None, needle, k.lower()).ratio()
-            if ratio > 0.6 and k.lower() != needle:
+            if ratio > SUGGEST_FUZZY_RATIO and k.lower() != needle:
                 scored.append((ratio, k))
         scored.sort(key=lambda x: (-x[0], x[1]))
         return [s[1] for s in scored[:n]]

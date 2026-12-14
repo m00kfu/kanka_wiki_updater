@@ -13,6 +13,8 @@ import json
 import sqlite3
 import time
 
+from kanka_wiki_updater.sync.sync_events import PROPOSAL_STATUS_PENDING
+
 from . import db
 
 # ---------------------------------------------------------------------------
@@ -188,7 +190,7 @@ def delete_pending_journal_proposals(journal_id, journal_title=None):
             matches = (jid is not None and journal_id is not None and str(jid) == str(journal_id)) or (
                 jid is None and journal_title is not None and p.get('source_journal') == journal_title
             )
-            if matches and p.get('status') == 'pending':
+            if matches and p.get('status') == PROPOSAL_STATUS_PENDING:
                 removed += 1
             else:
                 kept.append(p)

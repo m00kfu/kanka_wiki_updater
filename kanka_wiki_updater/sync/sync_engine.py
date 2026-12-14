@@ -44,6 +44,11 @@ except ImportError:
     from kanka_wiki_updater.core.kanka_client import KankaClient
 
 try:
+    from .sync_events import PROPOSAL_TYPE_NEW_ENTITY, PROPOSAL_TYPE_UPDATE
+except ImportError:
+    from kanka_wiki_updater.sync.sync_events import PROPOSAL_TYPE_NEW_ENTITY, PROPOSAL_TYPE_UPDATE
+
+try:
     from .core.entity_match import (
         get_or_build_index,
         rel_fields,
@@ -119,7 +124,7 @@ def _apply_synopsis(client, proposal):
     ename = proposal.get('entity_name', '?')
 
     try:
-        if ptype == 'new_entity':
+        if ptype == PROPOSAL_TYPE_NEW_ENTITY:
             _debug(f'  creating new_entity: suggested_type={proposal.get("suggested_type")!r}')
 
             # --- Guard: never recreate an entity a previous attempt already created.
@@ -173,7 +178,7 @@ def _apply_synopsis(client, proposal):
                         f"Created entity but couldn't read entity_id from response. Raw response: {result_data}"
                     )
 
-        elif ptype == 'update':
+        elif ptype == PROPOSAL_TYPE_UPDATE:
             kind_param = _KIND_PARAM_MAP.get(proposal['entity_kind'])
             if kind_param is None:
                 result['status'] = 'error'
@@ -207,7 +212,7 @@ def _resolve_relation_entity_id(client, proposal, resolve):
       skipped; this replaces the old ``'entity_id' in locals()`` check and the
       string-matched "fatal errors" gate).
     """
-    if proposal.get('proposal_type') == 'new_entity':
+    if proposal.get('proposal_type') == PROPOSAL_TYPE_NEW_ENTITY:
         entity_id_str = str(proposal.get('created_entity_id', ''))
         _debug(f'  new_entity: created_entity_id_raw={entity_id_str!r}')
         if entity_id_str.isdigit():
@@ -570,7 +575,7 @@ def apply_proposal(client, proposal, entity_index_cache, apply_relations=True):
     # an ``_llm_error`` flag).  Applying one would PATCH the empty string and
     # wipe the live synopsis on Kanka.  Reject before any API call so every
     # caller (review web status/sync routes, CLI) is covered.
-    if proposal.get('proposal_type') == 'update':
+    if proposal.get('proposal_type') == PROPOSAL_TYPE_UPDATE:
         if proposal.get('_llm_error'):
             reason = f'the LLM call failed ({proposal["_llm_error"]})'
         elif not (proposal.get('proposed_entry') or '').strip():

@@ -27,6 +27,13 @@ from kanka_wiki_updater.core.mentions import KINDS_ALT
 
 _DEBUG = bool(os.environ.get('KANKA_DEBUG'))
 
+# Name-matching tunables for resolve_entity_name's tiered strategy.
+# Deliberately NOT shared with mentions.py's fuzzy thresholds (0.84/0.7) or
+# the relation-type/known-name ratios — different domains, tuned separately.
+SUBSTRING_MIN_LENGTH = 5  # min needle length for the substring fallback (avoids matching short words like "orders")
+FUZZY_MATCH_CUTOFF = 0.8  # difflib.get_close_matches ratio floor for the fuzzy fallback
+FUZZY_MAX_CANDIDATES = 5  # n passed to difflib.get_close_matches
+
 
 def _debug(*args):
     if _DEBUG:
@@ -197,14 +204,14 @@ def resolve_entity_name(client, name, entity_index_cache):
         return eid
 
     # Substring fallback (case-insensitive)
-    # Require at least 5 chars to avoid matching short words like "orders"
-    # against unrelated names. For multi-word needles all words must appear
-    # in order inside the candidate.
+    # Require at least SUBSTRING_MIN_LENGTH chars to avoid matching short words
+    # like "orders" against unrelated names. For multi-word needles all words
+    # must appear in order inside the candidate.
     needle_words = needle.split()
     candidates = []
     for data in index.values():
         lower_name = data['name'].lower()
-        if len(needle) < 5:
+        if len(needle) < SUBSTRING_MIN_LENGTH:
             continue
         if needle not in lower_name:
             continue
@@ -236,7 +243,9 @@ def resolve_entity_name(client, name, entity_index_cache):
 
     # Fuzzy fallback — try Levenshtein distance via difflib (raised cutoff)
     entity_names = list(index.values())
-    matches = difflib.get_close_matches(needle, [d['name'].lower() for d in entity_names], n=5, cutoff=0.8)
+    matches = difflib.get_close_matches(
+        needle, [d['name'].lower() for d in entity_names], n=FUZZY_MAX_CANDIDATES, cutoff=FUZZY_MATCH_CUTOFF
+    )
     _debug(f'    difflib candidates: {[d["name"] for d in entity_names[:10]]}')
     if matches:
         _debug(f"    fuzzy match candidates for '{name}': {matches[:3]}")

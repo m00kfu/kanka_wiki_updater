@@ -78,7 +78,7 @@ kanka_wiki_updater/
 │   ├── sync_engine.py      # Apply proposals to Kanka: create/update/delete entities & relations
 │   ├── sync_orchestrator.py# Job lifecycle: start/cancel/status with per-entity progress
 │   ├── synopsis_generator.py # LLM-driven synopsis generation (used by ingest + review_web)
-│   ├── sync_events.py      # Event constants + IngestCallbacks callback contract (validated merge)
+│   ├── sync_events.py      # SSE event constants + proposal kind/status constants + IngestCallbacks contract (validated merge)
 │   ├── default_attitudes.py  # Starting attitude values per relation type (guideline for LLM prompts)
 │   └── relation_types.py       # Track known relation types, fuzzy matching, symmetric/inverse mappings
 ├── review/                 # Review & queue management
