@@ -43,6 +43,7 @@ if __name__ == '__main__' and __package__ is None:
 try:
     from ..sync.relation_types import RelationTypeTracker
     from .core import config, state
+    from .core.entity_match import build_entity_index
     from .core.kanka_client import KankaClient
     from .core.mentions import (
         MENTION_DISPLAY_RE,
@@ -56,13 +57,13 @@ try:
         _annotate_journals,  # noqa: F401 -- kept for potential external callers
         _build_journal_url,
         _is_known_entity,
-        build_entity_index,
         chat_json,
         propose_update,
         relation_summary,
     )
 except ImportError:
     from kanka_wiki_updater.core import config, state
+    from kanka_wiki_updater.core.entity_match import build_entity_index
     from kanka_wiki_updater.core.kanka_client import KankaClient
     from kanka_wiki_updater.core.mentions import (
         MENTION_DISPLAY_RE,
@@ -76,7 +77,6 @@ except ImportError:
         NEW_ENTITY_USER_PROMPT_TEMPLATE,
         _build_journal_url,
         _is_known_entity,
-        build_entity_index,
         chat_json,
         propose_update,
         relation_summary,

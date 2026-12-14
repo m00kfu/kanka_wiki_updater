@@ -25,7 +25,7 @@ class TestSynopsisOnlySkipsRelations:
             umock.patch.object(rw, '_entity_index_cache', None),
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             umock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
             ),
         ):
@@ -62,7 +62,7 @@ class TestSynopsisOnlySkipsRelations:
             umock.patch.object(rw, '_entity_index_cache', None),
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             umock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {
                     42: {'name': 'Kael Ironfist'},
                     99: {'name': 'Vexara the Veiled'},

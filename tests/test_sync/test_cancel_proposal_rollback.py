@@ -189,7 +189,7 @@ def test_retry_thread_cancel_rolls_back_partial_proposals(state_db, app_with_que
 
     with (
         umock.patch.object(rw, 'KankaClient', return_value=mock_client),
-        umock.patch.object(ij, 'build_entity_index', return_value=dict(two_entity_index)),
+        umock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value=dict(two_entity_index)),
         umock.patch.object(ij, 'find_mentioned_entities', return_value=[42, 99]),
         umock.patch.object(ij, 'propose_new_entities', return_value=[]),
         umock.patch.object(ij, 'propose_update', side_effect=propose_then_cancel),

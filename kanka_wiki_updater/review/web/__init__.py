@@ -43,6 +43,7 @@ except ImportError:
 try:
     from .. import queue_manager
     from ..cli import revert as revert_core
+    from ..core import entity_match
     from ..sync import sync_engine, sync_orchestrator, synopsis_generator
     from ..sync.sync_events import (
         ENTITY_STATUSES,
@@ -60,6 +61,7 @@ try:
     _start_sync = sync_orchestrator.start_sync
 except ImportError:
     from kanka_wiki_updater.cli import revert as revert_core
+    from kanka_wiki_updater.core import entity_match
     from kanka_wiki_updater.review import queue_manager
     from kanka_wiki_updater.sync import sync_engine, sync_orchestrator, synopsis_generator
     from kanka_wiki_updater.sync.sync_events import (
@@ -87,7 +89,7 @@ except ImportError:
 _sync_lock = threading.Lock()
 
 # Shared entity-index cache for the apply paths (update_status / sync_proposal).
-# Rebuilding the full index (paginated get_characters + get_locations) costs
+# Rebuilding the full index (paginated fetches across all four entity kinds) costs
 # several paced requests and dominated batch-approve time when every proposal
 # rebuilt it. All access happens under _sync_lock (every apply/revert path
 # holds it). Staleness is bounded by ENTITY_INDEX_CACHE_TTL; reverts invalidate
@@ -106,17 +108,15 @@ def _invalidate_entity_index():
 def _shared_entity_index(client):
     """Return ``(index, name_map)``, rebuilding only when missing or stale.
 
-    The tuple form is what ``sync_engine._get_or_build_index`` accepts, so
-    ``apply_proposal`` uses it directly without a fresh build. Mutating the
+    The tuple form is what ``core.entity_match.get_or_build_index`` accepts,
+    so ``apply_proposal`` uses it directly without a fresh build. Mutating the
     returned ``index``/``name_map`` mutates the cache (used for insert-on-create).
     """
     global _entity_index_cache
     now = time.monotonic()
     if _entity_index_cache is None or (now - _entity_index_cache[2]) > ENTITY_INDEX_CACHE_TTL:
-        index = sync_engine.build_entity_index(client)
-        name_map = {}
-        for eid, data in index.items():
-            name_map[data['name'].strip().lower()] = eid
+        index = entity_match.build_entity_index(client)
+        name_map = entity_match.build_name_map(index)
         _entity_index_cache = (index, name_map, now)
         _debug(f'built shared entity index with {len(index)} entities')
     return _entity_index_cache[0], _entity_index_cache[1]
@@ -1120,10 +1120,9 @@ def create_app():
                 from kanka_wiki_updater.sync.ingest_journal import (
                     RelationTypeTracker,
                     _process_journal,
-                    build_entity_index,
                 )
 
-                index = build_entity_index(client)
+                index = entity_match.build_entity_index(client)
                 # Known-entity names for new-entity dedup: the index is keyed by
                 # entity IDs, so map back through the names (passing IDs here
                 # would silently disable new-entity dedup).
@@ -1219,7 +1218,6 @@ def create_app():
         # as the retry-journal endpoint above).
         from kanka_wiki_updater.sync.ingest_journal import (
             RelationTypeTracker,
-            build_entity_index,
             find_mentioned_entities,
         )
         from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
@@ -1249,7 +1247,7 @@ def create_app():
 
         # --- Resolve the entity by name (mentioned-in-journal first) -----
         try:
-            index = build_entity_index(client)
+            index = entity_match.build_entity_index(client)
         except Exception as exc:
             return jsonify({'ok': False, 'error': f'Cannot build entity index: {exc}'}), 502
 
@@ -1264,11 +1262,10 @@ def create_app():
                 target = (eid, ent)
                 break
         if target is None:
-            # Fallback: exact name match anywhere in the wiki.
-            for eid, ent in index.items():
-                if ent and (ent.get('name') or '').strip().lower() == entity_name.lower():
-                    target = (eid, ent)
-                    break
+            # Fallback: exact name match anywhere in the wiki (strict — no fuzzy).
+            fallback_eid = entity_match.exact_entity_match(entity_name, index)
+            if fallback_eid is not None:
+                target = (fallback_eid, index[fallback_eid])
         if target is None:
             return jsonify({'ok': False, 'error': f'Entity "{entity_name}" not found'}), 404
         eid, ent = target

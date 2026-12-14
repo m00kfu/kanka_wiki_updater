@@ -36,20 +36,12 @@ if __name__ == '__main__' and __package__ is None:
 
 try:
     from ..core import colors, state
+    from ..core.entity_match import rel_id, rel_target
     from ..core.kanka_client import KankaClient
 except ImportError:
     from kanka_wiki_updater.core import colors, state
+    from kanka_wiki_updater.core.entity_match import rel_id, rel_target
     from kanka_wiki_updater.core.kanka_client import KankaClient
-
-
-def _rel_target(rel):
-    """Get target_id from a relation that may be a model or dict."""
-    return getattr(rel, 'target_id', None) or (rel.get('target_id') if isinstance(rel, dict) else None)
-
-
-def _rel_id(rel):
-    """Get id from a relation that may be a model or dict."""
-    return getattr(rel, 'id', None) or (rel.get('id') if isinstance(rel, dict) else None)
 
 
 _ANSI_RE = re.compile(r'\x1b\[[0-9;]*m')
@@ -259,12 +251,12 @@ def revert_relation_result(entity_id, rr, client):
     # revert tooling tracked owner_id fall back to the proposal's entity_id.
     owner_id = rr.get('owner_id') or entity_id
     current = client.get_relations(owner_id)
-    existing = next((r for r in current if _rel_target(r) == rr['target_id']), None)
+    existing = next((r for r in current if rel_target(r) == rr['target_id']), None)
     action_taken = rr['action_taken']
 
     if action_taken == 'created':
-        if existing and _rel_id(existing):
-            client.delete_relation(owner_id, _rel_id(existing))
+        if existing and rel_id(existing):
+            client.delete_relation(owner_id, rel_id(existing))
             print(colors.green(f'  - Removed relation -> {rr["target_name"]} (undoing a create)'))
         else:
             print(
@@ -275,9 +267,9 @@ def revert_relation_result(entity_id, rr, client):
             )
     elif action_taken == 'updated':
         prev = rr.get('previous_relation') or {}
-        if existing and _rel_id(existing):
+        if existing and rel_id(existing):
             client.update_relation(
-                owner_id, _rel_id(existing), relation=prev.get('relation'), attitude=prev.get('attitude')
+                owner_id, rel_id(existing), relation=prev.get('relation'), attitude=prev.get('attitude')
             )
             print(colors.green(f'  - Restored relation -> {rr["target_name"]} to its previous label/attitude'))
         else:

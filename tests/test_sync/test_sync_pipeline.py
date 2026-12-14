@@ -1,5 +1,6 @@
 """Tests for sync pipeline pure functions."""
 
+from kanka_wiki_updater.core.entity_match import build_entity_index
 from kanka_wiki_updater.sync.ingest_journal import (
     apply_relation_changes_locally,
     find_mentioned_entities,
@@ -7,7 +8,6 @@ from kanka_wiki_updater.sync.ingest_journal import (
 )
 from kanka_wiki_updater.sync.synopsis_generator import (
     _is_known_entity,
-    build_entity_index,
     relation_summary,
 )
 

@@ -1,51 +1,14 @@
-"""Unit tests for attitude delta helpers in synopsis_generator."""
+"""Unit tests for attitude delta helpers in synopsis_generator.
+
+The relation-accessor and name-resolution tests moved to
+``tests/test_core/test_entity_match.py``; what remains here covers the
+attitude helpers that stayed in ``synopsis_generator``.
+"""
 
 from kanka_wiki_updater.sync.synopsis_generator import (
     _get_current_attitude,
-    _rel_target,
-    _resolve_target_name,
     compute_new_attitude,
 )
-
-# ── _rel_target tests ────────────────────────────────────────────────
-
-
-def test_rel_target_from_dict():
-    assert _rel_target({'target_id': 456}) == 456
-    assert _rel_target({}) is None
-
-
-def test_rel_target_from_object():
-    class Rel:
-        target_id = 789
-
-    assert _rel_target(Rel()) == 789
-
-
-# ── _resolve_target_name tests ───────────────────────────────────────
-
-
-def test_exact_match_case_insensitive():
-    index = {1: {'name': 'Alice'}, 2: {'name': 'Bob'}}
-    assert _resolve_target_name('Alice', index) == 1
-    assert _resolve_target_name('bob', index) == 2
-
-
-def test_no_match():
-    index = {1: {'name': 'Alice'}, 2: {'name': 'Bob'}}
-    assert _resolve_target_name('Charlie', index) is None
-
-
-def test_empty_and_whitespace_names():
-    index = {1: {'name': 'Alice'}}
-    assert _resolve_target_name('', index) is None
-    assert _resolve_target_name('   ', index) is None
-
-
-def test_whitespace_in_entity_name():
-    index = {1: {'name': '  Alice  '}}
-    assert _resolve_target_name('Alice', index) == 1
-
 
 # ── _get_current_attitude tests ──────────────────────────────────────
 

@@ -83,7 +83,7 @@ class TestApiProposalStatus:
         with (
             mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             mock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {
                     42: {'name': 'Kael Ironfist'},
                     99: {'name': 'Vexara the Veiled'},
@@ -222,7 +222,7 @@ class TestApiProposalStatus:
         with (
             mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             mock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {},
             ),
         ):
@@ -248,7 +248,7 @@ class TestApiProposalStatus:
         with (
             mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             mock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {
                     42: {'name': 'Kael Ironfist'},
                     99: {'name': 'Vexara the Veiled'},
@@ -682,7 +682,7 @@ class TestApiProposalSync:
 
         with (
             mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
-            mock.patch('kanka_wiki_updater.sync.sync_engine.build_entity_index', return_value={}),
+            mock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value={}),
         ):
             resp = app_with_queue.post('/api/proposals/0/sync')
             assert resp.status_code == 200
@@ -700,7 +700,7 @@ class TestApiProposalSync:
 
         with (
             mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
-            mock.patch('kanka_wiki_updater.sync.sync_engine.build_entity_index', return_value={}),
+            mock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value={}),
         ):
             data = app_with_queue.post('/api/proposals/0/sync').get_json()
             assert data['ok'] is True
@@ -716,7 +716,7 @@ class TestApiProposalSync:
         with (
             mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             mock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {
                     42: {'name': 'Kael Ironfist'},
                     99: {'name': 'Vexara the Veiled'},
@@ -759,7 +759,7 @@ class TestStatusWithSync:
 
         with (
             mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
-            mock.patch('kanka_wiki_updater.sync.sync_engine.build_entity_index', return_value={}),
+            mock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value={}),
         ):
             resp = app_with_queue.post(
                 '/api/proposals/0/status',
@@ -813,7 +813,7 @@ class TestStatusWithSync:
         with (
             mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             mock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {
                     42: {'name': 'Kael Ironfist'},
                     99: {'name': 'Vexara the Veiled'},
@@ -837,7 +837,7 @@ class TestStatusWithSync:
         with (
             mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             mock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {
                     42: {'name': 'Kael Ironfist'},
                     99: {'name': 'Vexara the Veiled'},
@@ -865,7 +865,7 @@ class TestLogAppliedBatch:
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             umock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {
                     42: {'name': 'Kael Ironfist'},
                     99: {'name': 'Vexara the Veiled'},
@@ -942,7 +942,7 @@ class TestApiProposalRegenerate:
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             umock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
             ),
             umock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat,
@@ -982,7 +982,7 @@ class TestApiProposalRegenerate:
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             umock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
             ),
         ):
@@ -1037,7 +1037,7 @@ class TestApiProposalRegenerate:
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             umock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
             ),
             umock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat,
@@ -1079,7 +1079,7 @@ class TestApiProposalRegenerate:
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             umock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
             ),
             umock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat,
@@ -1123,7 +1123,7 @@ class TestApiProposalRegenerate:
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             umock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
             ),
             umock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat,
@@ -1171,7 +1171,7 @@ class TestApiProposalRegenerate:
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             umock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
             ),
             umock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat,
@@ -1220,7 +1220,7 @@ class TestApiProposalRegenerate:
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             umock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
             ),
             umock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat,
@@ -1280,7 +1280,7 @@ class TestApiProposalRegenerate:
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             umock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {queue[1]['entity_local_id']: {'name': queue[1]['entity_name']}},
             ),
             umock.patch('kanka_wiki_updater.sync.synopsis_generator.chat_json') as mock_chat,
@@ -1991,7 +1991,7 @@ class TestSyncEntityResults:
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             umock.patch(
-                'kanka_wiki_updater.sync.ingest_journal.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 return_value=index if index is not None else {},
             ),
             umock.patch(

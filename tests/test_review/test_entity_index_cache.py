@@ -35,7 +35,7 @@ class TestSharedEntityIndexCache:
         with (
             mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             mock.patch(
-                'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+                'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=fake_build,
             ),
         ):
@@ -65,7 +65,7 @@ class TestSharedEntityIndexCache:
         rw._invalidate_entity_index()
         mock_client = mock.MagicMock()
         with mock.patch(
-            'kanka_wiki_updater.sync.sync_engine.build_entity_index',
+            'kanka_wiki_updater.core.entity_match.build_entity_index',
             return_value={42: {'name': 'Kael Ironfist'}},
         ):
             rw._shared_entity_index(mock_client)

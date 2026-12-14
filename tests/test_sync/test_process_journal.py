@@ -68,7 +68,7 @@ def test_retry_thread_passes_entity_names_as_known_names(state_db, app_with_queu
 
     with (
         umock.patch.object(rw, 'KankaClient', return_value=mock_client),
-        umock.patch.object(ij, 'build_entity_index', return_value=dict(INDEX)),
+        umock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value=dict(INDEX)),
         umock.patch.object(ij, 'find_mentioned_entities', return_value=[42]),
         umock.patch.object(ij, 'propose_new_entities', side_effect=capture_known_names),
         umock.patch.object(ij, 'propose_update', side_effect=lambda eid, *a, **k: _proposal(eid)),

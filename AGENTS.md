@@ -63,6 +63,7 @@ kanka_wiki_updater/
 ├── core/                   # Core business logic
 │   ├── config.py           # .env loading; required: KANKA_TOKEN, KANKA_CAMPAIGN_ID
 │   ├── db.py               # SQLite lifecycle: connect/init_db/reset_db/transaction (DB at {DATA_DIR}/kanka_wiki_updater.db)
+│   ├── entity_match.py     # Shared entity-name resolution (tiered resolver + strict matcher) & relation accessors
 │   ├── kanka_client.py     # HTTP wrapper around Kanka API v1 (throttled ~1 req/2.1s)
 │   ├── mentions.py         # Entity resolution: [entity:N] links + fuzzy name matching
 │   ├── progress.py         # In-memory progress tracker with Unicode bar
@@ -96,13 +97,14 @@ Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfil
 |---|---|
 | `core/config.py` | Loads `.env`; required: `KANKA_TOKEN`, `KANKA_CAMPAIGN_ID`. `Config` dataclass + `load_config(env)` (pure/testable); module-level constants are a compat layer computed at import. Defaults for LLM, rate limits, batch size. |
 | `core/kanka_client.py` | Thin HTTP wrapper around Kanka API v1 (characters, locations, relations, journals). Throttled requests. |
+| `core/entity_match.py` | Single home for name→id resolution: tiered `resolve_entity_name` (wiki link → exact → substring → difflib fuzzy) for apply-time, strict `exact_entity_match` for attitude/regenerate lookups; entity index building (`build_entity_index`, `build_name_map`, `get_or_build_index`) and relation accessors (`rel_target`, `rel_owner`, `rel_id`, `rel_fields`). Used by sync_engine, synopsis_generator, ingest_journal, revert, and review web. |
 | `core/mentions.py` | Entity resolution: parses `[entity:N]` wiki links + fuzzy name-match fallback for plain-text mentions. |
 | `llm/client.py` | Sends prompts to OpenAI-compatible `/v1/chat/completions`. Parses JSON with `json_repair` fallback. |
 | `llm/providers.py` | Provider implementations: LM Studio, Strata, Google Gemini, OpenCode Zen. Re-exports `chat_json()`. |
 | `sync/ingest_journal.py` | **Ingest core:** entity index → fetch journals → identify entities → LLM per entity → queue proposals. Idempotent via processed-journal tracking. |
 | `sync/sync_engine.py` | Apply proposals to Kanka: wiki-link parsing, exact/fuzzy matching, new entity creation, synopsis updates, relation CRUD with reverse-direction conflict detection. |
 | `sync/sync_orchestrator.py` | Job lifecycle management: start/cancel/status APIs with per-entity progress tracking. Used by review_web Sync tab. |
-| `sync/synopsis_generator.py`      | LLM-driven synopsis generation: prompt construction, response parsing, paragraph normalisation, journal-tag dedup/italics. Exports `build_synopsis_proposal()`, `propose_update()`, `build_entity_index()`.
+| `sync/synopsis_generator.py`      | LLM-driven synopsis generation: prompt construction, response parsing, paragraph normalisation, journal-tag dedup/italics. Exports `build_synopsis_proposal()`, `propose_update()`; re-exports `build_entity_index()` from `core.entity_match`.
 | `sync/default_attitudes.py`     | Starting attitude values per relation type (guideline for LLM prompts) |
 | `sync/relation_types.py`        | Track known relation types, fuzzy matching, symmetric/inverse mappings |
 | `review/queue_manager.py` | Queue I/O and in-memory manipulation over the SQLite `proposals` table: edit proposal text/status/relation changes, track known relation types. |

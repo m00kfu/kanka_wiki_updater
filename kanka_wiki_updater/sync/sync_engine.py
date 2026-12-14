@@ -7,15 +7,13 @@ dependencies.
 
 Usage
 -----
-    from kanka_wiki_updater.sync.sync_engine import apply_proposal, resolve_entity
+    from kanka_wiki_updater.sync.sync_engine import apply_proposal
 
 Both functions take explicit ``entity_index_cache`` parameters (a tuple of
  ``(index_dict, name_map)`` or an empty dict to trigger a fresh build). No
 module-level globals are used.
 """
 
-import difflib
-import re as _re
 import sys
 import traceback
 from pathlib import Path
@@ -45,6 +43,25 @@ try:
 except ImportError:
     from kanka_wiki_updater.core.kanka_client import KankaClient
 
+try:
+    from .core.entity_match import (
+        get_or_build_index,
+        rel_fields,
+        rel_id,
+        rel_owner,
+        rel_target,
+        resolve_entity_name,
+    )
+except ImportError:
+    from kanka_wiki_updater.core.entity_match import (
+        get_or_build_index,
+        rel_fields,
+        rel_id,
+        rel_owner,
+        rel_target,
+        resolve_entity_name,
+    )
+
 
 # Kanka API endpoint segment per entity kind (used for create/update calls).
 _KIND_PARAM_MAP = {
@@ -53,35 +70,6 @@ _KIND_PARAM_MAP = {
     'organization': 'organisations',
     'creature': 'creatures',
 }
-
-
-# ---------------------------------------------------------------------------
-# Relation helpers (extracted — used by both review_web.py and review.py)
-# ---------------------------------------------------------------------------
-
-
-def _rel_target(rel):
-    """Extract the target_id from a Relation model or dict."""
-    return getattr(rel, 'target_id', None) or (rel.get('target_id') if isinstance(rel, dict) else None)
-
-
-def _rel_owner(rel):
-    """Extract the owner_id from a Relation model or dict."""
-    return getattr(rel, 'owner_id', None) or (rel.get('owner_id') if isinstance(rel, dict) else None)
-
-
-def _rel_id(rel):
-    """Extract the id from a Relation model or dict."""
-    return getattr(rel, 'id', None) or (rel.get('id') if isinstance(rel, dict) else None)
-
-
-def _rel_fields(rel):
-    """Extract the relation label + attitude from a Relation model or dict."""
-    if rel is None:
-        return None
-    if isinstance(rel, dict):
-        return {'relation': rel.get('relation'), 'attitude': rel.get('attitude')}
-    return {'relation': getattr(rel, 'relation', None), 'attitude': getattr(rel, 'attitude', None)}
 
 
 def _record_relation_result(proposal, action_taken, target_id, target_name, owner_id, previous_relation):
@@ -100,159 +88,6 @@ def _record_relation_result(proposal, action_taken, target_id, target_name, owne
             'previous_relation': previous_relation,
         }
     )
-
-
-# ---------------------------------------------------------------------------
-# Entity resolution
-# ---------------------------------------------------------------------------
-
-_WIKI_LINK_RE = _re.compile(
-    r'\[(?:entity|character|location|organisation|monster|deity|background|class|subrace|race):(\d+)',
-)
-
-
-def resolve_entity(client, name, entity_index_cache):
-    """Resolve an entity name to its entity_id.
-
-    Resolution strategy (in order):
-      1. Check *entity_index_override* if present for exact match on newly-
-         created entities in the same batch.
-      2. Parse Kanka wiki links like ``[organisation:9419438|Zhentarim]`` to
-         extract a numeric entity_id and validate it against the index.
-      3. Exact substring match (case-insensitive).
-      4. Fuzzy match via difflib.get_close_matches.
-
-    Parameters
-    ----------
-    client : KankaClient
-        API client (used only if cache is empty to build a fresh index).
-    name : str
-        The entity name or wiki link to resolve.
-    entity_index_cache : dict | tuple
-        A ``(index_dict, name_map)`` tuple from a previous call, or an empty
-        dict ``{}`` to trigger a fresh index build.
-
-    Returns
-    -------
-    int | None
-        The Kanka entity_id, or None if resolution failed.
-    """
-    _debug(f'@@@ resolve_entity CALLED: {name!r} cache_has={bool(entity_index_cache)} @@@')
-
-    # --- 1. Check override map (newly-created entities in same batch) ------
-    needle = name.strip().lower()
-    override_map = entity_index_cache.get('_override', {}) if isinstance(entity_index_cache, dict) else {}
-    for n, eid in override_map.items():
-        if n == needle:
-            _debug(f'  override match: {name!r} -> {eid}')
-            return eid
-
-    # --- 2. Parse wiki link to extract entity_id ----------------------------
-    wiki_match = _WIKI_LINK_RE.search(name)
-    if wiki_match:
-        candidate_eid = int(wiki_match.group(1))
-        _debug(f"    parsed wiki link entity_id={candidate_eid} from '{name}'")
-        index, name_map = _get_or_build_index(client, entity_index_cache)
-        if candidate_eid in index:
-            _debug(f"    wiki link eid found in index -> '{index[candidate_eid]['name']}'")
-            return candidate_eid
-
-    # --- 3. Exact / substring / fuzzy match via cached/built index ----------
-    index, name_map = _get_or_build_index(client, entity_index_cache)
-    _debug(f"    resolving '{name}' (needle={needle!r}), index has {len(index)} entities")
-
-    # Exact match via pre-built map — always wins over fuzzy/substring
-    if needle in name_map:
-        eid = name_map[needle]
-        _debug(f"    exact match found: '{index[eid]['name']}' -> eid={eid}")
-        return eid
-
-    # Substring fallback (case-insensitive)
-    # Require at least 5 chars to avoid matching short words like "orders"
-    # against unrelated names. For multi-word needles all words must appear
-    # in order inside the candidate.
-    needle_words = needle.split()
-    candidates = []
-    for data in index.values():
-        lower_name = data['name'].lower()
-        if len(needle) < 5:
-            continue
-        if needle not in lower_name:
-            continue
-        # Multi-word: every word must appear in order (not just as a substring of another word)
-        if len(needle_words) > 1:
-            pos = -1
-            ok = True
-            for nw in needle_words:
-                idx = lower_name.find(nw, pos + 1)
-                if idx == -1:
-                    ok = False
-                    break
-                # Verify word boundary — the match must not be inside a longer word
-                before_ok = idx == 0 or lower_name[idx - 1] in (' ', "'")
-                after_idx = idx + len(nw)
-                after_ok = after_idx >= len(lower_name) or lower_name[after_idx] in (' ', "'")
-                if not (before_ok and after_ok):
-                    ok = False
-                    break
-                pos = after_idx
-            if not ok:
-                continue
-        candidates.append(data['name'])
-    _debug(f"    substring candidates for '{name}': {candidates[:5]}")
-    if len(candidates) == 1:
-        eid = next(eid for eid, data in index.items() if data['name'] == candidates[0])
-        _debug(f"    single substring match: '{candidates[0]}' -> eid={eid}")
-        return eid
-
-    # Fuzzy fallback — try Levenshtein distance via difflib (raised cutoff)
-    entity_names = list(index.values())
-    matches = difflib.get_close_matches(needle, [d['name'].lower() for d in entity_names], n=5, cutoff=0.8)
-    _debug(f'    difflib candidates: {[d["name"] for d in entity_names[:10]]}')
-    if matches:
-        _debug(f"    fuzzy match candidates for '{name}': {matches[:3]}")
-        for eid, data in index.items():
-            if data['name'].lower() == matches[0]:
-                _debug(f"    fuzzy resolved '{name}' -> '{data['name']}' (eid={eid})")
-                return eid
-
-    if not candidates and not matches:
-        _debug(
-            f"    no match at all for '{name}' — index has {len(index)} entities, "
-            f'names include: {[d["name"] for d in entity_names[:10]]}'
-        )
-
-    return None
-
-
-def build_entity_index(client):
-    """One pass over characters + locations, keyed by entity_id."""
-    index = {}
-    for kind, rows in (('character', client.get_characters()), ('location', client.get_locations())):
-        for row in rows:
-            index[row['entity_id']] = {
-                'kind': kind,
-                'local_id': row['id'],
-                'name': row['name'],
-                'entry': row.get('entry') or '',
-                'relations': row.get('relations') or [],
-            }
-    return index
-
-
-def _get_or_build_index(client, entity_index_cache):
-    """Return ``(index_dict, name_map)`` from cache or build fresh."""
-    if isinstance(entity_index_cache, dict):
-        # Cache is empty — build a fresh index
-        index = build_entity_index(client)
-        name_map = {}
-        for eid, data in index.items():
-            name_map[data['name'].strip().lower()] = eid
-        _debug(f'  built entity index with {len(index)} entities')
-        return index, name_map
-
-    # Cache is a (index, name_map) tuple — use it directly
-    return entity_index_cache
 
 
 # ---------------------------------------------------------------------------
@@ -493,14 +328,14 @@ def _apply_relation_change(client, proposal, rc, apply_entity_id, existing_relat
                 )
                 return result
 
-            existing = next((r for r in existing_relations if _rel_target(r) == target_entity_id), None)
+            existing = next((r for r in existing_relations if rel_target(r) == target_entity_id), None)
             _debug(f'    existing relation lookup: {existing is not None}')
-            if existing and _rel_id(existing):
-                rid = _rel_id(existing)
+            if existing and rel_id(existing):
+                rid = rel_id(existing)
                 _debug(f'    calling delete_relation eid={apply_entity_id} rid={rid}')
                 client.delete_relation(apply_entity_id, rid)
                 rels_memo.pop(apply_entity_id, None)  # list changed
-                previous = _rel_fields(existing)
+                previous = rel_fields(existing)
                 _record_relation_result(
                     proposal,
                     'deleted',
@@ -543,15 +378,15 @@ def _apply_relation_change(client, proposal, rc, apply_entity_id, existing_relat
                 result['message'] = f'Skipped {action} relation -> {target_name}: entity not found in Kanka.'
                 return result
 
-            existing = next((r for r in existing_relations if _rel_target(r) == target_entity_id), None)
+            existing = next((r for r in existing_relations if rel_target(r) == target_entity_id), None)
 
             # Detect reverse-direction relations with the same type.
             # Kanka returns 409 if trying to create the exact same relation
             # in the opposite direction (e.g., A 'commands' B and B 'commands' A).
             proposed_relation = rc.get('relation', '').strip().lower()
             has_reverse_same_type = any(
-                _rel_owner(r) == target_entity_id
-                and _rel_target(r) == apply_entity_id
+                rel_owner(r) == target_entity_id
+                and rel_target(r) == apply_entity_id
                 and (r.get('relation') if isinstance(r, dict) else getattr(r, 'relation', '')).strip().lower()
                 == proposed_relation
                 for r in existing_relations
@@ -606,7 +441,7 @@ def _apply_relation_change(client, proposal, rc, apply_entity_id, existing_relat
                 return result
 
             # write_action == 'update'
-            rid = _rel_id(existing)
+            rid = rel_id(existing)
             if not rid:
                 result['status'] = 'error'
                 result['message'] = (
@@ -626,7 +461,7 @@ def _apply_relation_change(client, proposal, rc, apply_entity_id, existing_relat
                 )
                 rels_memo.pop(apply_entity_id, None)  # list changed
                 _debug('    update_relation succeeded')
-                previous = _rel_fields(existing)
+                previous = rel_fields(existing)
                 _record_relation_result(
                     proposal,
                     'updated',
@@ -698,7 +533,7 @@ def apply_proposal(client, proposal, entity_index_cache, apply_relations=True):
     proposal : dict
         A queue proposal entry.  **Mutated in place** — see contract below.
     entity_index_cache : dict | tuple
-        Entity resolution cache — see :func:`resolve_entity`.  Must be an empty
+        Entity resolution cache — see :func:`resolve_entity_name`.  Must be an empty
         dict to trigger a fresh index build, or a ``(index, name_map)`` tuple.
     apply_relations : bool
         If ``False``, skip the relation-changes phase entirely (synopsis-only
@@ -759,11 +594,11 @@ def apply_proposal(client, proposal, entity_index_cache, apply_relations=True):
     # proposals in a row (review web) pass a shared (index, name_map) tuple
     # instead, and register newly created entities in it themselves.
     if isinstance(entity_index_cache, dict):
-        entity_index_cache = _get_or_build_index(client, entity_index_cache)
+        entity_index_cache = get_or_build_index(client, entity_index_cache)
 
     def _resolve(name):
         """Resolve a name to an entity_id against the (shared) entity index."""
-        return resolve_entity(client, name, entity_index_cache)
+        return resolve_entity_name(client, name, entity_index_cache)
 
     # --- 1. Synopsis phase (new-entity creation or synopsis update) ---------
     synopsis = _apply_synopsis(client, proposal)
@@ -829,8 +664,8 @@ def apply_proposal(client, proposal, entity_index_cache, apply_relations=True):
                 for ri, er in enumerate(existing_relations):
                     rel_name = er.get('relation') if isinstance(er, dict) else getattr(er, 'relation', None)
                     _debug(
-                        f'    [{ri}] target_id={_rel_target(er)!r} '
-                        f'owner_id={_rel_owner(er)!r} id={_rel_id(er)!r} relation={rel_name!r}'
+                        f'    [{ri}] target_id={rel_target(er)!r} '
+                        f'owner_id={rel_owner(er)!r} id={rel_id(er)!r} relation={rel_name!r}'
                     )
 
                 rr = _apply_relation_change(

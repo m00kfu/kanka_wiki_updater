@@ -11,8 +11,9 @@ Public API
 * ``propose_update(entity_id, entity, journal, index)`` — thin wrapper that
   calls ``build_synopsis_proposal()`` with the same parameters as before.
   Keeps sync_pipeline's call site unchanged.
-* ``build_entity_index(client)`` — one-pass index of all entities keyed by
-  entity_id (characters, locations, organizations, creatures).
+* ``build_entity_index(client)`` — re-exported from ``core.entity_match``:
+  one-pass index of all entities keyed by entity_id (characters, locations,
+  organizations, creatures).
 * ``relation_summary(relations, index)`` — human-readable summary for prompts.
 
 Internals shared with review_web
@@ -30,6 +31,12 @@ import sys
 import unicodedata
 
 from kanka_wiki_updater.core import config
+from kanka_wiki_updater.core.entity_match import (
+    build_entity_index,
+    exact_entity_match,
+    rel_target,
+    to_dict,
+)
 from kanka_wiki_updater.core.mentions import (
     JOURNAL_LINK_RE,
     normalize_text,
@@ -106,49 +113,6 @@ def _annotate_journals(text, journal_id, display_name=None):
 # ---------------------------------------------------------------------------
 # Entity index helpers (shared by sync_pipeline and review_web)
 # ---------------------------------------------------------------------------
-
-
-def _to_dict(obj):
-    """Normalize a dict or SimpleNamespace-like object to a plain dict."""
-    if isinstance(obj, dict):
-        return obj
-    try:
-        return dict(vars(obj))
-    except TypeError:
-        # Fallback for objects that don't support vars() — return as-is.
-        return obj  # type: ignore[return-value]
-
-
-def build_entity_index(client):
-    """One pass over characters + locations + organizations + creatures, keyed by
-    entity_id (the cross-entity-type id used by relations and mentions).
-    """
-    index = {}
-    for kind, get_fn in (
-        ('character', client.get_characters),
-        ('location', client.get_locations),
-        ('organization', client.get_organizations),
-        ('creature', client.get_creatures),
-    ):
-        try:
-            rows = get_fn()
-        except Exception as e:
-            print(f'  [synopsis_generator] build_entity_index: {kind}: ERROR — {e}', file=sys.stderr)
-            continue
-        for row in rows:
-            d = _to_dict(row)
-            entry_text = d.get('entry', '') or ''
-            rels = d.get('relations', []) or []
-            name = (d.get('name') or '<UNKNOWN>').strip()
-            index[d['entity_id']] = {
-                'kind': kind,
-                'local_id': d['id'],  # internal DB ID for API calls
-                'entity_id': d['entity_id'],  # public wiki page number for [journal:N] tags
-                'name': name,
-                'entry': entry_text,
-                'relations': list(rels),
-            }
-    return index
 
 
 def relation_summary(relations, index):
@@ -488,37 +452,13 @@ def _deduplicate_journal_tags(text):
 # ---------------------------------------------------------------------------
 
 
-def _rel_target(rel):
-    """Extract the target_id from a Relation model or dict.
-
-    NOTE: Duplicated from sync_engine.py — keep in sync if that module changes.
-          Extract to a shared utility if more callers are needed.
-    """
-    return getattr(rel, 'target_id', None) or (rel.get('target_id') if isinstance(rel, dict) else None)
-
-
-def _resolve_target_name(target_name: str, index: dict) -> int | None:
-    """Find an entity's ID by name using the entity index.
-
-    Used to look up the current attitude score for a relation target.
-    Case-insensitive exact match on entity name.
-    """
-    needle = target_name.strip().lower()
-    if not needle:
-        return None
-    for eid, data in index.items():
-        if (data.get('name') or '').strip().lower() == needle:
-            return eid
-    return None
-
-
 def _get_current_attitude(entity_relations: list, target_id: int) -> int | None:
     """Find the current attitude score for a relation targeting *target_id*.
 
     Returns ``None`` if no matching relation exists (new relationship).
     """
     for rel in entity_relations:
-        if _rel_target(rel) == target_id:
+        if rel_target(rel) == target_id:
             return rel.get('attitude')
     return None
 
@@ -746,7 +686,7 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, 
 
                 target_name = rc.get('target_name', '')
                 entity_relations = entity.get('relations') or []
-                target_id = _resolve_target_name(target_name, index)
+                target_id = exact_entity_match(target_name, index)
                 current_score = _get_current_attitude(entity_relations, target_id) if target_id else None
 
                 # If target_name doesn't resolve but delta was provided:
@@ -1067,7 +1007,7 @@ def _regenerate_update(client, proposal, src_journal, regen_max, force=False, re
 
     # Find current entity by local_id (internal DB ID)
     entity_data = next(
-        (_to_dict(e) for e in entity_raw if _to_dict(e).get('id') == local_id),
+        (to_dict(e) for e in entity_raw if to_dict(e).get('id') == local_id),
         None,
     )
     if not entity_data:
