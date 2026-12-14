@@ -37,12 +37,17 @@ class KankaError(RuntimeError):
 # Maps accepted entity ``kind`` values to their Kanka API endpoint segment.
 # Both American and British spellings of "organization" are accepted so callers
 # can't trip over the method-name (American) vs path-name (British) split.
+# Singular forms are accepted too — proposals and queue entries carry singular
+# kinds ('character'), API paths are plural ('characters').
 _ENTRY_KINDS = {
+    'character': 'characters',
     'characters': 'characters',
+    'location': 'locations',
     'locations': 'locations',
     'organization': 'organisations',
     'organizations': 'organisations',
     'organisations': 'organisations',
+    'creature': 'creatures',
     'creatures': 'creatures',
 }
 
@@ -57,6 +62,23 @@ _DEFAULT_RELATION_VISIBILITY_ID = 1
 def _entry_to_html(text):
     """Convert plain-text entry content to Kanka's HTML line-break format."""
     return text.replace('\n\n', '<br><br>').replace('\n', '<br>')
+
+
+def endpoint_for_kind(kind):
+    """Return the Kanka API endpoint segment for an entity kind.
+
+    Accepts singular ('character') or plural ('characters') spellings, and
+    American or British forms of "organization". Raises KankaError for unknown
+    kinds: silently defaulting to another kind could PATCH the wrong entity
+    (each type has its own id space) or mask data loss in revert/reset paths.
+
+    Single home for the kind→endpoint mapping; call sites used to carry their
+    own duplicate copies (or build method names with f-strings).
+    """
+    endpoint = _ENTRY_KINDS.get(kind)
+    if endpoint is None:
+        raise KankaError(f'Unknown entity kind: {kind!r}')
+    return endpoint
 
 
 class KankaClient:
@@ -277,6 +299,22 @@ class KankaClient:
     def get_creatures(self):
         return self._get_all_pages('creatures') or []
 
+    def fetch_by_kind(self, kind):
+        """Fetch every entity of one kind, regardless of spelling variant.
+
+        Single dispatch point replacing call sites that built method names
+        with f-strings (``getattr(client, f'get_{kind}s')``), which only
+        worked by luck of naming: the get_* methods use American plurals
+        while the API paths use British ('organisations').
+        """
+        fetchers = {
+            'characters': self.get_characters,
+            'locations': self.get_locations,
+            'organisations': self.get_organizations,
+            'creatures': self.get_creatures,
+        }
+        return fetchers[endpoint_for_kind(kind)]()
+
     def update_entity_entry(self, kind, entity_local_id, entry_text):
         """kind is 'characters', 'locations', 'organisations' (American spellings also
         accepted), or 'creatures'; entity_local_id is the type-specific `id` field
@@ -286,9 +324,7 @@ class KankaClient:
         data loss in the revert/reset paths, and defaulting to another kind
         could PATCH the wrong entity (each type has its own id space).
         """
-        endpoint = _ENTRY_KINDS.get(kind)
-        if endpoint is None:
-            raise KankaError(f'Unknown entity kind: {kind!r}')
+        endpoint = endpoint_for_kind(kind)
         self._request('PATCH', f'{endpoint}/{entity_local_id}', json={'entry': _entry_to_html(entry_text)})
 
     def _create_entity(self, endpoint, name, entry=None, **extra):

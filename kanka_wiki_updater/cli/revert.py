@@ -37,12 +37,12 @@ if __name__ == '__main__' and __package__ is None:
 try:
     from ..core import colors, state
     from ..core.entity_match import rel_id, rel_target
-    from ..core.kanka_client import KankaClient
+    from ..core.kanka_client import KankaClient, KankaError, endpoint_for_kind
     from ..sync.sync_events import PROPOSAL_TYPE_NEW_ENTITY
 except ImportError:
     from kanka_wiki_updater.core import colors, state
     from kanka_wiki_updater.core.entity_match import rel_id, rel_target
-    from kanka_wiki_updater.core.kanka_client import KankaClient
+    from kanka_wiki_updater.core.kanka_client import KankaClient, KankaError, endpoint_for_kind
     from kanka_wiki_updater.sync.sync_events import PROPOSAL_TYPE_NEW_ENTITY
 
 
@@ -296,14 +296,9 @@ def revert_update_entry(entry, client):
     for rr in reversed(entry.get('relation_results', [])):
         revert_relation_result(entry['entity_id'], rr, client)
 
-    _KIND_MAP = {
-        'character': 'characters',
-        'location': 'locations',
-        'organization': 'organisations',
-        'creature': 'creatures',
-    }
-    api_kind = _KIND_MAP.get(entry['entity_kind'])
-    if not api_kind:
+    try:
+        api_kind = endpoint_for_kind(entry['entity_kind'])
+    except KankaError:
         print(colors.yellow(f"  ! Skipping synopsis restore: unknown entity kind '{entry['entity_kind']}'"))
         return
     # ``previous_entry`` has journal citation tags stripped (it feeds the UI

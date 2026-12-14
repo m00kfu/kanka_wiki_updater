@@ -20,19 +20,10 @@ if __name__ == '__main__' and __package__ is None:
 
 try:
     from ..core import colors
-    from ..core.kanka_client import KankaClient
+    from ..core.kanka_client import KankaClient, KankaError, endpoint_for_kind
 except ImportError:
     from kanka_wiki_updater.core import colors
-    from kanka_wiki_updater.core.kanka_client import KankaClient
-
-
-def _kind_map():
-    return {
-        'character': 'characters',
-        'location': 'locations',
-        'organization': 'organisations',
-        'creature': 'creatures',
-    }
+    from kanka_wiki_updater.core.kanka_client import KankaClient, KankaError, endpoint_for_kind
 
 
 def main(dry_run: bool = False, auto_confirm: bool = False):
@@ -101,14 +92,14 @@ def main(dry_run: bool = False, auto_confirm: bool = False):
             return
 
     client = KankaClient()
-    kind_map = _kind_map()
     reset_count = 0
     skip_count = 0
     fail_count = 0
 
     for name, entry in sorted(seen.items()):
-        api_kind = kind_map.get(entry['entity_kind'])
-        if not api_kind:
+        try:
+            api_kind = endpoint_for_kind(entry['entity_kind'])
+        except KankaError:
             print(colors.yellow(f"  ! Skipping {name}: unknown kind '{entry['entity_kind']}'"))
             skip_count += 1
             continue

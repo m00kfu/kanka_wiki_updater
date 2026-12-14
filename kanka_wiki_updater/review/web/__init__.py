@@ -525,21 +525,15 @@ def create_app():
     def get_entities():
         """Return all known entities (characters, locations, organisations, creatures) for datalist autocomplete."""
         client = KankaClient()
-        types_map = {
-            'characters': client.get_characters,
-            'locations': client.get_locations,
-            'organisations': client.get_organizations,
-            'creatures': client.get_creatures,
-        }
         entities = []
-        for etype, fetch_fn in types_map.items():
+        for kind in ('character', 'location', 'organization', 'creature'):
             try:
-                items = fetch_fn()
+                items = client.fetch_by_kind(kind)
                 for item in items or []:
                     entities.append({'id': item.get('id'), 'name': item.get('name', '')})
             except Exception as exc:
-                # Skip this type on failure — don't block others
-                print(f'[ENTITIES] Skipping {etype}: {exc}', file=sys.stderr, flush=True)
+                # Skip this kind on failure — don't block others
+                print(f'[ENTITIES] Skipping {kind}: {exc}', file=sys.stderr, flush=True)
         return jsonify({'entities': entities})
 
     @app.route('/api/known-relation-types')

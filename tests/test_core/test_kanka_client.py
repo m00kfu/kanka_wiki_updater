@@ -6,7 +6,7 @@ import pytest
 
 from kanka_wiki_updater.core import config as config_mod
 from kanka_wiki_updater.core import kanka_client as kanka_client_mod
-from kanka_wiki_updater.core.kanka_client import KankaClient, KankaError
+from kanka_wiki_updater.core.kanka_client import KankaClient, KankaError, endpoint_for_kind
 
 # -- helpers -----------------------------------------------------------------
 
@@ -574,6 +574,64 @@ class TestUpdateEntityEntryKinds:
         with pytest.raises(KankaError, match='Unknown entity kind'):
             client.update_entity_entry('items', 123, 'hello')
         session.request.assert_not_called()
+
+
+class TestEndpointForKind:
+    """L6: single kind→endpoint map shared by every call site — singular and
+    plural spellings, American and British forms of 'organization'."""
+
+    @pytest.mark.parametrize(
+        'kind,endpoint',
+        [
+            ('character', 'characters'),
+            ('characters', 'characters'),
+            ('location', 'locations'),
+            ('locations', 'locations'),
+            ('creature', 'creatures'),
+            ('creatures', 'creatures'),
+            ('organization', 'organisations'),  # AmE method-name spelling
+            ('organizations', 'organisations'),
+            ('organisations', 'organisations'),  # BrE API-path spelling
+        ],
+    )
+    def test_maps_singular_plural_and_ame_bre(self, kind, endpoint):
+        assert endpoint_for_kind(kind) == endpoint
+
+    def test_unknown_kind_raises(self):
+        with pytest.raises(KankaError, match='Unknown entity kind'):
+            endpoint_for_kind('villain')
+
+
+class TestFetchByKind:
+    """L6: fetch_by_kind dispatches without f-string method-name surgery."""
+
+    def _make_client(self):
+        client = KankaClient.__new__(KankaClient)
+        for name in ('get_characters', 'get_locations', 'get_organizations', 'get_creatures'):
+            setattr(client, name, MagicMock(return_value=[{'id': 1}]))
+        return client
+
+    @pytest.mark.parametrize(
+        'kind,method',
+        [
+            ('character', 'get_characters'),
+            ('location', 'get_locations'),
+            ('organization', 'get_organizations'),
+            ('organisations', 'get_organizations'),
+            ('creature', 'get_creatures'),
+        ],
+    )
+    def test_dispatches_to_right_getter(self, kind, method):
+        client = self._make_client()
+        result = client.fetch_by_kind(kind)
+        getattr(client, method).assert_called_once_with()
+        assert result == [{'id': 1}]
+
+    def test_unknown_kind_raises_before_fetching(self):
+        client = self._make_client()
+        with pytest.raises(KankaError, match='Unknown entity kind'):
+            client.fetch_by_kind('dragon')
+        client.get_characters.assert_not_called()
 
 
 class TestPaginationFollowsNext:

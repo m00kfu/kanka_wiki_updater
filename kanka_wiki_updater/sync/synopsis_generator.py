@@ -1023,8 +1023,7 @@ def _regenerate_update(client, proposal, src_journal, regen_max, force=False, re
 
     # --- Fetch fresh entity data (may have changed since original sync) ----
     try:
-        kind_param = f'{proposal["entity_kind"]}s'
-        entity_raw = getattr(client, f'get_{kind_param}')()
+        entity_raw = client.fetch_by_kind(proposal['entity_kind'])
     except Exception as api_err:
         return {'ok': False, 'error': f'Cannot contact Kanka to fetch entities: {api_err}'}
 

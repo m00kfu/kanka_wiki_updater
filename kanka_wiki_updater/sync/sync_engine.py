@@ -35,9 +35,9 @@ except ImportError:
     from kanka_wiki_updater.core import config as pkg_config
 
 try:
-    from .core.kanka_client import KankaClient
+    from .core.kanka_client import KankaClient, KankaError, endpoint_for_kind
 except ImportError:
-    from kanka_wiki_updater.core.kanka_client import KankaClient
+    from kanka_wiki_updater.core.kanka_client import KankaClient, KankaError, endpoint_for_kind
 
 try:
     from .sync_events import PROPOSAL_TYPE_NEW_ENTITY, PROPOSAL_TYPE_UPDATE
@@ -62,15 +62,6 @@ except ImportError:
         rel_target,
         resolve_entity_name,
     )
-
-
-# Kanka API endpoint segment per entity kind (used for create/update calls).
-_KIND_PARAM_MAP = {
-    'character': 'characters',
-    'location': 'locations',
-    'organization': 'organisations',
-    'creature': 'creatures',
-}
 
 
 def _record_relation_result(proposal, action_taken, target_id, target_name, owner_id, previous_relation):
@@ -175,8 +166,9 @@ def _apply_synopsis(client, proposal):
                     )
 
         elif ptype == PROPOSAL_TYPE_UPDATE:
-            kind_param = _KIND_PARAM_MAP.get(proposal['entity_kind'])
-            if kind_param is None:
+            try:
+                kind_param = endpoint_for_kind(proposal['entity_kind'])
+            except KankaError:
                 result['status'] = 'error'
                 result['errors'].append(
                     f"Skipped synopsis update for '{ename}': unknown entity kind '{proposal['entity_kind']}'"

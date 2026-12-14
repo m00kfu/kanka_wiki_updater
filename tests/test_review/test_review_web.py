@@ -1106,7 +1106,7 @@ class TestApiProposalRegenerate:
         mock_client = umock.MagicMock()
         mock_client.get_relations.return_value = []
         mock_client.get_journal.return_value = mock_journal
-        mock_client.get_characters.return_value = [mock_entity]
+        mock_client.fetch_by_kind.return_value = [mock_entity]
 
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
@@ -1201,7 +1201,7 @@ class TestApiProposalRegenerate:
         mock_client = umock.MagicMock()
         mock_client.get_relations.return_value = []
         mock_client.get_journal.return_value = mock_journal
-        mock_client.get_characters.return_value = [mock_entity]
+        mock_client.fetch_by_kind.return_value = [mock_entity]
 
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
@@ -1243,7 +1243,7 @@ class TestApiProposalRegenerate:
         mock_client = umock.MagicMock()
         mock_client.get_relations.return_value = []
         mock_client.get_journal.return_value = mock_journal
-        mock_client.get_characters.return_value = [mock_entity]
+        mock_client.fetch_by_kind.return_value = [mock_entity]
 
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
@@ -1287,7 +1287,7 @@ class TestApiProposalRegenerate:
         mock_client = umock.MagicMock()
         mock_client.get_relations.return_value = []
         mock_client.get_journal.return_value = mock_journal
-        mock_client.get_characters.return_value = [mock_entity]
+        mock_client.fetch_by_kind.return_value = [mock_entity]
 
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
@@ -1335,7 +1335,7 @@ class TestApiProposalRegenerate:
         mock_client = umock.MagicMock()
         mock_client.get_relations.return_value = []
         mock_client.get_journal.return_value = mock_journal
-        mock_client.get_characters.return_value = [mock_entity]
+        mock_client.fetch_by_kind.return_value = [mock_entity]
 
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
@@ -1384,7 +1384,7 @@ class TestApiProposalRegenerate:
         mock_client = umock.MagicMock()
         mock_client.get_relations.return_value = []
         mock_client.get_journal.return_value = mock_journal
-        mock_client.get_characters.return_value = [mock_entity]
+        mock_client.fetch_by_kind.return_value = [mock_entity]
 
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
@@ -1444,7 +1444,7 @@ class TestApiProposalRegenerate:
 
         mock_client = umock.MagicMock()
         mock_client.get_journal.return_value = mock_journal
-        mock_client.get_characters.return_value = [mock_entity]
+        mock_client.fetch_by_kind.return_value = [mock_entity]
 
         with (
             umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
@@ -1530,7 +1530,7 @@ class TestRegenerateApiErrors:
 
         mock_client = umock.MagicMock()
         mock_client.get_journal.return_value = mock_journal
-        mock_client.get_characters.side_effect = Exception('Not found')
+        mock_client.fetch_by_kind.side_effect = Exception('Not found')
 
         with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
             resp = app_with_queue.post('/api/proposals/1/regenerate?force=1')
@@ -1554,7 +1554,7 @@ class TestRegenerateProposalFunction:
         else:
             client.get_journal.return_value = None
         if entities is not None:
-            client.get_characters.return_value = entities
+            client.fetch_by_kind.return_value = entities
         return client
 
     def _make_mock_journal(self, entity_id=789):
