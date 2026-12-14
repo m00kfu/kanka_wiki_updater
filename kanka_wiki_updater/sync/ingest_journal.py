@@ -8,26 +8,32 @@ can receive structured progress events without parsing terminal output.
 
 Usage — programmatic:
     from kanka_wiki_updater.sync.ingest_journal import run_ingest, build_entity_index, find_mentioned_entities
+    from kanka_wiki_updater.sync.sync_events import IngestCallbacks, merge_callbacks
 
-    callbacks = {
-        'entity_started': lambda e, j: print(f'Processing {e}...'),
-        'llm_result':     lambda e, j, ok, data: ... ,
+    # merge_callbacks validates keys against IngestCallbacks (typos raise ValueError)
+    callbacks: IngestCallbacks = merge_callbacks({
+        'entity_started': lambda e, j: ...,
+        'llm_result':     lambda e, j, ok, data: ...,
         'proposal_queued': lambda p: ...,
         'new_entity_suggestion': lambda s, jn: ...,
-        'journal_completed': lambda j, n_entities, n_suggetsions: ...,
-    }
+        'journal_completed': lambda j, n_entities, n_suggestions: ...,
+        # full key list and signatures: sync_events.IngestCallbacks
+    })
     run_ingest(callbacks=callbacks)
 
-Usage — CLI (default callbacks produce identical terminal output):
-    python -m kanka_wiki_updater.sync_pipeline [--limit N]
+Usage — CLI (logging handlers installed by main() reproduce the familiar terminal output):
+    python -m kanka_wiki_updater.sync.ingest_journal [--limit N]
 """
 
 import argparse
+import logging
 import os
 import re
 import sys
 import time
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 _DEBUG = bool(os.environ.get('KANKA_DEBUG'))  # type: ignore[unused-ignore,assignment]
 
@@ -52,6 +58,7 @@ try:
         strip_html,
     )
     from .core.text_utils import looks_truncated
+    from .sync_events import default_callbacks, merge_callbacks
     from .synopsis_generator import (
         NEW_ENTITY_SYSTEM_PROMPT,
         NEW_ENTITY_USER_PROMPT_TEMPLATE,
@@ -74,6 +81,7 @@ except ImportError:
     )
     from kanka_wiki_updater.core.text_utils import looks_truncated
     from kanka_wiki_updater.sync.relation_types import RelationTypeTracker
+    from kanka_wiki_updater.sync.sync_events import default_callbacks, merge_callbacks
     from kanka_wiki_updater.sync.synopsis_generator import (  # noqa: F401 -- kept for potential external callers
         NEW_ENTITY_SYSTEM_PROMPT,
         NEW_ENTITY_USER_PROMPT_TEMPLATE,
@@ -86,22 +94,12 @@ except ImportError:
 
 
 # ---------------------------------------------------------------------------
-# Default no-op callbacks — callers can override any subset
+# Callback contract — declared in sync_events; re-exported here for back-compat
 # ---------------------------------------------------------------------------
 
-
-def _default_callbacks():
-    """Return a dict of default (no-op) callback functions."""
-    return {
-        'entity_started': lambda entity_name, journal_name: None,
-        'llm_result': lambda entity_name, journal_name, ok, data: None,
-        'proposal_queued': lambda proposal_dict: None,
-        'new_entity_suggestion': lambda suggestion_dict, journal_name: None,
-        'journal_completed': lambda journal_name, entities_processed, suggestions_count: None,
-        'sync_started': lambda total_journals, total_entities_estimate: None,
-        'sync_completed': lambda total_proposals, total_new_entities: None,
-        'journal_entities_discovered': lambda journal_name, entity_names: None,
-    }
+# Back-compat alias: the contract home is sync_events.default_callbacks()
+# (tests and any external callers may import either name).
+_default_callbacks = default_callbacks
 
 
 # ---------------------------------------------------------------------------
@@ -193,7 +191,7 @@ def propose_new_entities(journal, known_names):
     try:
         result = chat_json(NEW_ENTITY_SYSTEM_PROMPT, user_prompt)
     except Exception as e:
-        print(f'  ! LLM error scanning for new entities: {e}', file=sys.stderr)
+        logger.warning('  ! LLM error scanning for new entities: %s', e)
         return []
 
     known_lower = {n.lower() for n in known_names}
@@ -204,7 +202,7 @@ def propose_new_entities(journal, known_names):
             continue
 
         if _is_known_entity(name, known_names):
-            print(f'      ! Skipping "{name}" -- matches existing entity (substring/fuzzy)')
+            logger.warning('      ! Skipping "%s" -- matches existing entity (substring/fuzzy)', name)
             continue
 
         suggested_type = (candidate.get('suggested_type') or 'character').strip().lower()
@@ -214,7 +212,7 @@ def propose_new_entities(journal, known_names):
         draft = (candidate.get('draft_entry') or '').strip()
         # Skip proposals where the LLM returned no actual content.
         if not draft:
-            print(f'      ! Skipping "{name}" — LLM returned empty draft_entry', file=sys.stderr)
+            logger.warning('      ! Skipping "%s" — LLM returned empty draft_entry', name)
             continue
 
         is_truncated = looks_truncated(draft)
@@ -261,7 +259,7 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
         Mutable set of known entity names; new-entity suggestions are added
         to it so later journals don't re-propose them.
     cbs : dict[str, callable]
-        Callback map (see :func:`_default_callbacks`).
+        Merged callback map (see :func:`sync_events.merge_callbacks`).
     tracker : RelationTypeTracker
         Loaded relation-type tracker passed through to ``propose_update``.
     cancelled_event : threading.Event | None
@@ -296,7 +294,7 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
             entity_names_for_journal.append(index[eid]['name'])
 
     if total_units > 0:
-        print(f'      {journal.get("name")}')
+        logger.info('      %s', journal.get('name'))
 
         # Emit full list of entities upfront so the UI can display them all.
         cbs['journal_entities_discovered'](
@@ -309,9 +307,10 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
 
         # New-entity scanning (first, so they appear before updates in the queue)
         if new_candidates and not cancelled_during_journal:
-            print(
-                f'      + {len(new_candidates)} new entity suggestion(s): '
-                + ', '.join(f'{c["entity_name"]} ({c["suggested_type"]})' for c in new_candidates)
+            logger.info(
+                '      + %d new entity suggestion(s): %s',
+                len(new_candidates),
+                ', '.join(f'{c["entity_name"]} ({c["suggested_type"]})' for c in new_candidates),
             )
             journal_name = journal.get('name', '')
             for candidate in new_candidates:
@@ -323,7 +322,7 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
             try:
                 entity = index[eid]
             except KeyError:
-                print(f'      ! Entity {eid} not found in index — skipping', file=sys.stderr)
+                logger.warning('      ! Entity %s not found in index — skipping', eid)
                 continue
 
             cbs['entity_started'](entity['name'], journal.get('name', ''))
@@ -331,7 +330,7 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
             try:
                 proposal = propose_update(eid, entity, journal, index, relation_tracker=tracker)
             except Exception as e:
-                print(f'      ! Error processing {entity["name"]}: {e}', file=sys.stderr)
+                logger.warning('      ! Error processing %s: %s', entity['name'], e)
                 proposal = {'_llm_error': str(e)}
 
             llm_result_data = None  # payload for llm_result callback
@@ -385,9 +384,10 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
             # The in-flight LLM call cannot be interrupted, but subsequent
             # entities won't start processing once cancelled.
             if cancelled_event is not None and cancelled_event.is_set():
-                print(
-                    f'\nSync cancelled by user after processing {journal_entity_count} entity(ies) for '
-                    f"'{journal.get('name', '')}'."
+                logger.info(
+                    "\nSync cancelled by user after processing %d entity(ies) for '%s'.",
+                    journal_entity_count,
+                    journal.get('name', ''),
                 )
                 cancelled_during_journal = True
                 # Roll back this journal's partial proposals: the journal stays
@@ -395,7 +395,7 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
                 # already-queued entries would duplicate them on the re-run.
                 removed = state.delete_pending_journal_proposals(journal['id'], journal_title=journal.get('name'))
                 if removed:
-                    print(f'      Removed {removed} partial proposal(s) for this journal.')
+                    logger.info('      Removed %d partial proposal(s) for this journal.', removed)
                 break
 
         # New-entity candidates always succeed (no LLM synopsis step).
@@ -427,9 +427,11 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
     ----------
     client : KankaClient | None
         Pre-built API client. If None, a fresh one is created (CLI default).
-    callbacks : dict[str, callable] | None
-        Callback functions keyed by event name. See _default_callbacks() for the
-        expected signature of each callback. Missing keys fall back to no-ops.
+    callbacks : Mapping[str, callable] | None
+        Callback overrides keyed by event name. Validated against
+        ``sync_events.IngestCallbacks`` by ``sync_events.merge_callbacks`` —
+        unknown keys or non-callable values raise ``ValueError``. Missing keys
+        fall back to no-ops.
     limit : int | None
         Max number of new journals to process this run (oldest-first).
     cancelled_event : threading.Event | None
@@ -447,19 +449,17 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
     if client is None:
         client = KankaClient()
 
-    cbs = _default_callbacks()
-    if callbacks:
-        cbs.update(callbacks)
+    cbs = merge_callbacks(callbacks)
 
     # --- Phase 1: Build entity index ----------------------------------------
-    print('Building character/location index...')
+    logger.info('Building character/location index...')
     index = build_entity_index(client)
     name_to_id = {data['name']: eid for eid, data in index.items()}
 
     last_sync = state.get_last_sync()
-    print(f'Fetching journals since: {last_sync or "(beginning -- full history)"}')
+    logger.info('Fetching journals since: %s', last_sync or '(beginning -- full history)')
     journals = client.get_journals(since=last_sync, journal_types=config.SESSION_JOURNAL_TYPES or None)
-    print(f'Fetched {len(journals)} journal(s) from Kanka.')
+    logger.info('Fetched %d journal(s) from Kanka.', len(journals))
 
     processed_ids = state.get_processed_journal_ids()
     to_process = [j for j in journals if j['id'] not in processed_ids]
@@ -468,12 +468,14 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
     total_new = len(to_process)
     if limit is not None and limit < total_new:
         to_process = to_process[:limit]
-        print(
-            f'{total_new} journal(s) are new; processing the oldest {len(to_process)} '
-            f'this run ({total_new - len(to_process)} will remain queued for a future run).'
+        logger.info(
+            '%d journal(s) are new; processing the oldest %d this run (%d will remain queued for a future run).',
+            total_new,
+            len(to_process),
+            total_new - len(to_process),
         )
     else:
-        print(f'{total_new} journal(s) are new; processing oldest-first.')
+        logger.info('%d journal(s) are new; processing oldest-first.', total_new)
 
     # --- Phase 2: Process journals -------------------------------------------
     known_names = set(name_to_id.keys())
@@ -491,7 +493,7 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
     for i, journal in enumerate(to_process, start=1):
         # Check for cancellation request before processing each journal.
         if cancelled_event is not None and cancelled_event.is_set():
-            print(f'\nSync cancelled by user after processing {total_journals_processed} journal(s).')
+            logger.info('\nSync cancelled by user after processing %d journal(s).', total_journals_processed)
             break
 
         t0 = time.time()
@@ -515,7 +517,9 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
             state.mark_journal_processed(journal['id'], title=journal.get('name'))
             elapsed = time.time() - t0
             mins, secs = divmod(int(elapsed), 60)
-            print(f"      ({i}/{len(to_process)}) '{journal.get('name')}' processed in {mins:02d}:{secs:02d}")
+            logger.info(
+                "      (%d/%d) '%s' processed in %02d:%02d", i, len(to_process), journal.get('name'), mins, secs
+            )
 
     # --- Phase 3: Finalize --------------------------------------------------
     if journals and len(to_process) == total_new:
@@ -532,23 +536,58 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
     }
 
     if total_proposals or total_new_entities:
-        print(
-            f'\nQueued {total_proposals} synopsis update(s) and {total_new_entities} new entity suggestion(s) this run.'
+        logger.info(
+            '\nQueued %d synopsis update(s) and %d new entity suggestion(s) this run.',
+            total_proposals,
+            total_new_entities,
         )
-        print('Run `python -m kanka_wiki_updater.review` to review and publish them.')
+        logger.info('Run `python -m kanka_wiki_updater.review` to review and publish them.')
     else:
-        print('\nNothing to queue this run.')
+        logger.info('\nNothing to queue this run.')
 
     return summary
 
 
 # ---------------------------------------------------------------------------
-# CLI entry point (unchanged behavior — wraps run_ingest with terminal callbacks)
+# CLI entry point (owns presentation: logging handlers + run_ingest)
 # ---------------------------------------------------------------------------
 
 
+def _configure_cli_logging():
+    """Attach CLI handlers to the module logger (called only from main()).
+
+    Reproduces the pre-M13 terminal output: INFO progress on stdout, WARNING+
+    diagnostics on stderr, bare-message format. Idempotent — repeated calls do
+    not stack handlers. Web/test code paths never call this, so the shared core
+    stays silent there (records propagate to the root logger, where unhandled
+    WARNING+ goes to stderr via ``logging.lastResort``).
+    """
+    if logger.handlers:
+        return
+
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+
+    class _BelowWarning(logging.Filter):
+        def filter(self, record):
+            return record.levelno < logging.WARNING
+
+    stdout_handler = logging.StreamHandler(sys.stdout)
+    stdout_handler.setLevel(logging.INFO)
+    stdout_handler.addFilter(_BelowWarning())
+    stdout_handler.setFormatter(logging.Formatter('%(message)s'))
+
+    stderr_handler = logging.StreamHandler(sys.stderr)
+    stderr_handler.setLevel(logging.WARNING)
+    stderr_handler.setFormatter(logging.Formatter('%(message)s'))
+
+    logger.addHandler(stdout_handler)
+    logger.addHandler(stderr_handler)
+
+
 def main(limit=None):
-    """CLI entry point for `python -m kanka_wiki_updater.sync_pipeline [--limit N]`."""
+    """CLI entry point for `python -m kanka_wiki_updater.sync.ingest_journal [--limit N]`."""
+    _configure_cli_logging()
     run_ingest(limit=limit)
 
 

@@ -100,10 +100,11 @@ Business logic for pushing proposals back to the Kanka API:
 - **`build_entity_index(client)`** — one-pass index keyed by `entity_id`
 - **`apply_proposal(client, proposal, entity_index_cache)`** — applies a single proposal: creates new entities (character/location/organization/creature), updates synopsis text, and handles relation create/update/delete with conflict detection for reverse-direction duplicates. Records `relation_results` (including the actual relation owner for reciprocals) and `created_*` keys on applied entries so batches are fully revertible.
 
-### 12. Sync Events — `sync/sync_events.py` (event type constants)
-Defines the contract between the web frontend and `ingest_journal.run_ingest()`:
+### 12. Sync Events — `sync/sync_events.py` (event constants + callback contract)
+Defines the contract between frontends (web, CLI) and `ingest_journal.run_ingest()`:
 - Event types: `EVENT_ENTITY_PROGRESS`, `EVENT_PROPOSAL_PUSHED`, `EVENT_STATUS_CHANGE`, `EVENT_SYNC_START`, `EVENT_SYNC_COMPLETE`
 - Entity statuses: `'pending'`, `'processing'`, `'done'`, `'skipped'`, `'error'`
+- Callback contract: `IngestCallbacks` (TypedDict) declares all 8 callbacks `run_ingest` emits; `default_callbacks()` provides no-op implementations; `merge_callbacks(overrides)` validates a caller mapping (unknown keys or non-callable values raise `ValueError` instead of being silently ignored)
 
 ### 13. Relation Support — `sync/relation_types.py`, `sync/default_attitudes.py`
 - **`relation_types.py`**: tracks known relation types, fuzzy matching, symmetric/inverse mappings; seeds from defaults on first run; approved types persist to the `known_relation_types` table
@@ -233,10 +234,10 @@ providers.py       ← config.py, requests, stdlib (lmstudio/strata/gemini/openc
 client.py (llm)    ← providers.py  (re-exports chat_json, LLMError)
 synopsis_generator.py ← mentions.py, prompts.py, llm/client.py, config
 
-ingest_journal.py    ← synopsis_generator.py, kanka_client.py, config, state, mentions
+ingest_journal.py    ← synopsis_generator.py, kanka_client.py, config, state, mentions, sync_events
 sync_orchestrator.py ← ingest_journal.py, kanka_client.py, config (threading, job lifecycle)
 sync_engine.py       ← kanka_client.py, config (apply proposals to Kanka)
-sync_events.py       ← stdlib only (event type constants)
+sync_events.py       ← stdlib only (event constants + IngestCallbacks contract)
 queue_manager.py     ← state.py, config (proposals table I/O + in-memory helpers)
 review/web/          ← synopsis_generator.py, mentions.py, kanka_client.py,
                       queue_manager.py, sync_engine.py, sync_orchestrator.py, state, flask
@@ -298,7 +299,7 @@ graph TB
         INGEST[sync/ingest_journal.py<br/>run_ingest, find_mentioned_entities,<br/>propose_new_entities]
         ORCHESTRATE[sync/sync_orchestrator.py<br/>start_sync, cancel_sync,<br/>get_job_status, threading]
         APPLY[sync/sync_engine.py<br/>resolve_entity, apply_proposal,<br/>relation_results + created_* recording]
-        EVENTS[sync/sync_events.py<br/>event type constants]
+        EVENTS[sync/sync_events.py<br/>event constants,<br/>IngestCallbacks contract]
     end
 
     subgraph Review["Review Layer"]
@@ -328,6 +329,7 @@ graph TB
     INGEST --> SYNOPSIS
     INGEST --> MENTIONS
     INGEST --> STATE
+    INGEST --> EVENTS
     ORCHESTRATE --> INGEST
     APPLY --> CLIENT
     APPLY --> EVENTS

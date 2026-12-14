@@ -78,7 +78,7 @@ kanka_wiki_updater/
 │   ├── sync_engine.py      # Apply proposals to Kanka: create/update/delete entities & relations
 │   ├── sync_orchestrator.py# Job lifecycle: start/cancel/status with per-entity progress
 │   ├── synopsis_generator.py # LLM-driven synopsis generation (used by ingest + review_web)
-│   ├── sync_events.py      # Event type constants for pipeline contract
+│   ├── sync_events.py      # Event constants + IngestCallbacks callback contract (validated merge)
 │   ├── default_attitudes.py  # Starting attitude values per relation type (guideline for LLM prompts)
 │   └── relation_types.py       # Track known relation types, fuzzy matching, symmetric/inverse mappings
 ├── review/                 # Review & queue management
@@ -143,7 +143,7 @@ Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfil
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **kanka_wiki_updater** (3061 symbols, 6427 relationships, 264 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **kanka_wiki_updater** (3191 symbols, 6929 relationships, 272 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
 > Index stale? Run `node .gitnexus/run.cjs analyze` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? `npx gitnexus analyze` (npm 11 crash → `npm i -g gitnexus`; #1939).
 

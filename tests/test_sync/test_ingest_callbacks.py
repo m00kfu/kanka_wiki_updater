@@ -7,6 +7,7 @@ Covers:
 """
 
 import json
+import logging
 import threading
 import time
 from collections import deque
@@ -674,3 +675,175 @@ class TestSyncOutputWithBufferContent:
         # Should still get status event and end marker even with empty buffer
         assert 'event: end' in body
         assert '"status": "completed"' in body
+
+
+# ============================================================================
+# M12: merge_callbacks — contract validation at the run_ingest entry
+# ============================================================================
+
+VALID_CALLBACK_KEYS = frozenset(
+    [
+        'entity_started',
+        'llm_result',
+        'proposal_queued',
+        'new_entity_suggestion',
+        'journal_completed',
+        'sync_started',
+        'sync_completed',
+        'journal_entities_discovered',
+    ]
+)
+
+
+class TestMergeCallbacks:
+    """merge_callbacks validates overrides against the IngestCallbacks contract."""
+
+    def test_none_returns_all_noops(self):
+        from kanka_wiki_updater.sync.sync_events import merge_callbacks
+
+        merged = merge_callbacks(None)
+        assert set(merged) == VALID_CALLBACK_KEYS
+        assert all(callable(fn) for fn in merged.values())
+
+    def test_empty_mapping_returns_defaults(self):
+        from kanka_wiki_updater.sync.sync_events import merge_callbacks
+
+        assert set(merge_callbacks({})) == VALID_CALLBACK_KEYS
+
+    def test_unknown_key_raises_valueerror_naming_offender_and_valid_keys(self):
+        from kanka_wiki_updater.sync.sync_events import merge_callbacks
+
+        with pytest.raises(ValueError) as excinfo:
+            merge_callbacks({'entity_startd': lambda *a: None})
+        msg = str(excinfo.value)
+        assert 'entity_startd' in msg  # the offending key is named
+        assert 'sync_completed' in msg  # plus the list of valid keys
+
+    def test_multiple_unknown_keys_all_reported(self):
+        from kanka_wiki_updater.sync.sync_events import merge_callbacks
+
+        with pytest.raises(ValueError) as excinfo:
+            merge_callbacks({'llmresult': lambda *a: None, 'journal_complete': lambda *a: None})
+        msg = str(excinfo.value)
+        assert 'llmresult' in msg
+        assert 'journal_complete' in msg
+
+    def test_non_callable_value_raises_valueerror(self):
+        from kanka_wiki_updater.sync.sync_events import merge_callbacks
+
+        with pytest.raises(ValueError, match='sync_started'):
+            merge_callbacks({'sync_started': 'not-a-callable'})
+
+    def test_known_key_overrides_default(self):
+        from kanka_wiki_updater.sync.sync_events import merge_callbacks
+
+        calls = []
+        merged = merge_callbacks({'sync_started': lambda total_j, est_e: calls.append((total_j, est_e))})
+        merged['sync_started'](3, None)
+        assert calls == [(3, None)]
+
+    def test_partial_override_keeps_remaining_defaults(self):
+        from kanka_wiki_updater.sync.sync_events import merge_callbacks
+
+        merged = merge_callbacks({'proposal_queued': lambda p: None})
+        assert set(merged) == VALID_CALLBACK_KEYS
+        # Untouched keys remain no-op defaults and stay callable
+        merged['sync_completed'](1, 2)  # does not raise
+
+
+class TestIngestJournalAlias:
+    """ingest_journal._default_callbacks stays a thin alias of the contract."""
+
+    def test_alias_matches_sync_events_defaults(self):
+        from kanka_wiki_updater.sync import ingest_journal
+        from kanka_wiki_updater.sync.sync_events import default_callbacks
+
+        assert ingest_journal._default_callbacks is default_callbacks
+
+
+# ============================================================================
+# M13: the shared core emits no human-facing output; logging carries progress
+# ============================================================================
+
+
+class TestCoreSilence:
+    """run_ingest writes nothing to stdout/stderr — progress goes via the logger."""
+
+    def test_run_ingest_writes_nothing_to_terminal(self, state_db, capsys, caplog):
+        from kanka_wiki_updater.sync import ingest_journal as ij
+
+        caplog.set_level(logging.INFO, logger='kanka_wiki_updater.sync.ingest_journal')
+
+        mock_client = umock.MagicMock()
+        mock_client.get_journals.return_value = []
+
+        with umock.patch.object(ij, 'build_entity_index', return_value={}):
+            summary = ij.run_ingest(client=mock_client)
+
+        captured = capsys.readouterr()
+        assert captured.out == ''
+        assert captured.err == ''
+        assert summary['journals_processed'] == 0
+
+        messages = [r.getMessage() for r in caplog.records if r.name == 'kanka_wiki_updater.sync.ingest_journal']
+        assert any('Building character/location index' in m for m in messages)
+        assert any('Fetching journals since' in m for m in messages)
+        assert any('Fetched 0 journal(s) from Kanka.' in m for m in messages)
+        assert any('0 journal(s) are new; processing oldest-first.' in m for m in messages)
+        assert any('Nothing to queue this run.' in m for m in messages)
+
+    def test_run_ingest_logs_error_conditions_as_warning(self, state_db, capsys, caplog):
+        """Handled `!`-style diagnostics log at WARNING, never print."""
+        from kanka_wiki_updater.sync import ingest_journal as ij
+
+        caplog.set_level(logging.INFO, logger='kanka_wiki_updater.sync.ingest_journal')
+
+        mock_client = umock.MagicMock()
+        mock_client.get_journals.return_value = [
+            {
+                'id': '1',
+                'name': 'Session 1',
+                'entry': '<p>Test</p>',
+                'date': '2024-01-01',
+                'updated_at': '2024-01-01T00:00:00Z',
+            },
+        ]
+
+        index = {'42': {'name': 'Kael', 'kind': 'character', 'local_id': 101, 'entry': '<p>Old text.</p>'}}
+        with (
+            umock.patch.object(ij, 'build_entity_index', return_value=index),
+            umock.patch.object(ij, 'find_mentioned_entities', return_value=['42']),
+            umock.patch.object(ij, 'propose_new_entities', return_value=[]),
+            umock.patch.object(ij, 'propose_update', side_effect=RuntimeError('boom')),
+        ):
+            ij.run_ingest(client=mock_client)
+
+        captured = capsys.readouterr()
+        assert captured.out == ''
+        assert captured.err == ''
+
+        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        assert any('Error processing Kael: boom' in m for m in warnings)
+
+    def test_cli_logging_helper_splits_info_and_warning_streams(self, capsys):
+        """_configure_cli_logging reproduces the classic terminal output split."""
+        from kanka_wiki_updater.sync import ingest_journal as ij
+
+        # Detach any handlers a previous test may have left so this one owns them
+        for h in list(ij.logger.handlers):
+            ij.logger.removeHandler(h)
+        ij.logger.propagate = True
+
+        ij._configure_cli_logging()
+        try:
+            ij.logger.info('progress line')
+            ij.logger.warning('  ! diagnostic line')
+        finally:
+            for h in list(ij.logger.handlers):
+                ij.logger.removeHandler(h)
+            ij.logger.setLevel(logging.NOTSET)
+            ij.logger.propagate = True
+
+        captured = capsys.readouterr()
+        assert captured.out == 'progress line\n'
+        assert captured.err == '  ! diagnostic line\n'
