@@ -51,6 +51,7 @@ try:
         linked_entity_ids,
         strip_html,
     )
+    from .core.text_utils import looks_truncated
     from .synopsis_generator import (
         NEW_ENTITY_SYSTEM_PROMPT,
         NEW_ENTITY_USER_PROMPT_TEMPLATE,
@@ -71,6 +72,7 @@ except ImportError:
         linked_entity_ids,
         strip_html,
     )
+    from kanka_wiki_updater.core.text_utils import looks_truncated
     from kanka_wiki_updater.sync.relation_types import RelationTypeTracker
     from kanka_wiki_updater.sync.synopsis_generator import (  # noqa: F401 -- kept for potential external callers
         NEW_ENTITY_SYSTEM_PROMPT,
@@ -215,11 +217,7 @@ def propose_new_entities(journal, known_names):
             print(f'      ! Skipping "{name}" — LLM returned empty draft_entry', file=sys.stderr)
             continue
 
-        is_truncated = False
-        if draft:
-            last = draft.rstrip()[-1:] if len(draft) > 1 else ''
-            if last in (',', ':', ';', '(', '['):
-                is_truncated = True
+        is_truncated = looks_truncated(draft)
 
         journal_id = getattr(journal, 'id', None) or (journal.get('id') if isinstance(journal, dict) else None)
         proposals.append(

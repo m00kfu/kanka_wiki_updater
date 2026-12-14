@@ -50,6 +50,7 @@ from kanka_wiki_updater.core.prompts import (
     SYSTEM_PROMPT,
     USER_PROMPT_TEMPLATE,
 )
+from kanka_wiki_updater.core.text_utils import looks_truncated
 from kanka_wiki_updater.llm.client import LLMError, chat_json
 
 # ---------------------------------------------------------------------------
@@ -256,30 +257,36 @@ def _build_prompts(entity_id, entity, journal, index, display_name_map=None, kno
     return session_text, user_prompt
 
 
-# Matches [journal:N|Name] at the start of a paragraph.  Name may contain
-# nested Kanka references like [location:...|...] so we can't use [^]]*.
-# Instead, find the opening marker then scan for the balanced closing ].
-def _parse_journal_tag_open(s):
-    """If *s* starts with ``[journal:N|Name]``, return ``(id, full_match)``,
-    else ``(None, None)``.  Handles nested brackets inside *Name*.
+# Journal tags look like [journal:N|Name] at the start of a paragraph.  Name
+# may contain nested Kanka references like [location:...|...] so we can't use
+# [^]]* — find the opening marker, then scan for the balanced closing ].
+def _split_journal_tag(s):
+    """Split a leading ``[journal:N|Name]`` (or bare ``[journal:N]``) tag.
+
+    Returns ``(journal_id, name, end_idx)`` where *name* is ``None`` for
+    bare tags and *end_idx* is the index just past the closing ``]``
+    (so ``s[:end_idx]`` is the full tag, ``s[end_idx:]`` the remainder);
+    ``None`` if *s* doesn't start with a well-formed journal tag.
+    Names may contain nested brackets (e.g. ``[location:N|...]``), so the
+    closing bracket is found by depth counting, not regex.
     """
     if not s.startswith('[journal:'):
-        return None, None
-    # skip past '[journal:'
+        return None
     rest = s[len('[journal:') :]  # e.g. '123|Some text [loc:...|...] more'
-    # find the pipe separating ID from name
-    idx = rest.find('|')
-    if idx < 0:
-        # bare [journal:N] with no name — still valid
-        journal_id = rest.rstrip(']')
+    pipe_idx = rest.find('|')
+    if pipe_idx < 0:
+        # bare [journal:N] — id runs up to the first ']'
+        close = rest.find(']')
+        if close < 0:
+            return None
+        journal_id = rest[:close]
         if not journal_id.isdigit():
-            return None, None
-        full_match = '[journal:' + journal_id + ']'
-        return journal_id, full_match
-    journal_id = rest[:idx]
+            return None
+        return journal_id, None, len('[journal:') + close + 1
+    journal_id = rest[:pipe_idx]
     if not journal_id.isdigit():
-        return None, None
-    after_pipe = rest[idx + 1 :]  # e.g. 'Name [loc:...|...] more'
+        return None
+    after_pipe = rest[pipe_idx + 1 :]  # e.g. 'Name [loc:...|...] more'
     # find the matching closing ] by counting nested brackets
     depth = 0
     for i, ch in enumerate(after_pipe):
@@ -287,11 +294,10 @@ def _parse_journal_tag_open(s):
             depth += 1
         elif ch == ']':
             if depth == 0:
-                full_match = '[journal:' + rest[:idx] + '|' + after_pipe[:i] + ']'
-                return journal_id, full_match
-            else:
-                depth -= 1
-    return None, None
+                # ']' sits at stripped-index len('[journal:') + pipe_idx + 1 + i
+                return journal_id, after_pipe[:i], len('[journal:') + pipe_idx + 2 + i
+            depth -= 1
+    return None
 
 
 def _normalize_proposed(raw_proposed):
@@ -332,50 +338,25 @@ def _inject_journal_italics(text, display_name_map):
     for para in paragraphs:
         stripped = para.lstrip()
         prefix_spaces = para[: len(para) - len(stripped)]  # leading whitespace
-        if not stripped.startswith('[journal:'):
+        parsed = _split_journal_tag(stripped)
+        if parsed is None or parsed[1] is None:
+            # No tag, or a bare [journal:N] — nothing to italicize.
             result.append(para)
             continue
-        # Use the same balanced-bracket logic as _parse_journal_tag_open
-        rest = stripped[len('[journal:') :]
-        pipe_idx = rest.find('|')
-        if pipe_idx < 0:
-            # bare [journal:N] — no name to italicize
-            result.append(para)
-            continue
-        journal_id = rest[:pipe_idx]
-        after_pipe = rest[pipe_idx + 1 :]
-        # Find the matching closing ] by counting nested brackets
-        depth = 0
-        close_idx = -1
-        for i, ch in enumerate(after_pipe):
-            if ch == '[':
-                depth += 1
-            elif ch == ']':
-                if depth == 0:
-                    close_idx = i
-                    break
-                else:
-                    depth -= 1
-        if close_idx < 0:
-            result.append(para)
-            continue
-        name = after_pipe[:close_idx].strip()
+        journal_id, name, end_idx = parsed
+        name = name.strip()
         # Check if already has <i> tags around the name
         expected_with_i = f'<i>{name}</i>'
         if expected_with_i in stripped:
             result.append(para)  # already formatted
             continue
         # Look up canonical display name for this journal ID
-        jid_str = journal_id.strip()
-        if jid_str not in display_name_map or display_name_map[jid_str] != name:
+        if journal_id not in display_name_map or display_name_map[journal_id] != name:
             result.append(para)  # different session — leave as-is
             continue
-        # Inject <i> tags: rebuild tag as [journal:N|<i>Name</i>]
-        # The closing ] is at position close_idx within after_pipe,
-        # which corresponds to position (len('[journal:') + pipe_idx
-        # + 1 + close_idx) in stripped.
-        bracket_end = len('[journal:') + pipe_idx + 1 + close_idx
-        new_para = prefix_spaces + '[journal:' + rest[:pipe_idx] + '|<i>' + name + '</i>]' + stripped[bracket_end + 1 :]
+        # Inject <i> tags: rebuild tag as [journal:N|<i>Name</i>];
+        # end_idx is the index just past the closing ']' in *stripped*.
+        new_para = prefix_spaces + '[journal:' + journal_id + '|<i>' + name + '</i>]' + stripped[end_idx:]
         result.append(new_para)
 
     return '\n\n'.join(result)
@@ -427,10 +408,10 @@ def _deduplicate_journal_tags(text):
 
     for para in paragraphs:
         stripped = para.lstrip()
-        journal_id, full_tag = _parse_journal_tag_open(stripped)
-        if journal_id is not None:
-            # journal_id and full_tag already set by _parse_journal_tag_open
-            rest = stripped[len(full_tag) :]
+        parsed = _split_journal_tag(stripped)
+        if parsed is not None:
+            journal_id, _name, end_idx = parsed
+            rest = stripped[end_idx:]
             prefix = para[: len(para) - len(stripped)]  # leading whitespace
             if block_journal_id == journal_id:
                 # Duplicate tag within the same contiguous tagged block.
@@ -533,6 +514,122 @@ def compute_new_attitude(current_score: int | None, delta: int) -> int:
     return max(-100, min(100, current_score + delta))
 
 
+# ---------------------------------------------------------------------------
+# Named pipeline steps for build_synopsis_proposal
+# (extracted so each step is unit-testable without mocking chat_json)
+# ---------------------------------------------------------------------------
+
+
+def _annotate_type_status(rc: dict, tracker) -> dict:
+    """Return a copy of *rc* with ``_type_status`` and ``similar_types`` filled in.
+
+    Single-relation analogue of ``RelationTypeTracker.enrich_proposals``
+    (``sync/relation_types.py``), which does the same enrichment per proposal
+    on queue load.  Entries that already carry ``_type_status`` pass through
+    unchanged (idempotent).
+
+    Outcomes:
+      * ``tracker is None``            → ``'unknown'`` (no tracker to validate against).
+      * known (or empty) label         → ``'known'``, no suggestions.
+      * unknown non-empty label        → ``'new_suggested'`` + fuzzy suggestions.
+    """
+    out = dict(rc)
+    if '_type_status' in out:
+        return out
+    if tracker is None:
+        out['_type_status'] = 'unknown'
+        out['similar_types'] = []
+        return out
+
+    label = (rc.get('relation') or '').strip()
+    if label and tracker.is_known(label):
+        out['_type_status'] = 'known'
+        out['similar_types'] = []
+    elif label:
+        out['_type_status'] = 'new_suggested'
+        out['similar_types'] = tracker.suggest_similar(label)
+    else:
+        out['_type_status'] = 'known'
+        out['similar_types'] = []
+    return out
+
+
+def _detect_info_loss(proposed_text: str, entity: dict) -> tuple[str, bool]:
+    """Compare *proposed_text* against the entity's previous entry.
+
+    Detects when the LLM output is significantly shorter than the input, which
+    often means information was lost (summarized/condensed instead of
+    preserved).  The caller uses the flag so the review UI can warn the human
+    reviewer.
+
+    Returns
+    -------
+    tuple[str, bool]
+        ``(previous_text, is_potentially_truncated)`` — *previous_text* is the
+        citation-stripped prior entry (falling back to the verbatim text when
+        stripping empties it), so length comparisons aren't skewed by
+        ``[journal:N|...]`` tags.
+    """
+    _prev_raw = entity.get('entry', '') or ''
+    _prev_stripped = JOURNAL_LINK_RE.sub('', _prev_raw)
+    previous_text = _prev_stripped if _prev_stripped.strip() else _prev_raw
+
+    _info_loss_threshold = 0.65  # flag if new text < 65% of old text length
+    is_potentially_truncated = len(proposed_text) < _info_loss_threshold * len(previous_text)
+    return previous_text, is_potentially_truncated
+
+
+def _apply_attitude_deltas(relation_changes: list[dict], entity: dict, index: dict) -> None:
+    """Convert each create/update entry's ``attitude_delta`` into an absolute ``attitude``.
+
+    Mutates *relation_changes* in place.  The transient ``attitude_delta`` field
+    is popped from the output.  Entries without a delta keep their attitude
+    unset (backward compat — downstream leaves the relation's attitude as-is).
+
+    If ``target_name`` doesn't resolve in the index but a delta was provided:
+      * for "create": apply the delta from baseline 0 (new relation);
+      * for "update": still apply it — the LLM may have misspelled the name;
+        the reviewer can correct it in the UI.
+    """
+    for rc in relation_changes:
+        action = (rc.get('action') or '').strip().lower()
+        if action not in ('create', 'update'):
+            continue
+
+        delta = rc.pop('attitude_delta', None)  # transient field, remove from output
+        if delta is None:
+            continue  # LLM didn't provide a delta — leave attitude as-is (backward compat)
+
+        target_name = rc.get('target_name', '')
+        entity_relations = entity.get('relations') or []
+        target_id = exact_entity_match(target_name, index)
+        current_score = _get_current_attitude(entity_relations, target_id) if target_id else None
+
+        rc['attitude'] = compute_new_attitude(current_score, delta)
+
+
+def _validate_relation_changes(raw_rels: list[dict], tracker, entity: dict, index: dict) -> list[dict]:
+    """Full relation sub-pipeline for a proposal's raw LLM relation output.
+
+    Steps: annotate each raw entry with ``_type_status`` → apply attitude
+    deltas → generate reciprocal (mirror-direction) entries → annotate the
+    reciprocals (they inherit nothing from their originals; asymmetric
+    inverses need their own lookup).
+    """
+    validated = [_annotate_type_status(rc, tracker) for rc in raw_rels]
+
+    _apply_attitude_deltas(validated, entity, index)
+
+    # For each owner->target relation, create a target->owner mirror entry.
+    # Asymmetric types (parent<->child) use inverse labels; symmetric/unknown use same label.
+    validated = _generate_reciprocals(validated, entity['name'])
+
+    # Enrich reciprocal entries with _type_status (originals are already done).
+    if tracker:
+        validated = [_annotate_type_status(rc, tracker) for rc in validated]
+    return validated
+
+
 def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, relation_tracker=None, force=False):
     """Build a synopsis update proposal for an entity based on a single journal entry.
 
@@ -622,15 +719,11 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, 
     # bare ] from deduplication and </i>] from italic injection).
     proposed_text = _ensure_trailing_space_after_journal_tags(proposed_text)
 
-    # Detect when the LLM output is significantly shorter than the input,
-    # which often means information was lost (summarized/condensed instead
-    # of preserved). Flag it so review.py can warn the human reviewer.
+    # ── Step: detect info loss ────────────────────────────────────
+    # Compares normalized proposed text against the citation-stripped prior
+    # entry (see _detect_info_loss); the flag feeds the review-UI warning.
     _prev_raw = entity.get('entry', '') or ''
-    _prev_stripped = JOURNAL_LINK_RE.sub('', _prev_raw)
-    previous_text = _prev_stripped if _prev_stripped.strip() else _prev_raw
-
-    _info_loss_threshold = 0.65  # flag if new text < 65% of old text length
-    is_potentially_truncated = len(proposed_text) < _info_loss_threshold * len(previous_text)
+    previous_text, is_potentially_truncated = _detect_info_loss(proposed_text, entity)
 
     no_text_change = normalize_text(proposed_text) == normalize_text(previous_text)
     if no_text_change:
@@ -644,76 +737,22 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, 
             )
         return None  # model decided nothing meaningfully changed
 
-    synopsis_result['truncated'] = synopsis_result.get('truncated', False) or '[TRUNCATED:' in (
-        synopsis_result.get('change_summary', '') or ''
-    )
-    if is_potentially_truncated and not synopsis_result['truncated']:
-        synopsis_result['_info_loss_warning'] = True  # internal flag for review.py
+    # ── Step: truncation / info-loss flags ─────────────────────────
+    # Computed once here and used directly in the return dict (previously
+    # written into synopsis_result and then recomputed — single source now).
+    change_summary = synopsis_result.get('change_summary', '')
+    truncated = synopsis_result.get('truncated', False) or '[TRUNCATED:' in (change_summary or '')
+    # Internal flag for review.py: output looks condensed and the LLM didn't
+    # already self-report truncation.
+    info_loss_warning = is_potentially_truncated and not truncated
 
-    # Parse and validate relation_changes from the *separate* relation LLM call
+    # ── Step: relation validation / attitudes / reciprocals ────────
+    # Parse relation_changes from the *separate* relation LLM call and run the
+    # full sub-pipeline (_validate_relation_changes).
     if config.GENERATE_RELATIONS:
-        raw_rels = relation_result.get('relation_changes') or []
-        validated_rels = []
-        for rc in raw_rels:
-            validated = dict(rc)
-            if relation_tracker:
-                label = (rc.get('relation') or '').strip()
-                if label and relation_tracker.is_known(label):
-                    validated['_type_status'] = 'known'
-                    validated['similar_types'] = []
-                elif label:
-                    validated['_type_status'] = 'new_suggested'
-                    validated['similar_types'] = relation_tracker.suggest_similar(label)
-                else:
-                    validated['_type_status'] = 'known'
-                    validated['similar_types'] = []
-            else:
-                validated['_type_status'] = 'unknown'
-                validated['similar_types'] = []
-            validated_rels.append(validated)
-
-        # ── Apply attitude deltas from LLM output ────────────────────
-        if validated_rels:
-            for rc in validated_rels:
-                action = (rc.get('action') or '').strip().lower()
-                if action not in ('create', 'update'):
-                    continue
-
-                delta = rc.pop('attitude_delta', None)  # transient field, remove from output
-                if delta is None:
-                    continue  # LLM didn't provide a delta — leave attitude as-is (backward compat)
-
-                target_name = rc.get('target_name', '')
-                entity_relations = entity.get('relations') or []
-                target_id = exact_entity_match(target_name, index)
-                current_score = _get_current_attitude(entity_relations, target_id) if target_id else None
-
-                # If target_name doesn't resolve but delta was provided:
-                # - For "create": apply delta from baseline 0 (new relation)
-                # - For "update": still apply it — the LLM may have misspelled the name;
-                #   the reviewer can correct it in the UI.
-                rc['attitude'] = compute_new_attitude(current_score, delta)
-
-        # -- Generate reciprocals for all relation changes -----------------
-        # For each owner->target relation, create a target->owner mirror entry.
-        # Asymmetric types (parent<->child) use inverse labels; symmetric/unknown use same label.
-        validated_rels = _generate_reciprocals(validated_rels, entity['name'])
-
-        # Enrich reciprocal entries with _type_status (they inherit from originals,
-        # but asymmetric inverses need their own lookup).
-        if relation_tracker:
-            for rc in validated_rels:
-                label = (rc.get('relation') or '').strip()
-                if '_type_status' not in rc:
-                    if label and relation_tracker.is_known(label):
-                        rc['_type_status'] = 'known'
-                        rc['similar_types'] = []
-                    elif label:
-                        rc['_type_status'] = 'new_suggested'
-                        rc['similar_types'] = relation_tracker.suggest_similar(label)
-                    else:
-                        rc['_type_status'] = 'known'
-                        rc['similar_types'] = []
+        validated_rels = _validate_relation_changes(
+            relation_result.get('relation_changes') or [], relation_tracker, entity, index
+        )
     else:
         validated_rels = []
 
@@ -732,14 +771,11 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, 
         # the revert tooling must restore THIS, or citations get wiped.
         'previous_entry_full': _prev_raw,
         'proposed_entry': proposed_text,
-        'change_summary': synopsis_result.get('change_summary', ''),
+        'change_summary': change_summary,
         'relation_changes': validated_rels,
         'uncertain': synopsis_result.get('uncertain', []),
-        'truncated': (
-            synopsis_result.get('truncated', False)
-            or '[TRUNCATED:' in (synopsis_result.get('change_summary', '') or '')
-        ),
-        '_info_loss_warning': is_potentially_truncated and not synopsis_result['truncated'],
+        'truncated': truncated,
+        '_info_loss_warning': info_loss_warning,
         'status': 'pending',
     }
 
@@ -971,11 +1007,7 @@ def _regenerate_new_entity(client, proposal, src_journal, regen_max, force=False
             }
         return {'ok': False, 'error': 'LLM returned an empty draft.'}
 
-    is_truncated = False
-    if draft_entry:
-        last_char = draft_entry.rstrip()[-1:] if len(draft_entry) > 1 else ''
-        if last_char in (',', ':', ';', '(', '['):
-            is_truncated = True
+    is_truncated = looks_truncated(draft_entry)
 
     return {
         'ok': True,
