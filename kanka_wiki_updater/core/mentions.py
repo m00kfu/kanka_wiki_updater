@@ -370,7 +370,7 @@ def auto_link_entry(text, index, exclude_entity_id=None, min_name_length=4):
     Existing link spans (and ones inserted earlier in this same call) are
     never matched into.
 
-    `index` is the same shape sync_pipeline.py builds:
+    `index` is the same shape ``build_entity_index()`` produces:
     {entity_id: {"name": ..., "kind": "character"|"location", ...}}.
 
     Returns (new_text, linked) where linked is a list of (entity_id, name)

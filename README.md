@@ -128,7 +128,7 @@ proposals as "Synopsis Only" (syncs just the synopsis without relation changes).
   default — lower `KANKA_REQUEST_INTERVAL` in `.env` if you're a subscriber
   and want more speed.
 - **Nothing auto-publishes.** If you eventually trust it enough to skip the
-  review step, you could wire `propose_update`'s output straight into the
+  review step, you could wire the sync proposals straight into the
   apply logic in `sync_engine.apply_proposal()` — but I'd watch it across a few real sessions
   first, since LLMs will occasionally invent a connection that "sounds
   right" but isn't actually in the notes.

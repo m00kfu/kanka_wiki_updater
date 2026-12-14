@@ -65,7 +65,7 @@ In-memory tracker with Unicode progress bar using `\r` carriage return for in-pl
 ### 7. Synopsis Generation — `sync/synopsis_generator.py`
 Shared LLM-driven synopsis generation used by both ingest_journal and the review UI:
 - **`build_synopsis_proposal()`** — core function: builds prompts, calls the LLM, parses response, normalises paragraphs, deduplicates journal tags, injects `<i>` italics into citation tags
-- **`propose_update()`** — thin wrapper for ingest_journal compatibility
+- **`regenerate_proposal()`** — re-runs proposal generation for an existing queue proposal (review UI regenerate button)
 - **`build_entity_index()`** — one-pass index of all characters/locations/organizations/creatures keyed by entity_id
 - **`relation_summary()`** — human-readable relation summary for LLM prompts
 - **`JOURNAL_LINK_RE`** — regex for `[journal:N|...]` citation tags (shared with revert/backfill logic)
@@ -80,7 +80,7 @@ The shared ingestion core (backend only — never run directly). Orchestrates th
 1. **`build_entity_index()`** — gathers all known entities + their current synopses and relations into an in-memory index
 2. Fetches journals since last sync cursor via `KankaClient.get_journals()`
 3. **`find_mentioned_entities()`** — parses `[entity:N]` links + fuzzy name matches per journal
-4. For each mentioned entity, calls the LLM through **`propose_update()`** to generate a revised synopsis and relation changes (skipped entirely in `GENERATE_RELATIONS=false` mode)
+4. For each mentioned entity, calls the LLM through **`build_synopsis_proposal()`** to generate a revised synopsis and relation changes (skipped entirely in `GENERATE_RELATIONS=false` mode)
 5. Applies relation changes locally so subsequent journals see updated drafts (**"memory index"** carry-forward)
 6. Identifies new entities via **`propose_new_entities()`**
 7. Appends all proposals to the SQLite `proposals` table
@@ -154,7 +154,7 @@ ingest_journal.run_ingest(client, callbacks, limit, cancelled_event)
         propose_new_entities(journal, names)    → LLM new-entity scan
         for each mentioned entity:
           callbacks['entity_started'](name, jnl)
-          propose_update(entity_id, entity, journal, index)
+          build_synopsis_proposal(entity_id, entity, journal, index)
             └── chat_json(system_prompt + user_prompt)  → llm/providers.py:chat_json()
                  ├── lmstudio_chat() | strata_chat() | gemini_chat() | opencode_chat()
                  └── _extract_json(raw_response)        → json_repair fallback
@@ -292,7 +292,7 @@ graph TB
     end
 
     subgraph SynopsisGen["Synopsis Generation"]
-        SYNOPSIS[sync/synopsis_generator.py<br/>build_synopsis_proposal,<br/>propose_update, build_entity_index,<br/>JOURNAL_LINK_RE]
+        SYNOPSIS[sync/synopsis_generator.py<br/>build_synopsis_proposal,<br/>regenerate_proposal, build_entity_index,<br/>JOURNAL_LINK_RE]
     end
 
     subgraph Pipeline["Sync Engine"]

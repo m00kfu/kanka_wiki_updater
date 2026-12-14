@@ -53,8 +53,8 @@ from kanka_wiki_updater.sync.synopsis_generator import (
     NEW_ENTITY_USER_PROMPT_TEMPLATE,
     _build_journal_url,
     _is_known_entity,
+    build_synopsis_proposal,
     chat_json,
-    propose_update,
 )
 
 logger = logging.getLogger(__name__)
@@ -77,7 +77,7 @@ _default_callbacks = default_callbacks
 
 
 # ---------------------------------------------------------------------------
-# Business logic (extracted from sync_pipeline.py — unchanged behavior)
+# Business logic
 # ---------------------------------------------------------------------------
 
 
@@ -207,7 +207,7 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
     cbs : dict[str, callable]
         Merged callback map (see :func:`sync_events.merge_callbacks`).
     tracker : RelationTypeTracker
-        Loaded relation-type tracker passed through to ``propose_update``.
+        Loaded relation-type tracker passed through to ``build_synopsis_proposal``.
     cancelled_event : threading.Event | None
         Checked after each entity's LLM call completes; when set, processing
         stops for this journal and its partial proposals are rolled back.
@@ -274,7 +274,7 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
             cbs['entity_started'](entity['name'], journal.get('name', ''))
 
             try:
-                proposal = propose_update(eid, entity, journal, index, relation_tracker=tracker)
+                proposal = build_synopsis_proposal(eid, entity, journal, index, relation_tracker=tracker)
             except Exception as e:
                 logger.warning('      ! Error processing %s: %s', entity['name'], e)
                 proposal = {'_llm_error': str(e)}

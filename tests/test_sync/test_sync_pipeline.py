@@ -337,13 +337,13 @@ def test_is_known_entity_partial_name_is_substring():
     assert _is_known_entity('Aerendel', ['Lord Aerendyl']) is False  # not a substring, fuzzy < threshold
 
 
-# --- propose_update truncation flag tests (Task 16: truncated output detection) ---
+# --- build_synopsis_proposal truncation flag tests (Task 16: truncated output detection) ---
 
 
-def test_propose_update_truncated_flag():
+def test_build_synopsis_proposal_truncated_flag():
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -362,18 +362,18 @@ def test_propose_update_truncated_flag():
             'truncated': True,  # LLM hit token limit
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result['truncated'] is True
 
 
-def test_propose_update_records_previous_entry_full_with_citations():
+def test_build_synopsis_proposal_records_previous_entry_full_with_citations():
     """previous_entry feeds the UI diff with citation tags stripped, but
     previous_entry_full must keep the verbatim Kanka text so the revert
     tooling doesn't wipe existing [journal:N|...] citations."""
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -398,16 +398,16 @@ def test_propose_update_records_previous_entry_full_with_citations():
             'relation_changes': [],
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert '[journal:700' not in result['previous_entry']  # stripped for diff
     assert result['previous_entry_full'] == old_entry  # verbatim for revert
 
 
-def test_propose_update_not_truncated():
+def test_build_synopsis_proposal_not_truncated():
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -425,7 +425,7 @@ def test_propose_update_not_truncated():
             'relation_changes': [],
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert 'truncated' not in result or result['truncated'] is False
 
@@ -504,7 +504,7 @@ def test_propose_new_entities_masks_existing_entity_links():
 
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -522,7 +522,7 @@ def test_propose_new_entities_masks_existing_entity_links():
             'relation_changes': [],
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result['_journal_id'] == 789
 
@@ -562,11 +562,11 @@ def test_propose_new_entities_skips_empty_draft_entry():
 # --- _is_new_info and journal link injection tests (Task 3) ---
 
 
-def test_propose_update_injects_journal_link_when_new_info():
+def test_build_synopsis_proposal_injects_journal_link_when_new_info():
     """When LLM adds a journal tag to new content, it passes through unchanged."""
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -592,18 +592,18 @@ def test_propose_update_injects_journal_link_when_new_info():
             '_is_new_info': True,
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result is not None
     # Journal tag from LLM output passes through as-is.
     assert '[journal:9431667|<i>Session 1: The Beginning</i>]' in result['proposed_entry']
 
 
-def test_propose_update_injects_journal_link_before_last_paragraph():
+def test_build_synopsis_proposal_injects_journal_link_before_last_paragraph():
     """When LLM adds a journal tag to new content at the end, it passes through unchanged."""
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -632,7 +632,7 @@ def test_propose_update_injects_journal_link_before_last_paragraph():
             '_is_new_info': True,
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result is not None
     proposed = result['proposed_entry']
@@ -644,11 +644,11 @@ def test_propose_update_injects_journal_link_before_last_paragraph():
     assert 'retired' in proposed
 
 
-def test_propose_update_injects_journal_link_at_new_info_start():
+def test_build_synopsis_proposal_injects_journal_link_at_new_info_start():
     """When LLM adds a journal tag to paragraph 2 (middle), it passes through unchanged."""
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -677,7 +677,7 @@ def test_propose_update_injects_journal_link_at_new_info_start():
             '_is_new_info': True,
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result is not None
     proposed = result['proposed_entry']
@@ -692,11 +692,11 @@ def test_propose_update_injects_journal_link_at_new_info_start():
     assert 'sword' in paras[journal_para_idx].lower()
 
 
-def test_propose_update_multi_new_paragraph_indices_injects_at_each():
+def test_build_synopsis_proposal_multi_new_paragraph_indices_injects_at_each():
     """When LLM adds journal tags to multiple paragraphs, they all pass through."""
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -726,7 +726,7 @@ def test_propose_update_multi_new_paragraph_indices_injects_at_each():
             '_is_new_info': True,
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result is not None
     proposed = result['proposed_entry']
@@ -741,11 +741,11 @@ def test_propose_update_multi_new_paragraph_indices_injects_at_each():
     assert 'adventures' in paras[2].lower()
 
 
-def test_propose_update_consecutive_indices_only_first_tagged():
+def test_build_synopsis_proposal_consecutive_indices_only_first_tagged():
     """When LLM adds a journal tag to only the first of consecutive new paragraphs, it passes through."""
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -776,7 +776,7 @@ def test_propose_update_consecutive_indices_only_first_tagged():
             '_is_new_info': True,
         }
 
-        result = propose_update(5, entity, journal, {5: {'name': 'The Guild'}})
+        result = build_synopsis_proposal(5, entity, journal, {5: {'name': 'The Guild'}})
 
     assert result is not None
     proposed = result['proposed_entry']
@@ -792,11 +792,11 @@ def test_propose_update_consecutive_indices_only_first_tagged():
     assert '[journal:' in paras[3]
 
 
-def test_propose_update_gap_in_indices_creates_two_tags():
+def test_build_synopsis_proposal_gap_in_indices_creates_two_tags():
     """When LLM adds tags to separate blocks, they all pass through unchanged."""
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -827,7 +827,7 @@ def test_propose_update_gap_in_indices_creates_two_tags():
             '_is_new_info': True,
         }
 
-        result = propose_update(5, entity, journal, {5: {'name': 'The Guild'}})
+        result = build_synopsis_proposal(5, entity, journal, {5: {'name': 'The Guild'}})
 
     assert result is not None
     proposed = result['proposed_entry']
@@ -841,10 +841,10 @@ def test_propose_update_gap_in_indices_creates_two_tags():
     assert '[journal:' in paras[3]
 
 
-def test_propose_update_no_journal_link_when_not_new_info():
+def test_build_synopsis_proposal_no_journal_link_when_not_new_info():
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -868,16 +868,16 @@ def test_propose_update_no_journal_link_when_not_new_info():
             '_is_new_info': False,
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result is not None
     assert '[journal:' not in result['proposed_entry']
 
 
-def test_propose_update_no_journal_link_when_missing_field():
+def test_build_synopsis_proposal_no_journal_link_when_missing_field():
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -901,17 +901,17 @@ def test_propose_update_no_journal_link_when_missing_field():
             'change_summary': 'Added info',
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result is not None
     assert '[journal:' not in result['proposed_entry']
 
 
-def test_propose_update_sanitize_journal_name_special_chars():
+def test_build_synopsis_proposal_sanitize_journal_name_special_chars():
     """When LLM sanitizes special chars from journal name, the tag passes through unchanged."""
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -937,18 +937,18 @@ def test_propose_update_sanitize_journal_name_special_chars():
             '_is_new_info': True,
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result is not None
     # Journal tag from LLM output passes through as-is (whitespace normalized).
     assert '[journal:9431667|Session Special Name]' in result['proposed_entry']
 
 
-def test_propose_update_strips_existing_journal_tags_before_inject():
+def test_build_synopsis_proposal_strips_existing_journal_tags_before_inject():
     """Existing [journal:N|...] tags from the LLM pass through unchanged — no stripping or re-injection."""
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -977,7 +977,7 @@ def test_propose_update_strips_existing_journal_tags_before_inject():
             '_is_new_info': True,
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result is not None
     proposed = result['proposed_entry']
@@ -990,12 +990,12 @@ def test_propose_update_strips_existing_journal_tags_before_inject():
     assert 'dragon' in paras[0].lower()
 
 
-def test_propose_update_preserves_existing_journal_tag_on_rephrased_content():
+def test_build_synopsis_proposal_preserves_existing_journal_tag_on_rephrased_content():
     """When LLM echoes back old tagged content with an existing journal tag,
     the existing tag should NOT be replaced with a new one from the current session."""
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -1030,7 +1030,7 @@ def test_propose_update_preserves_existing_journal_tag_on_rephrased_content():
             'new_paragraph_indices': [0],
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result is not None
     proposed = result['proposed_entry']
@@ -1042,7 +1042,7 @@ def test_propose_update_preserves_existing_journal_tag_on_rephrased_content():
     assert count == 1, f'Expected exactly 1 [journal: link but found {count} in:\n{proposed}'
 
 
-def test_propose_update_preserves_old_journal_tag_on_fuzzy_matched_rephrase():
+def test_build_synopsis_proposal_preserves_old_journal_tag_on_fuzzy_matched_rephrase():
     """When LLM rephrases old tagged content and preserves the existing journal tag,
     that tag must survive unchanged. The code no longer strips journal links from
     LLM output — they pass through as-is, and new session tags are only injected at
@@ -1052,7 +1052,7 @@ def test_propose_update_preserves_old_journal_tag_on_fuzzy_matched_rephrase():
     positions; the LLM's system-prompt rules handle tag preservation correctly."""
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -1089,7 +1089,7 @@ def test_propose_update_preserves_old_journal_tag_on_fuzzy_matched_rephrase():
             'new_paragraph_indices': [1],
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result is not None
     proposed = result['proposed_entry']
@@ -1169,7 +1169,7 @@ def test_trailing_space_after_journal_tag_injected():
     """When LLM omits space after journal tag, _inject_journal_italics adds one."""
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -1195,7 +1195,7 @@ def test_trailing_space_after_journal_tag_injected():
             '_is_new_info': True,
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result is not None
     # Should have exactly one space between </i>] and "New"
@@ -1206,7 +1206,7 @@ def test_trailing_space_after_deduplicated_journal_tag():
     """When deduplication removes a duplicate tag, space is preserved after the retained one."""
     from unittest.mock import patch
 
-    from kanka_wiki_updater.sync.synopsis_generator import propose_update
+    from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
     journal = {
         'id': 789,
@@ -1234,7 +1234,7 @@ def test_trailing_space_after_deduplicated_journal_tag():
             '_is_new_info': True,
         }
 
-        result = propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        result = build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     assert result is not None
     # After deduplication the second paragraph should have no tag but content
@@ -1307,14 +1307,14 @@ def test_build_prompts_expands_id_only_links_in_session_text():
     assert 'Hulda' in user_prompt
 
 
-def test_propose_update_force_appends_reviewer_override_note():
+def test_build_synopsis_proposal_force_appends_reviewer_override_note():
     """force=True appends the gentle reviewer-override note to the prompt."""
     from unittest.mock import patch
 
     from kanka_wiki_updater.sync.synopsis_generator import (
         _REVIEWER_OVERRIDE_NOTE,
         _REVIEWER_OVERRIDE_NOTE_NO_SYNOPSIS,
-        propose_update,
+        build_synopsis_proposal,
     )
 
     entity, journal = _force_test_fixtures()
@@ -1325,7 +1325,7 @@ def test_propose_update_force_appends_reviewer_override_note():
             'change_summary': '',
             'relation_changes': [],
         }
-        propose_update(1, entity, journal, {1: {'name': 'Alice'}}, force=True)
+        build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}}, force=True)
 
     user_prompt = mock_chat.call_args_list[0].args[1]
     assert _REVIEWER_OVERRIDE_NOTE in user_prompt
@@ -1341,7 +1341,7 @@ def test_force_empty_entry_uses_no_synopsis_override_note():
     from kanka_wiki_updater.sync.synopsis_generator import (
         _REVIEWER_OVERRIDE_NOTE,
         _REVIEWER_OVERRIDE_NOTE_NO_SYNOPSIS,
-        propose_update,
+        build_synopsis_proposal,
     )
 
     entity, journal = _force_test_fixtures()
@@ -1353,7 +1353,7 @@ def test_force_empty_entry_uses_no_synopsis_override_note():
             'change_summary': '',
             'relation_changes': [],
         }
-        propose_update(1, entity, journal, {1: {'name': 'Alice'}}, force=True)
+        build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}}, force=True)
 
     user_prompt = mock_chat.call_args_list[0].args[1]
     assert _REVIEWER_OVERRIDE_NOTE_NO_SYNOPSIS in user_prompt
@@ -1363,12 +1363,12 @@ def test_force_empty_entry_uses_no_synopsis_override_note():
     assert '(no synopsis yet)' in user_prompt
 
 
-def test_propose_update_without_force_has_no_override_note():
+def test_build_synopsis_proposal_without_force_has_no_override_note():
     from unittest.mock import patch
 
     from kanka_wiki_updater.sync.synopsis_generator import (
         _REVIEWER_OVERRIDE_NOTE,
-        propose_update,
+        build_synopsis_proposal,
     )
 
     entity, journal = _force_test_fixtures()
@@ -1379,7 +1379,7 @@ def test_propose_update_without_force_has_no_override_note():
             'change_summary': '',
             'relation_changes': [],
         }
-        propose_update(1, entity, journal, {1: {'name': 'Alice'}})
+        build_synopsis_proposal(1, entity, journal, {1: {'name': 'Alice'}})
 
     user_prompt = mock_chat.call_args_list[0].args[1]
     assert _REVIEWER_OVERRIDE_NOTE not in user_prompt

@@ -71,7 +71,7 @@ def test_retry_thread_passes_entity_names_as_known_names(state_db, app_with_queu
         umock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value=dict(INDEX)),
         umock.patch.object(ij, 'find_mentioned_entities', return_value=[42]),
         umock.patch.object(ij, 'propose_new_entities', side_effect=capture_known_names),
-        umock.patch.object(ij, 'propose_update', side_effect=lambda eid, *a, **k: _proposal(eid)),
+        umock.patch.object(ij, 'build_synopsis_proposal', side_effect=lambda eid, *a, **k: _proposal(eid)),
         umock.patch.object(state, 'append_to_queue', side_effect=append_wrapper),
     ):
         resp = app_with_queue.post('/api/sync/retry-journal', json={'journal': 'Session 7'})

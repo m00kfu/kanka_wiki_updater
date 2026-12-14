@@ -814,7 +814,7 @@ class TestCoreSilence:
             umock.patch.object(ij, 'build_entity_index', return_value=index),
             umock.patch.object(ij, 'find_mentioned_entities', return_value=['42']),
             umock.patch.object(ij, 'propose_new_entities', return_value=[]),
-            umock.patch.object(ij, 'propose_update', side_effect=RuntimeError('boom')),
+            umock.patch.object(ij, 'build_synopsis_proposal', side_effect=RuntimeError('boom')),
         ):
             ij.run_ingest(client=mock_client)
 

@@ -1,4 +1,4 @@
-"""In-memory progress tracker for sync_pipeline journal processing.
+"""In-memory progress tracker for sync journal processing.
 
 Uses \\r carriage return to overwrite the same terminal line so the user
 always sees current progress without spammy output (disabled on Windows

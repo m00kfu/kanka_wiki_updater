@@ -1,4 +1,4 @@
-"""Tests for sync_pipeline main orchestrator — limit, idempotency, cursor logic."""
+"""Tests for ingest_journal main orchestrator — limit, idempotency, cursor logic."""
 
 from unittest.mock import MagicMock, patch
 
@@ -55,15 +55,15 @@ class TestLimitHandling:
 
 class TestIdempotency:
     def test_skips_processed_journals(self):
-        from kanka_wiki_updater.sync import ingest_journal as sync_pipeline
+        from kanka_wiki_updater.sync import ingest_journal as ij
 
         journals = [
             {'id': 100, 'name': 'Session A', 'entry': 'Alice fought a dragon.', 'date': '2024-01-01'},
             {'id': 200, 'name': 'Session B', 'entry': 'Bob drank ale.', 'date': '2024-01-02'},
         ]
 
-        with patch.object(sync_pipeline.state, 'get_processed_journal_ids', return_value={100}):
-            to_process = [j for j in journals if j['id'] not in sync_pipeline.state.get_processed_journal_ids()]
+        with patch.object(ij.state, 'get_processed_journal_ids', return_value={100}):
+            to_process = [j for j in journals if j['id'] not in ij.state.get_processed_journal_ids()]
 
         assert len(to_process) == 1
         assert to_process[0]['id'] == 200
@@ -71,7 +71,7 @@ class TestIdempotency:
 
 class TestCursorAdvancement:
     def test_advances_only_when_all_processed(self):
-        from kanka_wiki_updater.sync import ingest_journal as sync_pipeline
+        from kanka_wiki_updater.sync import ingest_journal as ij
 
         journals = [
             {
@@ -84,13 +84,13 @@ class TestCursorAdvancement:
             for i in range(1, 6)
         ]
 
-        with patch.object(sync_pipeline.state, 'get_processed_journal_ids', return_value={1, 2, 3, 4, 5}):
-            to_process = [j for j in journals if j['id'] not in sync_pipeline.state.get_processed_journal_ids()]
+        with patch.object(ij.state, 'get_processed_journal_ids', return_value={1, 2, 3, 4, 5}):
+            to_process = [j for j in journals if j['id'] not in ij.state.get_processed_journal_ids()]
 
         assert len(to_process) == 0
 
     def test_does_not_advance_with_limit(self):
-        from kanka_wiki_updater.sync import ingest_journal as sync_pipeline
+        from kanka_wiki_updater.sync import ingest_journal as ij
 
         journals = [
             {
@@ -103,8 +103,8 @@ class TestCursorAdvancement:
             for i in range(1, 6)
         ]
 
-        with patch.object(sync_pipeline.state, 'get_processed_journal_ids', return_value={1, 2, 3}):
-            to_process = [j for j in journals if j['id'] not in sync_pipeline.state.get_processed_journal_ids()]
+        with patch.object(ij.state, 'get_processed_journal_ids', return_value={1, 2, 3}):
+            to_process = [j for j in journals if j['id'] not in ij.state.get_processed_journal_ids()]
 
         assert len(to_process) == 2
 
@@ -146,27 +146,27 @@ class TestNewEntityDedup:
 
 class TestEmptyJournal:
     def test_empty_entry_skipped(self):
-        from kanka_wiki_updater.sync.synopsis_generator import propose_update
+        from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
         entity_data = {'name': 'Alice', 'kind': 'character', 'entry': 'Old synopsis', 'relations': [], 'local_id': 1}
         journal = {'id': 1, 'name': 'Session 1', 'entry': '', 'date': '2024-01-01'}
 
-        result = propose_update(123, entity_data, journal, {})
+        result = build_synopsis_proposal(123, entity_data, journal, {})
         assert result is None
 
     def test_whitespace_only_entry_skipped(self):
-        from kanka_wiki_updater.sync.synopsis_generator import propose_update
+        from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal
 
         entity_data = {'name': 'Alice', 'kind': 'character', 'entry': 'Old synopsis', 'relations': [], 'local_id': 1}
         journal = {'id': 1, 'name': 'Session 1', 'entry': '   \n\n  ', 'date': '2024-01-01'}
 
-        result = propose_update(123, entity_data, journal, {})
+        result = build_synopsis_proposal(123, entity_data, journal, {})
         assert result is None
 
 
 class TestNoMeaningfulChange:
     def test_same_synopsis_no_relations_returns_none(self, monkeypatch):
-        from kanka_wiki_updater.sync.synopsis_generator import propose_update as sp
+        from kanka_wiki_updater.sync.synopsis_generator import build_synopsis_proposal as sp
 
         mock_result = {
             'updated_entry': 'Same text',

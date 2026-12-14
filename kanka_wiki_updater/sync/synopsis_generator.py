@@ -1,28 +1,25 @@
-"""Shared synopsis generation logic for the sync engine and review web UI.
+"""Shared synopsis generation logic for the sync ingest pipeline and review web UI.
 
 This module extracts the common LLM-driven synopsis update pipeline so that
-the sync engine (batch journal processing) and the review web UI
+the sync ingest pipeline (batch journal processing) and the review web UI
 (one-off regeneration) call a single implementation instead of duplicating
 prompt construction, response parsing, paragraph normalisation, and change
 comparison logic.
 
 Public API
 ----------
-* ``propose_update(entity_id, entity, journal, index)`` — thin wrapper that
-  calls ``build_synopsis_proposal()`` with the same parameters as before.
-  Keeps sync_pipeline's call site unchanged.
+* ``build_synopsis_proposal(entity_id, entity, journal, index, ...)`` — the
+  shared entry point for synopsis proposals: runs the LLM calls, parses and
+  validates the response, and returns a queue-ready proposal (synopsis +
+  relation changes).  Imported directly by ``sync.ingest_journal`` and by the
+  review web UI's regenerate route.
+* ``regenerate_proposal(client, proposal, ...)`` — re-runs proposal generation
+  for an existing queue proposal (used by the review web UI's regenerate
+  button).
 * ``build_entity_index(client)`` — re-exported from ``core.entity_match``:
   one-pass index of all entities keyed by entity_id (characters, locations,
   organizations, creatures).
 * ``relation_summary(relations, index)`` — human-readable summary for prompts.
-
-Internals shared with review_web
----------------------------------
-The review web UI imports these directly via ``from kanka_wiki_updater.sync.synopsis_generator import ...``:
-
-* ``_annotate_journals(text, journal_id)`` — wraps content blocks in
-  ``[journal:N]...[/journal]`` tags so the LLM can attribute facts back to
-  their source session note.
 """
 
 import difflib
@@ -113,7 +110,7 @@ def _annotate_journals(text, journal_id, display_name=None):
 
 
 # ---------------------------------------------------------------------------
-# Entity index helpers (shared by sync_pipeline and review_web)
+# Entity index helpers (re-exported for the ingest pipeline and review_web)
 # ---------------------------------------------------------------------------
 
 
@@ -633,8 +630,8 @@ def _validate_relation_changes(raw_rels: list[dict], tracker, entity: dict, inde
 def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, relation_tracker=None, force=False):
     """Build a synopsis update proposal for an entity based on a single journal entry.
 
-    This is the shared core used by both ``sync_pipeline.propose_update()`` and
-    ``review_web.regenerate_proposal()``.  Makes **two** focused LLM calls:
+    This is the shared core used by both the sync ingest pipeline
+    (``ingest_journal``) and :func:`regenerate_proposal`.  Makes **two** focused LLM calls:
     one for synopsis editing (SYSTEM_PROMPT) and one for relation extraction
     (RELATION_SYSTEM_PROMPT).
 
@@ -778,27 +775,6 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, 
         '_info_loss_warning': info_loss_warning,
         'status': 'pending',
     }
-
-
-# ---------------------------------------------------------------------------
-# Public wrapper — sync_pipeline.caller uses this exact signature
-# ---------------------------------------------------------------------------
-
-
-def propose_update(entity_id, entity, journal, index, relation_tracker=None, force=False):
-    """Thin wrapper for sync_pipeline compatibility.
-
-    Calls ``build_synopsis_proposal()`` with the same parameters as before.
-    Keeps existing call sites unchanged while sharing all logic internally.
-    """
-    return build_synopsis_proposal(
-        entity_id,
-        entity,
-        journal,
-        index,
-        relation_tracker=relation_tracker,
-        force=force,
-    )
 
 
 def _is_known_entity(name: str, known_names: list[str]) -> bool:
@@ -1026,7 +1002,7 @@ def _regenerate_update(client, proposal, src_journal, regen_max, force=False, re
     if not entity_id:
         return {
             'ok': False,
-            'error': ('This proposal lacks the data needed to regenerate. Re-run sync_pipeline for fresh proposals.'),
+            'error': ('This proposal lacks the data needed to regenerate. Re-run the sync for fresh proposals.'),
         }
 
     # --- Fetch fresh entity data (may have changed since original sync) ----

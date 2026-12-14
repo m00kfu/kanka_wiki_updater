@@ -47,7 +47,7 @@ def _run_ingest(cancelled, propose_side_effect):
         umock.patch.object(ij, 'build_entity_index', return_value=dict(INDEX)),
         umock.patch.object(ij, 'find_mentioned_entities', return_value=[42]),
         umock.patch.object(ij, 'propose_new_entities', return_value=[]),
-        umock.patch.object(ij, 'propose_update', side_effect=propose_side_effect),
+        umock.patch.object(ij, 'build_synopsis_proposal', side_effect=propose_side_effect),
     ):
         return ij.run_ingest(client=mock_client, callbacks=None, cancelled_event=cancelled)
 
@@ -196,7 +196,7 @@ def test_retry_thread_cancel_rolls_back_partial_proposals(state_db, app_with_que
         umock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value=dict(two_entity_index)),
         umock.patch.object(ij, 'find_mentioned_entities', return_value=[42, 99]),
         umock.patch.object(ij, 'propose_new_entities', return_value=[]),
-        umock.patch.object(ij, 'propose_update', side_effect=propose_then_cancel),
+        umock.patch.object(ij, 'build_synopsis_proposal', side_effect=propose_then_cancel),
         umock.patch.object(state, 'delete_pending_journal_proposals', side_effect=delete_wrapper),
     ):
         resp = app_with_queue.post('/api/sync/retry-journal', json={'journal': 'Session 7'})

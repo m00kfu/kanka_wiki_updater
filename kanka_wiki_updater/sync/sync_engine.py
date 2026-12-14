@@ -9,8 +9,8 @@ Usage
 -----
     from kanka_wiki_updater.sync.sync_engine import apply_proposal
 
-Both functions take explicit ``entity_index_cache`` parameters (a tuple of
- ``(index_dict, name_map)`` or an empty dict to trigger a fresh build). No
+``apply_proposal`` takes an explicit ``entity_index_cache`` parameter (a tuple
+of ``(index_dict, name_map)`` or an empty dict to trigger a fresh build). No
 module-level globals are used.
 """
 

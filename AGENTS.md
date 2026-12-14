@@ -104,7 +104,7 @@ Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfil
 | `sync/ingest_journal.py` | **Ingest core:** entity index → fetch journals → identify entities → LLM per entity → queue proposals. Idempotent via processed-journal tracking. |
 | `sync/sync_engine.py` | Apply proposals to Kanka: wiki-link parsing, exact/fuzzy matching, new entity creation, synopsis updates, relation CRUD with reverse-direction conflict detection. |
 | `sync/sync_orchestrator.py` | Job lifecycle management: start/cancel/status APIs with per-entity progress tracking. Used by review_web Sync tab. |
-| `sync/synopsis_generator.py`      | LLM-driven synopsis generation: prompt construction, response parsing, paragraph normalisation, journal-tag dedup/italics. Exports `build_synopsis_proposal()`, `propose_update()`; re-exports `build_entity_index()` from `core.entity_match`.
+| `sync/synopsis_generator.py`      | LLM-driven synopsis generation: prompt construction, response parsing, paragraph normalisation, journal-tag dedup/italics. Exports `build_synopsis_proposal()`, `regenerate_proposal()`; re-exports `build_entity_index()` from `core.entity_match`.
 | `sync/default_attitudes.py`     | Starting attitude values per relation type (guideline for LLM prompts) |
 | `sync/relation_types.py`        | Track known relation types, fuzzy matching, symmetric/inverse mappings |
 | `review/queue_manager.py` | Queue I/O and in-memory manipulation over the SQLite `proposals` table: edit proposal text/status/relation changes, track known relation types. |

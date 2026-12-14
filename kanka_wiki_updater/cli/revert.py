@@ -400,7 +400,7 @@ def main(journal=None):
     print(
         colors.dim(
             'Note: the underlying journal(s) are still marked as processed, so '
-            "re-running sync_pipeline won't regenerate these proposals on its own."
+            "re-running the sync won't regenerate these proposals on its own."
         )
     )
 
