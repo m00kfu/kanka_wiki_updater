@@ -2,7 +2,6 @@
 
 from kanka_wiki_updater.core.entity_match import build_entity_index
 from kanka_wiki_updater.sync.ingest_journal import (
-    apply_relation_changes_locally,
     find_mentioned_entities,
     journal_sort_key,
 )
@@ -265,93 +264,6 @@ def test_journal_sort_key_no_date_or_created():
     result = journal_sort_key(j)
     assert result[0] == 1
     assert result[4] == ''
-
-
-# --- apply_relation_changes_locally tests (Task 10) ---
-
-
-def test_apply_relation_changes_locally_create():
-    index = {
-        123: {'kind': 'character', 'local_id': 1, 'name': 'Alice', 'relations': []},
-        456: {'name': 'Bob'},
-    }
-    name_to_id = {'Bob': 456}
-
-    apply_relation_changes_locally(
-        123,
-        [{'action': 'create', 'target_name': 'Bob', 'relation': 'Friend'}],
-        index,
-        name_to_id,
-    )
-
-    assert len(index[123]['relations']) == 1
-    assert index[123]['relations'][0]['target_id'] == 456
-
-
-def test_apply_relation_changes_locally_update():
-    index = {
-        123: {
-            'kind': 'character',
-            'local_id': 1,
-            'name': 'Alice',
-            'relations': [{'target_id': 456, 'relation': 'Acquaintance', 'attitude': None}],
-        },
-        456: {'name': 'Bob'},
-    }
-    name_to_id = {'Bob': 456}
-
-    apply_relation_changes_locally(
-        123,
-        [{'action': 'update', 'target_name': 'Bob', 'relation': 'Friend', 'attitude': 80}],
-        index,
-        name_to_id,
-    )
-
-    rel = index[123]['relations'][0]
-    assert rel['relation'] == 'Friend'
-    assert rel['attitude'] == 80
-
-
-def test_apply_relation_changes_locally_delete():
-    index = {
-        123: {
-            'kind': 'character',
-            'local_id': 1,
-            'name': 'Alice',
-            'relations': [{'target_id': 456, 'relation': 'Friend'}],
-        },
-        456: {'name': 'Bob'},
-    }
-    name_to_id = {'Bob': 456}
-
-    apply_relation_changes_locally(
-        123,
-        [{'action': 'delete', 'target_name': 'Bob'}],
-        index,
-        name_to_id,
-    )
-
-    assert len(index[123]['relations']) == 0
-
-
-def test_apply_relation_changes_locally_unknown_target():
-    index = {123: {'kind': 'character', 'local_id': 1, 'name': 'Alice', 'relations': []}}
-    name_to_id = {}
-
-    apply_relation_changes_locally(
-        123,
-        [{'action': 'create', 'target_name': 'Unknown', 'relation': 'Friend'}],
-        index,
-        name_to_id,
-    )
-
-    assert len(index[123]['relations']) == 0
-
-
-def test_apply_relation_changes_locally_empty_changes():
-    index = {123: {'kind': 'character', 'local_id': 1, 'name': 'Alice', 'relations': []}}
-    apply_relation_changes_locally(123, [], index, {})
-    assert len(index[123]['relations']) == 0
 
 
 # --- _is_known_entity tests (Task 15: filter false-positive new entities) ---

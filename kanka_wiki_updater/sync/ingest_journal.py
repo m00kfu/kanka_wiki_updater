@@ -33,6 +33,30 @@ import sys
 import time
 from pathlib import Path
 
+if __name__ == '__main__' and __package__ is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from kanka_wiki_updater.core import config, state
+from kanka_wiki_updater.core.entity_match import build_entity_index
+from kanka_wiki_updater.core.kanka_client import KankaClient
+from kanka_wiki_updater.core.mentions import (
+    MENTION_DISPLAY_RE,
+    fuzzy_name_matches,
+    linked_entity_ids,
+    strip_html,
+)
+from kanka_wiki_updater.core.text_utils import looks_truncated
+from kanka_wiki_updater.sync.relation_types import RelationTypeTracker
+from kanka_wiki_updater.sync.sync_events import default_callbacks, merge_callbacks
+from kanka_wiki_updater.sync.synopsis_generator import (
+    NEW_ENTITY_SYSTEM_PROMPT,
+    NEW_ENTITY_USER_PROMPT_TEMPLATE,
+    _build_journal_url,
+    _is_known_entity,
+    chat_json,
+    propose_update,
+)
+
 logger = logging.getLogger(__name__)
 
 _DEBUG = bool(os.environ.get('KANKA_DEBUG'))  # type: ignore[unused-ignore,assignment]
@@ -41,56 +65,6 @@ _DEBUG = bool(os.environ.get('KANKA_DEBUG'))  # type: ignore[unused-ignore,assig
 def _debug(*args):
     if _DEBUG:
         print('[INGEST DEBUG]', *args, file=sys.stderr)
-
-
-if __name__ == '__main__' and __package__ is None:
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-try:
-    from ..sync.relation_types import RelationTypeTracker
-    from .core import config, state
-    from .core.entity_match import build_entity_index
-    from .core.kanka_client import KankaClient
-    from .core.mentions import (
-        MENTION_DISPLAY_RE,
-        fuzzy_name_matches,
-        linked_entity_ids,
-        strip_html,
-    )
-    from .core.text_utils import looks_truncated
-    from .sync_events import default_callbacks, merge_callbacks
-    from .synopsis_generator import (
-        NEW_ENTITY_SYSTEM_PROMPT,
-        NEW_ENTITY_USER_PROMPT_TEMPLATE,
-        _annotate_journals,  # noqa: F401 -- kept for potential external callers
-        _build_journal_url,
-        _is_known_entity,
-        chat_json,
-        propose_update,
-        relation_summary,
-    )
-except ImportError:
-    from kanka_wiki_updater.core import config, state
-    from kanka_wiki_updater.core.entity_match import build_entity_index
-    from kanka_wiki_updater.core.kanka_client import KankaClient
-    from kanka_wiki_updater.core.mentions import (
-        MENTION_DISPLAY_RE,
-        fuzzy_name_matches,
-        linked_entity_ids,
-        strip_html,
-    )
-    from kanka_wiki_updater.core.text_utils import looks_truncated
-    from kanka_wiki_updater.sync.relation_types import RelationTypeTracker
-    from kanka_wiki_updater.sync.sync_events import default_callbacks, merge_callbacks
-    from kanka_wiki_updater.sync.synopsis_generator import (  # noqa: F401 -- kept for potential external callers
-        NEW_ENTITY_SYSTEM_PROMPT,
-        NEW_ENTITY_USER_PROMPT_TEMPLATE,
-        _build_journal_url,
-        _is_known_entity,
-        chat_json,
-        propose_update,
-        relation_summary,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -138,34 +112,6 @@ def journal_sort_key(journal):
         )
 
     return (1, 0, 0, 0, journal.get('created_at', '') or '')
-
-
-def apply_relation_changes_locally(entity_id, relation_changes, index, name_to_id):
-    """Keep the in-memory index's relations in sync with what was just proposed."""
-    entity_data = index[entity_id]
-    relations = entity_data['relations']
-    for rc in relation_changes:
-        target_id = name_to_id.get(rc['target_name'])
-        if not target_id:
-            continue
-        existing = next((r for r in relations if r.get('target_id') == target_id), None)
-        action = (rc.get('action') or '').strip().lower()
-        if action == 'delete':
-            if existing:
-                relations.remove(existing)
-        else:  # create or update
-            if existing:
-                existing['relation'] = rc['relation']
-                existing['attitude'] = rc.get('attitude')
-            else:
-                relations.append(
-                    {
-                        'owner_id': entity_id,
-                        'target_id': target_id,
-                        'relation': rc['relation'],
-                        'attitude': rc.get('attitude'),
-                    }
-                )
 
 
 def propose_new_entities(journal, known_names):
@@ -279,7 +225,7 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
 
     mentioned = find_mentioned_entities(journal.get('entry', ''), index)
     new_candidates = propose_new_entities(journal, known_names)
-    total_units = len(mentioned) + (1 if new_candidates else 0)
+    has_units = bool(mentioned) or bool(new_candidates)
 
     journal_entity_count = 0
 
@@ -293,7 +239,7 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
         if eid in index:
             entity_names_for_journal.append(index[eid]['name'])
 
-    if total_units > 0:
+    if has_units:
         logger.info('      %s', journal.get('name'))
 
         # Emit full list of entities upfront so the UI can display them all.
@@ -306,7 +252,7 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
         entity_ok = {}
 
         # New-entity scanning (first, so they appear before updates in the queue)
-        if new_candidates and not cancelled_during_journal:
+        if new_candidates:
             logger.info(
                 '      + %d new entity suggestion(s): %s',
                 len(new_candidates),
@@ -410,7 +356,7 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
     return {
         'updates_queued': journal_entity_count,
         'new_entities': len(new_candidates),
-        'has_units': total_units > 0,
+        'has_units': has_units,
         'cancelled': cancelled_during_journal,
     }
 
