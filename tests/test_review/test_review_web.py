@@ -407,16 +407,12 @@ class TestIndexPage:
 
 class TestApiSyncRun:
     def test_run_sync_starts_process(self, app_with_queue):
-        """POST /api/sync/run spawns a background thread and returns job_id."""
-        import kanka_wiki_updater.review.web as rw
-
+        """POST /api/sync/run registers an orchestrator job and returns job_id."""
         resp = app_with_queue.post('/api/sync/run')
         assert resp.status_code == 200
         data = resp.get_json()
         assert 'job_id' in data
         assert data['status'] == 'running'
-        # Verify job was created in _sync_jobs
-        rw._sync_cancelled.clear()  # clean up for next test
 
 
 class TestApiSyncOutput:
@@ -431,14 +427,30 @@ class TestSyncOutputEndFrames:
     distinguish 'job finished' from 'idle timeout while still running'."""
 
     @staticmethod
-    def _start_fake_job(app_with_queue):
-        """POST /api/sync/run with a stubbed orchestrator; return (client, job_id)."""
-        import kanka_wiki_updater.review.web as rw
+    def _start_fake_job(app_with_queue, job_id='sync-fake'):
+        """Seed a fake running orchestrator job + SSE buffer; return (client, job_id).
 
-        with umock.patch.object(rw, '_start_sync', return_value='sync-fake'):
-            resp = app_with_queue.post('/api/sync/run')
-        assert resp.status_code == 200
-        return app_with_queue, 'sync-fake'
+        No real thread is spawned — the test drives the SSE generator
+        directly against the seeded registry state.
+        """
+        import threading
+        import time
+        from collections import deque
+
+        import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.sync import sync_orchestrator as so
+
+        so._jobs[job_id] = {
+            'status': 'running',
+            'started_at': time.time(),
+            'finished_at': None,
+            'progress': {},
+            'error': None,
+            'cancel_event': threading.Event(),
+            '_registered_at': time.time(),
+        }
+        rw._sync_buffers[job_id] = deque()
+        return app_with_queue, job_id
 
     def test_idle_timeout_end_frame_reports_running(self, app_with_queue, monkeypatch):
         """Idle-timeout termination emits end + {status: running, reason: idle_timeout}."""
@@ -476,7 +488,9 @@ class TestSyncOutputEndFrames:
                         return 'completed'
                 return super().__getitem__(key)
 
-        rw._sync_jobs[job_id] = FlakyStatusDict(rw._sync_jobs[job_id])
+        from kanka_wiki_updater.sync import sync_orchestrator as so
+
+        so._jobs[job_id] = FlakyStatusDict(so._jobs[job_id])
 
         resp = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
         assert resp.status_code == 200
@@ -486,11 +500,166 @@ class TestSyncOutputEndFrames:
         assert 'event: end' in body
         assert '"reason": "job_finished"' in body
 
+    def test_client_disconnect_does_not_cancel_job(self, app_with_queue):
+        """GeneratorExit (client disconnect) must NOT flip the job to cancelled.
+
+        The job keeps running; a reconnecting client resumes the stream.
+        Drives the SSE generator directly so the disconnect can be simulated
+        deterministically (close the generator mid-stream).
+        """
+        import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.sync import sync_orchestrator as so
+
+        _client, job_id = self._start_fake_job(app_with_queue)
+        rw._sync_buffers[job_id].append('event: ping\ndata: {}\n\n')
+
+        app = app_with_queue.application
+        with app.test_request_context(f'/api/sync/output?job_id={job_id}'):
+            resp = app.view_functions['sync_output']()
+            gen = resp.response
+            frame = next(gen)
+            assert 'event: ping' in frame
+            gen.close()  # raises GeneratorExit inside the generator
+
+        assert so._jobs[job_id]['status'] == 'running'
+
     def test_status_endpoint_empty(self, app_with_queue):
         """GET /api/sync/status with no active jobs returns {active: false}."""
         resp = app_with_queue.get('/api/sync/status')
         data = resp.get_json()
         assert data['active'] is False
+
+
+class TestSyncJobRegistry:
+    """M9: sync routes share the orchestrator's single job registry."""
+
+    @staticmethod
+    def _seed_running_job(job_id='sync-running'):
+        """Seed a fake running orchestrator job record (no thread)."""
+        import threading
+        import time
+
+        from kanka_wiki_updater.sync import sync_orchestrator as so
+
+        so._jobs[job_id] = {
+            'status': 'running',
+            'started_at': time.time(),
+            'finished_at': None,
+            'progress': {},
+            'error': None,
+            'cancel_event': threading.Event(),
+            '_registered_at': time.time(),
+        }
+        return job_id
+
+    def test_run_while_running_returns_409(self, app_with_queue):
+        """POST /api/sync/run is rejected while any job is running."""
+        self._seed_running_job()
+        resp = app_with_queue.post('/api/sync/run')
+        assert resp.status_code == 409
+        assert 'already running' in resp.get_json()['error']
+
+    def test_retry_while_running_returns_409(self, app_with_queue):
+        """POST /api/sync/retry-journal is rejected while any job is running."""
+        self._seed_running_job()
+        resp = app_with_queue.post('/api/sync/retry-journal', json={'journal': 'Session 1'})
+        assert resp.status_code == 409
+        assert 'already running' in resp.get_json()['error']
+
+    def test_cancel_route_signals_job_cancel_event(self, app_with_queue):
+        """POST /api/sync/cancel sets the job's own event; the worker sees it."""
+        import threading
+
+        from kanka_wiki_updater.sync import sync_orchestrator as so
+
+        job_id = so.create_job()
+        started = threading.Event()
+        observed = threading.Event()
+
+        def body(cancel_event):
+            started.set()
+            cancel_event.wait(timeout=5)
+            if cancel_event.is_set():
+                observed.set()
+
+        so.start_job(job_id, body)
+        assert started.wait(timeout=2)
+
+        resp = app_with_queue.post(f'/api/sync/cancel?job_id={job_id}')
+        assert resp.status_code == 200
+        assert resp.get_json() == {'ok': True, 'job_id': job_id}
+        assert observed.wait(timeout=2), 'worker thread never observed the cancel event'
+        assert so._jobs[job_id]['status'] == 'cancelled'
+
+    def test_cancel_unknown_job_returns_404(self, app_with_queue):
+        resp = app_with_queue.post('/api/sync/cancel?job_id=nope')
+        assert resp.status_code == 404
+
+    def test_sync_status_reports_error(self, app_with_queue):
+        """GET /api/sync/status surfaces the orchestrator's stored error."""
+        import threading
+        import time
+
+        from kanka_wiki_updater.sync import sync_orchestrator as so
+
+        now = time.time()
+        so._jobs['sync-err'] = {
+            'status': 'error',
+            'started_at': now,
+            'finished_at': now,
+            'progress': {},
+            'error': 'RuntimeError: boom',
+            'cancel_event': threading.Event(),
+            '_registered_at': now,
+        }
+        resp = app_with_queue.get('/api/sync/status')
+        data = resp.get_json()
+        assert data['active'] is False
+        by_id = {j['job_id']: j for j in data['jobs']}
+        assert by_id['sync-err']['status'] == 'error'
+        assert by_id['sync-err']['error'] == 'RuntimeError: boom'
+        assert by_id['sync-err']['output_lines_count'] == 0
+
+    def test_sync_status_active_flag(self, app_with_queue):
+        """A running job reports active: true (batch-approve guard source)."""
+        self._seed_running_job()
+        resp = app_with_queue.get('/api/sync/status')
+        data = resp.get_json()
+        assert data['active'] is True
+        by_id = {j['job_id']: j for j in data['jobs']}
+        assert by_id['sync-running']['status'] == 'running'
+
+    def test_retry_registers_orchestrator_job(self, app_with_queue):
+        """POST /api/sync/retry-journal registers a retry-* job in the registry."""
+        import time
+
+        import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.sync import sync_orchestrator as so
+
+        # Stub client: get_journals() iterates empty -> RuntimeError
+        # ('Journal not found') inside the worker thread.
+        mock_client = umock.MagicMock()
+        with (
+            umock.patch.object(rw, 'KankaClient', return_value=mock_client),
+            umock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value={}),
+        ):
+            resp = app_with_queue.post('/api/sync/retry-journal', json={'journal': 'Session 9'})
+        assert resp.status_code == 200
+        job_id = resp.get_json()['job_id']
+        assert job_id.startswith('retry-')
+        assert job_id in so._jobs
+
+        # The worker must reach a terminal state quickly (stubbed deps).
+        deadline = time.time() + 5
+        st = None
+        while time.time() < deadline:
+            st = so.get_job_status(job_id)
+            if st is not None and st['status'] in ('completed', 'error', 'cancelled'):
+                break
+            time.sleep(0.05)
+        assert st is not None
+        assert st['status'] == 'error'
+        assert 'Journal not found' in (st['error'] or '')
 
 
 @pytest.mark.skip(reason='Frontend HTML/JS removed during refactor')

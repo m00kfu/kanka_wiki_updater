@@ -4,7 +4,7 @@ Covers:
 - ``_emit_sse()`` produces valid SSE frames (U1)
 - Entity progress state creation/updates are thread-safe (U1)
 - Event type constants are defined correctly (U1)
-- ``_get_entity_progress`` / ``_set_entity_status`` handle edge cases (U1)
+- ``get_entity_progress`` / ``set_entity_status`` handle edge cases (U1)
 """
 
 import json
@@ -22,7 +22,7 @@ def rw():
 
     yield rw_mod
     # Reset module-level state between tests
-    rw_mod._sync_jobs.clear()
+    rw_mod._sync_buffers.clear()
 
 
 @pytest.fixture
@@ -111,21 +111,21 @@ class TestEmitSSE:
         assert frame.endswith('\n\n')
 
 
-# ── _get_entity_progress() tests (U1) ──────────────────────────────────────
+# ── get_entity_progress() tests (U1) ──────────────────────────────────────
 
 
 class TestGetEntityProgress:
     """Tests for the per-job entity progress accessor (from sync_orchestrator)."""
 
     def test_returns_none_for_unknown_job(self, so):
-        result = so._get_entity_progress('nonexistent')
+        result = so.get_entity_progress('nonexistent')
         assert result is None
 
     def test_creates_progress_dict_on_first_call(self, so):
         job_id = 'sync-1'
         with so._lock:
             so._jobs[job_id] = {'status': 'running'}
-        progress = so._get_entity_progress(job_id)
+        progress = so.get_entity_progress(job_id)
         assert isinstance(progress, dict)
         # Verify it's stored on the job
         assert so._jobs[job_id].get('progress') is progress
@@ -134,7 +134,7 @@ class TestGetEntityProgress:
         job_id = 'sync-2'
         with so._lock:
             so._jobs[job_id] = {'status': 'running', 'progress': {'existing': True}}
-        result = so._get_entity_progress(job_id)
+        result = so.get_entity_progress(job_id)
         assert result == {'existing': True}
 
     def test_multiple_jobs_have_independent_progress(self, so):
@@ -143,10 +143,10 @@ class TestGetEntityProgress:
             with so._lock:
                 so._jobs[job_id] = {'status': 'running'}
 
-        assert so._get_entity_progress('sync-0') is not so._get_entity_progress('sync-1')
+        assert so.get_entity_progress('sync-0') is not so.get_entity_progress('sync-1')
 
 
-# ── _set_entity_status() tests (U1) ────────────────────────────────────────
+# ── set_entity_status() tests (U1) ─────────────────────────────────────────
 
 
 class TestSetEntityStatus:
@@ -157,9 +157,9 @@ class TestSetEntityStatus:
         with so._lock:
             so._jobs[job_id] = {'status': 'running'}
         key = ('Session 1', 'Kael Ironfist')
-        so._set_entity_status(job_id, key, 'processing')
+        so.set_entity_status(job_id, key, 'processing')
 
-        progress = so._get_entity_progress(job_id)
+        progress = so.get_entity_progress(job_id)
         entry = progress[key]
         assert entry['name'] == 'Kael Ironfist'
         assert entry['journal_name'] == 'Session 1'
@@ -170,8 +170,8 @@ class TestSetEntityStatus:
         with so._lock:
             so._jobs[job_id] = {'status': 'running'}
         key = ('Session 2', 'Vexara')
-        so._set_entity_status(job_id, key, 'pending')
-        so._set_entity_status(job_id, key, 'processing')
+        so.set_entity_status(job_id, key, 'pending')
+        so.set_entity_status(job_id, key, 'processing')
 
         entry = so._jobs[job_id]['progress'][key]
         assert entry['status'] == 'processing'
@@ -184,7 +184,7 @@ class TestSetEntityStatus:
         with so._lock:
             so._jobs[job_id] = {'status': 'running'}
         key = ('Session 3', 'Warryn')
-        so._set_entity_status(
+        so.set_entity_status(
             job_id,
             key,
             'error',
@@ -202,7 +202,7 @@ class TestSetEntityStatus:
         with so._lock:
             so._jobs[job_id] = {'status': 'running'}
         key = ('Session 4', 'Test')
-        so._set_entity_status(job_id, key, 'done', error_message=None)
+        so.set_entity_status(job_id, key, 'done', error_message=None)
 
         entry = so._jobs[job_id]['progress'][key]
         assert 'error_message' not in entry
@@ -213,11 +213,11 @@ class TestSetEntityStatus:
             so._jobs[job_id] = {'status': 'running'}
         key = ('Session 5', 'Bad')
         with pytest.raises(ValueError, match='Invalid entity status'):
-            so._set_entity_status(job_id, key, 'unknown')
+            so.set_entity_status(job_id, key, 'unknown')
 
     def test_unknown_job_is_safe_noop(self, so):
-        """Calling _set_entity_status for a nonexistent job should not crash."""
-        so._set_entity_status('nonexistent', ('J', 'E'), 'pending')  # no error
+        """Calling set_entity_status for a nonexistent job should not crash."""
+        so.set_entity_status('nonexistent', ('J', 'E'), 'pending')  # no error
 
 
 # ── Thread-safety tests (U1) ──────────────────────────────────────────────
@@ -237,7 +237,7 @@ class TestEntityProgressThreadSafety:
         def updater(thread_num):
             try:
                 for status in ('pending', 'processing', 'done'):
-                    so._set_entity_status(job_id, key, status)
+                    so.set_entity_status(job_id, key, status)
             except Exception as e:
                 errors.append(e)
 
@@ -261,7 +261,7 @@ class TestEntityProgressThreadSafety:
         def updater(journal, entity_name, thread_num):
             key = (journal, entity_name)
             for status in ('pending', 'processing', 'done'):
-                so._set_entity_status(job_id, key, status)
+                so.set_entity_status(job_id, key, status)
 
         threads = [threading.Thread(target=updater, args=(f'J{i}', f'E{i}', i)) for i in range(20)]
         for t in threads:
@@ -277,7 +277,7 @@ class TestEntityProgressThreadSafety:
             assert entry['journal_name'] == key[0]
 
     def test_concurrent_get_and_set(self, so):
-        """_get_entity_progress + _set_entity_status under concurrent load."""
+        """get_entity_progress + set_entity_status under concurrent load."""
         job_id = 'sync-12'
         with so._lock:
             so._jobs[job_id] = {'status': 'running'}
@@ -286,7 +286,7 @@ class TestEntityProgressThreadSafety:
         def getter():
             try:
                 for _ in range(50):
-                    p = so._get_entity_progress(job_id)
+                    p = so.get_entity_progress(job_id)
                     assert isinstance(p, dict)
             except Exception as e:
                 errors.append(e)
@@ -295,7 +295,7 @@ class TestEntityProgressThreadSafety:
             try:
                 for i in range(50):
                     key = (f'J{i % 3}', f'E{i}')
-                    so._set_entity_status(job_id, key, 'processing')
+                    so.set_entity_status(job_id, key, 'processing')
             except Exception as e:
                 errors.append(e)
 

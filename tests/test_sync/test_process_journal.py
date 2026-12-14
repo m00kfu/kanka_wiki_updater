@@ -80,8 +80,6 @@ def test_retry_thread_passes_entity_names_as_known_names(state_db, app_with_queu
         # The retry thread runs in the background; wait for its queue write.
         assert queued.wait(timeout=10), 'retry thread never queued a proposal'
 
-    rw._sync_cancelled.clear()
-
     known = captured['known_names']
     # Entity NAMES, not entity IDs — IDs would silently disable dedup.
     assert known == {'Kael Ironfist', 'Vexara the Veiled'}

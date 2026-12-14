@@ -100,7 +100,7 @@ def app_with_queue(mock_queue):
     from kanka_wiki_updater.review.web import create_app
 
     # Reset module-level sync job state between tests
-    rw._sync_jobs.clear()
+    rw._sync_buffers.clear()
     from kanka_wiki_updater.sync import sync_orchestrator as so
 
     so._jobs.clear()
@@ -136,17 +136,25 @@ def stream_sse_job():
     from collections import deque
 
     import kanka_wiki_updater.review.web as rw
+    from kanka_wiki_updater.sync import sync_orchestrator as so
 
     def _stream(client, job_id, final_status, buffer=None, progress=None, delay=0.1):
-        rw._sync_jobs[job_id] = {
+        # Seed the orchestrator job record (the single source of lifecycle
+        # truth) plus the web-side SSE buffer.
+        so._jobs[job_id] = {
             'status': 'running',
-            'buffer': buffer if buffer is not None else deque(maxlen=500),
+            'started_at': time.time(),
+            'finished_at': None,
             'progress': progress if progress is not None else {},
+            'error': None,
+            'cancel_event': threading.Event(),
+            '_registered_at': time.time(),
         }
+        rw._sync_buffers[job_id] = buffer if buffer is not None else deque(maxlen=500)
 
         def _flip():
             time.sleep(delay)
-            rw._sync_jobs[job_id]['status'] = final_status
+            so._jobs[job_id]['status'] = final_status
 
         t = threading.Thread(target=_flip, daemon=True)
         t.start()

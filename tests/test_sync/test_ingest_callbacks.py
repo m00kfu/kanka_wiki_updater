@@ -14,6 +14,29 @@ from unittest import mock as umock
 
 import pytest
 
+
+def _seed_job(rw, job_id, status, buffer=None, progress=None, error=None):
+    """Seed an orchestrator job record (plus optional web SSE buffer).
+
+    The sync_orchestrator registry is the single source of lifecycle truth;
+    route-level tests seed it directly instead of the old web-side
+    ``_sync_jobs`` dict.  ``buffer`` registers a web-side SSE frame buffer.
+    """
+    from kanka_wiki_updater.sync import sync_orchestrator as so
+
+    so._jobs[job_id] = {
+        'status': status,
+        'started_at': time.time(),
+        'finished_at': time.time() if status in ('completed', 'error', 'cancelled') else None,
+        'progress': progress if progress is not None else {},
+        'error': error,
+        'cancel_event': threading.Event(),
+        '_registered_at': time.time(),
+    }
+    if buffer is not None:
+        rw._sync_buffers[job_id] = buffer
+
+
 # ============================================================================
 # U4a: Unit tests for _default_callbacks() and callback override
 # ============================================================================
@@ -143,8 +166,13 @@ class TestSyncRunEndpoint:
         assert data['status'] == 'running'
         assert data['job_id'].startswith('sync-')
 
-    def test_run_sync_emits_status_change_event(self, app_with_queue):
-        """Entity progress events should appear in SSE output."""
+    def test_run_sync_completes_then_terminal_output_404s(self, app_with_queue):
+        """A finished sync job gets a plain 404 at connect time (terminal contract).
+
+        Terminal jobs must NOT stream: a non-SSE response makes EventSource
+        close permanently, preventing reconnect loops against finished jobs.
+        """
+        from kanka_wiki_updater.sync import sync_orchestrator as so
 
         mock_client = umock.MagicMock()
         mock_client.get_journals.return_value = []
@@ -154,31 +182,45 @@ class TestSyncRunEndpoint:
 
         job_id = resp.get_json()['job_id']
 
-        # Wait for the background thread to complete (no journals means instant)
-        time.sleep(1.5)
+        # Wait for the background thread to reach a terminal state (the mock
+        # client makes the run instant; poll instead of sleeping a fixed 1.5s).
+        st = None
+        for _ in range(50):
+            st = so.get_job_status(job_id)
+            if st and st['status'] in ('completed', 'error', 'cancelled'):
+                break
+            time.sleep(0.1)
+        assert st is not None and st['status'] == 'completed'
 
-        # Check SSE output contains status event
         sse_resp = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
-        assert sse_resp.status_code == 200
-        body = sse_resp.data.decode()
-        assert 'event: end' in body
+        assert sse_resp.status_code == 404
+        assert 'already completed' in sse_resp.data.decode()
 
-    def test_run_sync_invalidates_old_cancel_flag(self, app_with_queue):
-        """A new sync run should clear the cancellation flag."""
-        import kanka_wiki_updater.review.web as rw
-
-        # Set cancel first (simulating a previous cancelled run)
-        _sync_cancelled = rw._sync_cancelled
-        assert not _sync_cancelled.is_set()  # initially clear
+    def test_new_job_gets_fresh_cancel_event(self, app_with_queue):
+        """Each job owns its cancel_event — a previous job's cancel cannot
+        leak into a new run (the old shared global-flag design allowed that).
+        """
+        from kanka_wiki_updater.sync import sync_orchestrator as so
 
         mock_client = umock.MagicMock()
         mock_client.get_journals.return_value = []
 
         with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
-            app_with_queue.post('/api/sync/run')
+            first_id = app_with_queue.post('/api/sync/run').get_json()['job_id']
+            # Let the first run finish so the second isn't rejected by the
+            # single-active-sync guard.
+            for _ in range(50):
+                st = so.get_job_status(first_id)
+                if st and st['status'] in ('completed', 'error', 'cancelled'):
+                    break
+                time.sleep(0.1)
+            so.cancel_sync(first_id)
+            assert so._jobs[first_id]['cancel_event'].is_set()
 
-        # New run clears the flag
-        assert not _sync_cancelled.is_set()
+            second_id = app_with_queue.post('/api/sync/run').get_json()['job_id']
+
+        assert second_id != first_id
+        assert not so._jobs[second_id]['cancel_event'].is_set()
 
 
 class TestSyncOutputEndpoint:
@@ -198,12 +240,7 @@ class TestSyncOutputEndpoint:
         import kanka_wiki_updater.review.web as rw
 
         job_id = f'test-terminal-{terminal_status}'
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': terminal_status,
-                'buffer': [],
-                'progress': {},
-            }
+        _seed_job(rw, job_id, terminal_status, buffer=deque())
 
         resp = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
         assert resp.status_code == 404
@@ -245,7 +282,7 @@ class TestSyncStatusEndpoint:
     def test_status_returns_empty_when_no_jobs(self, app_with_queue):
         import kanka_wiki_updater.review.web as rw
 
-        rw._sync_jobs.clear()
+        rw._sync_buffers.clear()
 
         resp = app_with_queue.get('/api/sync/status')
         assert resp.status_code == 200
@@ -257,14 +294,7 @@ class TestSyncStatusEndpoint:
         import kanka_wiki_updater.review.web as rw
 
         job_id = 'test-status-job'
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'running',
-                'started_at': time.time() - 10,
-                'finished_at': None,
-                'progress': {},
-                'buffer': deque(['line1'], maxlen=500),
-            }
+        _seed_job(rw, job_id, 'running', buffer=deque(['line1']))
 
         resp = app_with_queue.get('/api/sync/status')
         data = resp.get_json()
@@ -275,21 +305,14 @@ class TestSyncStatusEndpoint:
         assert job_info['status'] == 'running'
 
     def test_status_not_active_when_only_finished_jobs(self, app_with_queue):
-        """Finished jobs remain in _sync_jobs for history but must not report
-        active — otherwise the batch-approve guard blocks forever after the
-        first sync of the server session."""
+        """Finished jobs remain in the registry for history but must not
+        report active — otherwise the batch-approve guard blocks forever
+        after the first sync of the server session."""
         import kanka_wiki_updater.review.web as rw
 
-        rw._sync_jobs.clear()
+        rw._sync_buffers.clear()
         job_id = 'test-status-finished'
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'completed',
-                'started_at': time.time() - 60,
-                'finished_at': time.time(),
-                'progress': {},
-                'buffer': deque(['line1'], maxlen=500),
-            }
+        _seed_job(rw, job_id, 'completed', buffer=deque(['line1']))
 
         resp = app_with_queue.get('/api/sync/status')
         data = resp.get_json()
@@ -306,12 +329,7 @@ class TestCancelSyncEndpoint:
 
         # Create a fake running job first
         job_id = 'test-cancel-job'
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'running',
-                'buffer': [],
-                'progress': {},
-            }
+        _seed_job(rw, job_id, 'running')
 
         resp = app_with_queue.post(f'/api/sync/cancel?job_id={job_id}')
         assert resp.status_code == 200
@@ -319,27 +337,20 @@ class TestCancelSyncEndpoint:
         assert data['ok'] is True
         assert data['job_id'] == job_id
 
-    def test_cancel_sets_threading_event(self, app_with_queue):
-        """Cancelling a running sync should set the module-level threading event."""
+    def test_cancel_sets_job_event(self, app_with_queue):
+        """Cancelling a running sync sets that job's own cancel_event —
+        the ingest thread observes it and stops at the next checkpoint."""
         import kanka_wiki_updater.review.web as rw
-
-        _sync_cancelled = rw._sync_cancelled
-        # Clear any leftover state from previous tests in this class
-        _sync_cancelled.clear()
-        assert not _sync_cancelled.is_set()
+        from kanka_wiki_updater.sync import sync_orchestrator as so
 
         job_id = 'test-cancel-event-job'
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'running',
-                'buffer': [],
-                'progress': {},
-            }
+        _seed_job(rw, job_id, 'running')
+        assert not so._jobs[job_id]['cancel_event'].is_set()
 
         resp = app_with_queue.post(f'/api/sync/cancel?job_id={job_id}')
         assert resp.status_code == 200
-        # Threading event should now be set
-        assert _sync_cancelled.is_set()
+        # The job's cancel event should now be set
+        assert so._jobs[job_id]['cancel_event'].is_set()
 
     def test_cancel_unknown_job_returns_404(self, app_with_queue):
         resp = app_with_queue.post('/api/sync/cancel?job_id=nonexistent')
@@ -357,23 +368,18 @@ class TestCancellationEdgeCases:
     def test_cancel_after_completion_is_safe(self, app_with_queue):
         """Cancelling a completed job should not crash or corrupt state."""
         import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.sync import sync_orchestrator as so
 
         job_id = 'test-cancel-done'
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'completed',
-                'buffer': [],
-                'progress': {},
-            }
+        _seed_job(rw, job_id, 'completed')
 
         resp = app_with_queue.post(f'/api/sync/cancel?job_id={job_id}')
         # Should not error, even on completed job
         assert resp.status_code == 200
         data = resp.get_json()
         assert data['ok'] is True
-        # Status should remain terminal
-        with app_with_queue.application.test_request_context():
-            assert rw._sync_jobs[job_id]['status'] == 'cancelled'
+        # Terminal status is preserved — cancel is a no-op on finished jobs
+        assert so._jobs[job_id]['status'] == 'completed'
 
     def test_cancel_event_prevents_new_journal_processing(self):
         """Cancelled ingest should not process any more journals."""
@@ -529,18 +535,14 @@ class TestSSECallbackEmitter:
     """Unit tests for the _SSECallbackEmitter class."""
 
     def test_emitter_appends_to_buffer(self, app_with_queue):
+        import kanka_wiki_updater.review.web as rw
         from kanka_wiki_updater.review.web import EVENT_ENTITY_PROGRESS, _SSECallbackEmitter
 
         job_id = 'test-emitter-job'
         buffer = []
-        with app_with_queue.application.test_request_context():
-            import kanka_wiki_updater.review.web as rw
-
-            rw._sync_jobs[job_id] = {
-                'status': 'running',
-                'buffer': buffer,
-                'progress': {},
-            }
+        # The emitter only needs the web-side buffer registration; no
+        # orchestrator record is involved in unit-testing it.
+        rw._sync_buffers[job_id] = buffer
 
         emitter = _SSECallbackEmitter(job_id)
         emitter.entity_progress('processing', name='TestEntity')
@@ -551,18 +553,12 @@ class TestSSECallbackEmitter:
         assert f'event: {EVENT_ENTITY_PROGRESS}' in line
 
     def test_emitter_proposal_pushed_event(self, app_with_queue):
+        import kanka_wiki_updater.review.web as rw
         from kanka_wiki_updater.review.web import EVENT_PROPOSAL_PUSHED, _SSECallbackEmitter
 
         job_id = 'test-proposal-job'
         buffer = []
-        with app_with_queue.application.test_request_context():
-            import kanka_wiki_updater.review.web as rw
-
-            rw._sync_jobs[job_id] = {
-                'status': 'running',
-                'buffer': buffer,
-                'progress': {},
-            }
+        rw._sync_buffers[job_id] = buffer
 
         emitter = _SSECallbackEmitter(job_id)
         emitter.proposal_pushed({'type': 'update', 'name': 'Kael'})
@@ -574,18 +570,12 @@ class TestSSECallbackEmitter:
         assert data['type'] == 'update'
 
     def test_emitter_status_change_event(self, app_with_queue):
+        import kanka_wiki_updater.review.web as rw
         from kanka_wiki_updater.review.web import EVENT_STATUS_CHANGE, _SSECallbackEmitter
 
         job_id = 'test-status-job'
         buffer = []
-        with app_with_queue.application.test_request_context():
-            import kanka_wiki_updater.review.web as rw
-
-            rw._sync_jobs[job_id] = {
-                'status': 'running',
-                'buffer': buffer,
-                'progress': {},
-            }
+        rw._sync_buffers[job_id] = buffer
 
         emitter = _SSECallbackEmitter(job_id)
         emitter.status_change('completed')
@@ -602,21 +592,17 @@ class TestWebSyncCallbacks:
 
     def test_on_entity_started_updates_progress_and_emits(self, app_with_queue):
         import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.sync import sync_orchestrator as so
 
         job_id = 'test-callbacks-job'
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'running',
-                'buffer': [],
-                'progress': {},
-            }
+        _seed_job(rw, job_id, 'running')
 
-        # Directly invoke the callback (same one used in /api/sync/run)
+        # Directly invoke the progress setter (same one the /api/sync/run
+        # callbacks use)
         key = ('Session 1', 'Kael Ironfist')
-        with app_with_queue.application.test_request_context():
-            rw._set_entity_status(job_id, key, 'processing')
+        so.set_entity_status(job_id, key, 'processing')
 
-        progress = rw._sync_jobs[job_id]['progress']
+        progress = so._jobs[job_id]['progress']
         assert key in progress
         entry = progress[key]
         assert entry['status'] == 'processing'
@@ -625,55 +611,40 @@ class TestWebSyncCallbacks:
 
     def test_on_journal_completed_marks_entities_done(self, app_with_queue):
         import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.sync import sync_orchestrator as so
 
         job_id = 'test-journal-complete-job'
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'running',
-                'buffer': [],
-                'progress': {},
-            }
+        _seed_job(rw, job_id, 'running')
 
         # Manually set up some entities in processing state
         key1 = ('Session 5', 'Entity A')
         key2 = ('Session 5', 'Entity B')
-        with app_with_queue.application.test_request_context():
-            rw._set_entity_status(job_id, key1, 'processing')
-            rw._set_entity_status(job_id, key2, 'pending')
+        so.set_entity_status(job_id, key1, 'processing')
+        so.set_entity_status(job_id, key2, 'pending')
 
         # Verify they're still processing/pending before the simulated journal_complete callback
-        progress = rw._sync_jobs[job_id]['progress']
+        progress = so._jobs[job_id]['progress']
         assert progress[key1]['status'] == 'processing'
         assert progress[key2]['status'] == 'pending'
 
     def test_multiple_sync_runs_have_independent_state(self, app_with_queue):
         """Two concurrent sync runs should not share entity progress state."""
         import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.sync import sync_orchestrator as so
 
         job1_id = 'test-multi-1'
         job2_id = 'test-multi-2'
-
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job1_id] = {
-                'status': 'running',
-                'buffer': [],
-                'progress': {},
-            }
-            rw._sync_jobs[job2_id] = {
-                'status': 'running',
-                'buffer': [],
-                'progress': {},
-            }
+        _seed_job(rw, job1_id, 'running')
+        _seed_job(rw, job2_id, 'running')
 
         key1 = ('J1', 'E1')
         key2 = ('J1', 'E1')  # same key name but different jobs
 
-        with app_with_queue.application.test_request_context():
-            rw._set_entity_status(job1_id, key1, 'processing')
-            rw._set_entity_status(job2_id, key2, 'pending')
+        so.set_entity_status(job1_id, key1, 'processing')
+        so.set_entity_status(job2_id, key2, 'pending')
 
-        p1 = rw._sync_jobs[job1_id]['progress'][key1]
-        p2 = rw._sync_jobs[job2_id]['progress'][key2]
+        p1 = so._jobs[job1_id]['progress'][key1]
+        p2 = so._jobs[job2_id]['progress'][key2]
 
         assert p1['status'] == 'processing'
         assert p2['status'] == 'pending'

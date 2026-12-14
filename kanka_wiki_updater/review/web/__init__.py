@@ -8,6 +8,7 @@ the state database — the same data used by review.py. Both can coexist
 without conflict; they just need to agree on the proposal schema.
 """
 
+import contextlib
 import json
 import os
 import sys
@@ -46,7 +47,9 @@ try:
     from ..core import entity_match
     from ..sync import sync_engine, sync_orchestrator, synopsis_generator
     from ..sync.sync_events import (
-        ENTITY_STATUSES,
+        ENTITY_STATUSES as ENTITY_STATUSES,
+    )
+    from ..sync.sync_events import (
         EVENT_ENTITY_PROGRESS,
         EVENT_PROPOSAL_PUSHED,
         EVENT_STATUS_CHANGE,
@@ -57,15 +60,15 @@ try:
     from ..sync.sync_events import (
         EVENT_SYNC_START as EVENT_SYNC_START,
     )
-
-    _start_sync = sync_orchestrator.start_sync
 except ImportError:
     from kanka_wiki_updater.cli import revert as revert_core
     from kanka_wiki_updater.core import entity_match
     from kanka_wiki_updater.review import queue_manager
     from kanka_wiki_updater.sync import sync_engine, sync_orchestrator, synopsis_generator
     from kanka_wiki_updater.sync.sync_events import (
-        ENTITY_STATUSES,
+        ENTITY_STATUSES as ENTITY_STATUSES,
+    )
+    from kanka_wiki_updater.sync.sync_events import (
         EVENT_ENTITY_PROGRESS,
         EVENT_PROPOSAL_PUSHED,
         EVENT_STATUS_CHANGE,
@@ -76,8 +79,6 @@ except ImportError:
     from kanka_wiki_updater.sync.sync_events import (
         EVENT_SYNC_START as EVENT_SYNC_START,
     )
-
-    _start_sync = sync_orchestrator.start_sync
 
 # KankaClient imported at module level so tests can mock it directly.
 # (sync_engine also imports it, but mocking review_web is more convenient.)
@@ -162,13 +163,25 @@ def _revert_identity(entry):
     return (kind, str(lid))
 
 
-# Web-specific job tracking state (SSE streaming) — NOT moved to backend modules.
-# Each entry has the orchestrator's base keys plus 'buffer' for SSE frames.
-_sync_jobs = {}
-_sync_cancel_lock = threading.Lock()  # protects _sync_jobs mutations
+# Web-specific SSE frame buffers: job_id -> deque of serialized SSE frames.
+# All job lifecycle state (status, progress, cancellation, errors) lives in
+# the sync_orchestrator job registry — the web layer keeps only what is
+# web-specific.  Mutations happen under _sync_lock (shared with the
+# apply/revert paths above).
+_sync_buffers: dict[str, deque] = {}
 
-# Per-job cancellation flag (set when user clicks "Cancel" during a sync).
-_sync_cancelled = threading.Event()
+
+def _prune_sync_buffers():
+    """Drop SSE buffers whose job no longer exists in the orchestrator registry.
+
+    Called when new jobs are attached and on status polls so evicted jobs
+    don't leak buffers in the long-running web process.
+    """
+    known = {j['job_id'] for j in sync_orchestrator.list_jobs()}
+    with _sync_lock:
+        for jid in [jid for jid in _sync_buffers if jid not in known]:
+            del _sync_buffers[jid]
+
 
 # SSE idle timeout in seconds — if no data arrives within this window, the
 # generator terminates and sends ``event: end`` so clients can reconnect.
@@ -184,45 +197,6 @@ def _emit_sse(event_type, data):
     Returns ``event: <type>\\ndata: <json>\\n\\n``.
     """
     return f'event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n'
-
-
-def _get_entity_progress(job_id):
-    """Return the entity progress dict for *job_id*, creating it if needed.
-
-    Thin wrapper around :func:`sync_orchestrator._get_entity_progress` that
-    operates on web-specific ``_sync_jobs`` state so existing callers and
-    tests continue to work without changes.
-    """
-    job = _sync_jobs.get(job_id)
-    if job is None:
-        return None
-    with _sync_lock:
-        if 'progress' not in job:
-            job['progress'] = {}
-        return job['progress']
-
-
-def _set_entity_status(job_id, key, status, **extra):
-    """Update (or create) an entity progress entry under the lock.
-
-    Thin wrapper around :func:`sync_orchestrator._set_entity_status` that
-    operates on web-specific ``_sync_jobs`` state so existing callers and
-    tests continue to work without changes.
-    """
-    if status not in ENTITY_STATUSES:
-        raise ValueError(f'Invalid entity status {status!r}; must be one of {ENTITY_STATUSES}')
-    progress = _get_entity_progress(job_id)
-    if progress is None:
-        return
-    with _sync_lock:
-        entry = progress.get(key, {})
-        entry['name'] = key[1]
-        entry['journal_name'] = key[0]
-        entry['status'] = status
-        for k, v in extra.items():
-            if v is not None:
-                entry[k] = v
-        progress[key] = entry
 
 
 # ── SSE callback emitter ────────────────────────────────────────────────────
@@ -246,12 +220,10 @@ class _SSECallbackEmitter:
     def _append(self, event_type, data):
         """Append a single SSE frame to the job's buffer (under lock)."""
         if self.job_id is None:
-            return  # emitter created before start_sync returns
+            return  # emitter created before its job record exists
+        frame = f'event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n'
         with _sync_lock:
-            job = _sync_jobs.get(self.job_id)
-            if job is not None and 'buffer' in job:
-                frame = f'event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n'
-                job['buffer'].append(frame)
+            _sync_buffers.setdefault(self.job_id, deque(maxlen=500)).append(frame)
 
     # -- public API --------------------------------------------------------
 
@@ -701,40 +673,35 @@ def create_app():
     def run_sync():
         """Start a sync pipeline run in-process (no subprocess).
 
-        Delegates to :func:`sync_orchestrator.start_sync` for job lifecycle
-        management, then wraps the returned job_id with web-specific SSE
-        infrastructure (output buffer).  The SSE generator at
+        Registers the job with the sync orchestrator via the two-phase API
+        (create -> attach SSE buffer -> start) so lifecycle state, entity
+        progress, and cancellation live in the orchestrator's job registry;
+        the web layer keeps only the SSE frame buffer.  The SSE generator at
         ``/api/sync/output`` streams typed events to connected clients.
         """
-        # Reset cancellation flag for this new sync run
-        _sync_cancelled.clear()
+        # Single-active-sync guard: the frontend also guards client-side, but
+        # two tabs (or a stale page) could race a second start through here.
+        if any(j['status'] == 'running' for j in sync_orchestrator.list_jobs()):
+            return jsonify({'error': 'A sync job is already running'}), 409
+
+        _prune_sync_buffers()
 
         # Per-run identifier recorded on per-entity sync outcomes
         import datetime as _dt
 
         run_id = _dt.datetime.now(_dt.timezone.utc).isoformat()
 
-        progress = {}
-        emitter = _SSECallbackEmitter(None)  # job_id set below after start_sync
+        job_id = sync_orchestrator.create_job()
+        emitter = _SSECallbackEmitter(job_id)
 
         def on_entity_started(entity_name, journal_name):
             key = (journal_name, entity_name)
-            with _sync_lock:
-                entry = progress.get(key, {})
-                entry['status'] = 'processing'
-                entry['_processed'] = True
-                progress[key] = entry
+            sync_orchestrator.set_entity_status(job_id, key, 'processing', _processed=True)
             emitter.entity_progress('processing', name=entity_name, journal_name=journal_name)
 
         def on_journal_entities_discovered(journal_name, entity_names):
             for name in entity_names:
-                key = (journal_name, name)
-                with _sync_lock:
-                    progress[key] = {
-                        'name': name,
-                        'journal_name': journal_name,
-                        'status': 'pending',
-                    }
+                sync_orchestrator.set_entity_status(job_id, (journal_name, name), 'pending')
                 emitter.entity_progress('pending', name=name, journal_name=journal_name)
 
         def on_llm_result(entity_name, journal_name, ok, data):
@@ -750,12 +717,7 @@ def create_app():
                 status = 'done'
                 error_msg = None
 
-            with _sync_lock:
-                entry = progress.get(key, {})
-                entry['status'] = status
-                if error_msg:
-                    entry['error_message'] = error_msg
-                progress[key] = entry
+            sync_orchestrator.set_entity_status(job_id, key, status, error_message=error_msg)
             # Persist the outcome so the Sync tab can offer regeneration of
             # skipped entities even after a page reload.
             _state.record_entity_result(journal_name, entity_name, status, error_message=error_msg, run_id=run_id)
@@ -783,17 +745,14 @@ def create_app():
             # synopsis step like existing entities.  Mark them done here so
             # the UI shows ✓ immediately instead of waiting for the journal
             # to finish processing all its other entities.
-            key = (journal_name, suggestion.get('entity_name', ''))
-            with _sync_lock:
-                entry = progress.get(key, {})
-                entry['status'] = 'done'
-                entry['_new_entity_queued'] = True
-                progress[key] = entry
+            sync_orchestrator.set_entity_status(
+                job_id, (journal_name, suggestion.get('entity_name', '')), 'done', _new_entity_queued=True
+            )
             emitter.proposal_pushed(
                 {
                     'type': suggestion.get('proposal_type', 'new_entity'),
                     'name': suggestion.get('entity_name', ''),
-                    'kind': suggestion.get('suggested_type', ''),
+                    'kind': suggestion.get('entity_kind', ''),
                     'suggested_type': suggestion.get('suggested_type', ''),
                     'status': 'pending',
                     'journal': journal_name,
@@ -801,23 +760,15 @@ def create_app():
             )
 
         def on_journal_completed(journal_name, entities_processed, suggestions_count):
-            keys_to_done = []
-            keys_to_skip = []
-            with _sync_lock:
-                for key in list(progress.keys()):
-                    if key[0] == journal_name and progress[key]['status'] in ('pending', 'processing'):
-                        entry = progress[key]
-                        # Any entity that was discovered (via
-                        # journal_entities_discovered) and either went through
-                        # the full pipeline (_processed), was queued as a new-
-                        # entity suggestion (_new_entity_queued), or simply
-                        # finished processing without an explicit error is done.
-                        entry['status'] = 'done'
-                        keys_to_done.append(key)
+            progress = sync_orchestrator.get_entity_progress(job_id) or {}
+            keys_to_done = [
+                key
+                for key in list(progress.keys())
+                if key[0] == journal_name and progress[key]['status'] in ('pending', 'processing')
+            ]
             for key in keys_to_done:
+                sync_orchestrator.set_entity_status(job_id, key, 'done')
                 emitter.entity_progress('done', name=key[1], journal_name=journal_name)
-            for key in keys_to_skip:
-                emitter.entity_progress('skipped', name=key[1], journal_name=journal_name)
             emitter.entity_progress(
                 'journal_complete',
                 journal_name=journal_name,
@@ -829,12 +780,7 @@ def create_app():
             emitter.status_change('running')
 
         def on_sync_completed(total_proposals, total_new_entities):
-            """Update _sync_jobs status when the orchestrator thread finishes."""
-            with _sync_lock:
-                job = _sync_jobs.get(job_id)
-                if job and job['status'] == 'running':
-                    job['status'] = 'completed'
-                    job['finished_at'] = time.time()
+            """No-op: terminal job status is owned by the orchestrator."""
 
         callbacks = {
             'entity_started': on_entity_started,
@@ -847,118 +793,109 @@ def create_app():
             'sync_completed': on_sync_completed,
         }
 
-        # Start the orchestrator — it creates its own job state under _lock.
-        job_id = _start_sync(
-            callbacks=callbacks,
-            cancelled_event=_sync_cancelled,
-        )
+        def _run_body(cancel_event):
+            # Import here to avoid circular imports at module level
+            from kanka_wiki_updater.sync.ingest_journal import run_ingest
 
-        # Update emitter with real job_id and wrap with web-specific SSE buffer.
-        emitter.job_id = job_id
-        buffer = deque(maxlen=500)
+            client = KankaClient()
+            run_ingest(
+                client=client,
+                callbacks=callbacks,
+                limit=pkg_config.JOURNAL_BATCH_LIMIT,
+                cancelled_event=cancel_event,
+            )
+
+        # Attach the SSE buffer BEFORE starting the worker thread so no early
+        # frames are lost, then start the orchestrator job.
         with _sync_lock:
-            if job_id in _sync_jobs:
-                _sync_jobs[job_id]['buffer'] = buffer
-            else:
-                _sync_jobs[job_id] = {
-                    'status': 'running',
-                    'started_at': time.time(),
-                    'finished_at': None,
-                    'progress': progress,
-                    'buffer': buffer,
-                }
+            _sync_buffers[job_id] = deque(maxlen=500)
+        # ValueError: cancelled between create and start — job stays 'cancelled'.
+        with contextlib.suppress(ValueError):
+            sync_orchestrator.start_job(job_id, _run_body)
         return jsonify({'job_id': job_id, 'status': 'running'})
 
     @app.route('/api/sync/output')
     def sync_output():
         """SSE endpoint that streams structured progress events.
 
-        The generator drains the job's buffer and polls for new data.  If no
-        frames arrive within ``_SSE_IDLE_TIMEOUT`` seconds, or if the job
-        reaches a terminal state (completed / error / cancelled), the stream
-        terminates with an ``event: end`` frame so clients can reconnect.
+        The generator drains the job's buffer and polls the orchestrator for
+        status.  If no frames arrive within ``_SSE_IDLE_TIMEOUT`` seconds, or
+        if the job reaches a terminal state (completed / error / cancelled),
+        the stream terminates with an ``event: end`` frame so clients can
+        reconnect.  A client disconnect does NOT cancel the job — the stream
+        simply closes; a reconnecting client resumes from the buffer plus
+        progress replay.
         """
         job_id = request.args.get('job_id')
-        if not job_id or job_id not in _sync_jobs:
+        status_info = sync_orchestrator.get_job_status(job_id) if job_id else None
+        if status_info is None:
             from flask import Response
 
             return Response('Job not found', status=404, mimetype='text/plain')
-
-        job = _sync_jobs[job_id]
 
         # If the job is already in a terminal state, do NOT start an SSE stream.
         # Returning a non-SSE response causes EventSource to fail the connection
         # and set readyState to CLOSED — permanently halting future reconnect
         # attempts that would otherwise create an infinite GET loop.
-        if job['status'] in ('completed', 'error', 'cancelled'):
+        if status_info['status'] in ('completed', 'error', 'cancelled'):
             from flask import Response
 
             return Response(
-                'Sync job already ' + job['status'],
+                'Sync job already ' + status_info['status'],
                 status=404,
                 mimetype='text/plain',
             )
 
-        buffer = job['buffer']
+        buffer = _sync_buffers.setdefault(job_id, deque(maxlen=500))
 
         def generate():
             idle_start = time.time()
             seen_progress_keys = set()  # track which progress keys already emitted
-            try:
-                while True:
-                    # Drain any buffered SSE lines from _SSECallbackEmitter.
-                    # Lines are already properly formatted SSE frames
-                    # ('event: <type>\ndata: {...}\n\n') — yield them directly
-                    # so the frontend receives typed events (entity_progress,
-                    # status_change, etc.) instead of double-wrapped message events.
+            while True:
+                # Drain any buffered SSE lines from _SSECallbackEmitter.
+                # Lines are already properly formatted SSE frames
+                # ('event: <type>\ndata: {...}\n\n') — yield them directly
+                # so the frontend receives typed events (entity_progress,
+                # status_change, etc.) instead of double-wrapped message events.
+                while buffer:
+                    line = buffer.popleft()
+                    yield line
+                    idle_start = time.time()  # reset on data
+
+                # Also emit any entity progress entries that haven't been sent yet.
+                # This handles cases where set_entity_status was called directly
+                # (e.g. in tests) rather than through the emitter.
+                prog = sync_orchestrator.get_entity_progress(job_id) or {}
+                for key, entry in list(prog.items()):
+                    if key not in seen_progress_keys:
+                        yield f'event: {EVENT_ENTITY_PROGRESS}\ndata: {json.dumps(entry, ensure_ascii=False)}\n\n'
+                        seen_progress_keys.add(key)
+                        idle_start = time.time()
+
+                st = sync_orchestrator.get_job_status(job_id)
+                status = st['status'] if st is not None else 'cancelled'
+                if status in ('completed', 'error', 'cancelled'):
+                    # Drain any remaining buffered events (e.g. final
+                    # entity completion or journal-complete events) before
+                    # closing the stream so the frontend sees them.
                     while buffer:
                         line = buffer.popleft()
                         yield line
-                        idle_start = time.time()  # reset on data
+                    yield f'event: status_change\ndata: {json.dumps({"status": status})}\n\n'
+                    end_payload = {'status': status, 'reason': 'job_finished'}
+                    if st and st.get('error'):
+                        end_payload['error'] = st['error']
+                    yield 'event: end\ndata: ' + json.dumps(end_payload) + '\n\n'
+                    return
+                if time.time() - idle_start > _SSE_IDLE_TIMEOUT:
+                    # Idle timeout — the job may still be running (e.g. a
+                    # long LLM call emits no events).  Carry the current
+                    # status so the client can reconnect instead of
+                    # treating this as completion.
+                    yield ('event: end\ndata: ' + json.dumps({'status': status, 'reason': 'idle_timeout'}) + '\n\n')
+                    return
 
-                    # Also emit any entity progress entries that haven't been sent yet.
-                    # This handles cases where _set_entity_status was called directly
-                    # (e.g. in tests) rather than through the emitter.
-                    prog = job.get('progress', {})
-                    for key, entry in list(prog.items()):
-                        if key not in seen_progress_keys:
-                            yield f'event: {EVENT_ENTITY_PROGRESS}\ndata: {json.dumps(entry, ensure_ascii=False)}\n\n'
-                            seen_progress_keys.add(key)
-                            idle_start = time.time()
-
-                    if job['status'] in ('completed', 'error', 'cancelled'):
-                        # Drain any remaining buffered events (e.g. final
-                        # entity completion or journal-complete events) before
-                        # closing the stream so the frontend sees them.
-                        while buffer:
-                            line = buffer.popleft()
-                            yield line
-                        yield f'event: status_change\ndata: {json.dumps({"status": job["status"]})}\n\n'
-                        yield (
-                            'event: end\ndata: '
-                            + json.dumps({'status': job['status'], 'reason': 'job_finished'})
-                            + '\n\n'
-                        )
-                        return
-                    if time.time() - idle_start > _SSE_IDLE_TIMEOUT:
-                        # Idle timeout — the job may still be running (e.g. a
-                        # long LLM call emits no events).  Carry the current
-                        # status so the client can reconnect instead of
-                        # treating this as completion.
-                        yield (
-                            'event: end\ndata: '
-                            + json.dumps({'status': job['status'], 'reason': 'idle_timeout'})
-                            + '\n\n'
-                        )
-                        return
-
-                    time.sleep(0.2)  # poll interval
-            except GeneratorExit:
-                # Client disconnected — mark job as cancelled so stale connections don't serve it
-                with _sync_cancel_lock:
-                    if job['status'] == 'running':
-                        job['status'] = 'cancelled'
-                        job['finished_at'] = time.time()
+                time.sleep(0.2)  # poll interval
 
         from flask import Response
 
@@ -966,39 +903,39 @@ def create_app():
 
     @app.route('/api/sync/cancel', methods=['POST'])
     def cancel_sync():
-        """Cancel a running sync. Sets the cancellation flag so the ingest
-        engine stops processing new journals (in-flight ones complete).
+        """Cancel a running sync job.
+
+        Delegates to the orchestrator, which sets the job's own cancel event
+        — ``run_ingest`` checks it between journals and entities, so ingest
+        stops at the next checkpoint (in-flight work completes).
         """
         job_id = request.args.get('job_id')
-        if not job_id or job_id not in _sync_jobs:
+        if not job_id:
             return jsonify({'ok': False, 'error': 'Job not found'}), 404
-
-        with _sync_cancel_lock:
-            job = _sync_jobs[job_id]
-            # For in-process jobs (no subprocess attribute) just set the flag.
-            if job.get('process') is None:
-                _sync_cancelled.set()
-            job['status'] = 'cancelled'
-            job['finished_at'] = time.time()
-
+        if not sync_orchestrator.cancel_sync(job_id):
+            return jsonify({'ok': False, 'error': 'Job not found'}), 404
         return jsonify({'ok': True, 'job_id': job_id})
 
     @app.route('/api/sync/status')
     def sync_status():
+        _prune_sync_buffers()
         jobs = []
-        for jid, job in _sync_jobs.items():
+        for j in sync_orchestrator.list_jobs():
+            with _sync_lock:
+                output_lines_count = len(_sync_buffers.get(j['job_id'], ()))
             jobs.append(
                 {
-                    'job_id': jid,
-                    'status': job['status'],
-                    'output_lines_count': len(job['buffer']),
-                    'started_at': job['started_at'],
-                    'finished_at': job.get('finished_at'),
+                    'job_id': j['job_id'],
+                    'status': j['status'],
+                    'output_lines_count': output_lines_count,
+                    'started_at': j.get('started_at'),
+                    'finished_at': j.get('finished_at'),
+                    'error': j.get('error'),
                 }
             )
         # Only actually-running jobs count as active. Completed/errored/
-        # cancelled jobs stay in _sync_jobs for the UI's history, but must not
-        # report active — callers like the batch-approve guard would block
+        # cancelled jobs stay in the registry for the UI's history, but must
+        # not report active — callers like the batch-approve guard would block
         # forever after the first sync of the server session.
         return jsonify({'active': any(j['status'] == 'running' for j in jobs), 'jobs': jobs})
 
@@ -1009,30 +946,33 @@ def create_app():
         Useful when an entity in that journal had an error — runs only
         that journal (bypasses the processed-journal filter) so the user
         can fix transient LLM/API failures without re-running everything.
+
+        Like :func:`run_sync`, the job is registered with the sync
+        orchestrator (two-phase) so status, progress, and cancellation are
+        uniform across job types.
         """
         body = request.get_json()
         journal_name = (body or {}).get('journal', '').strip()
         if not journal_name:
             return jsonify({'error': 'Missing journal name'}), 400
 
-        # Reset cancellation flag for this retry run
-        _sync_cancelled.clear()
+        # Single-active-sync guard (same rationale as run_sync).
+        if any(j['status'] == 'running' for j in sync_orchestrator.list_jobs()):
+            return jsonify({'error': 'A sync job is already running'}), 409
+
+        _prune_sync_buffers()
 
         # Per-run identifier recorded on per-entity sync outcomes
         import datetime as _dt
 
         run_id = _dt.datetime.now(_dt.timezone.utc).isoformat()
 
-        progress = {}
-        emitter = _SSECallbackEmitter(None)
+        job_id = sync_orchestrator.create_job(id_prefix='retry')
+        emitter = _SSECallbackEmitter(job_id)
 
         def on_entity_started(entity_name, journal_name_):
             key = (journal_name_, entity_name)
-            with _sync_lock:
-                entry = progress.get(key, {})
-                entry['status'] = 'processing'
-                entry['_processed'] = True
-                progress[key] = entry
+            sync_orchestrator.set_entity_status(job_id, key, 'processing', _processed=True)
             emitter.entity_progress('processing', name=entity_name, journal_name=journal_name_)
 
         def on_llm_result(entity_name, journal_name_, ok, data):
@@ -1046,12 +986,7 @@ def create_app():
             else:
                 status = 'done'
                 error_msg = None
-            with _sync_lock:
-                entry = progress.get(key, {})
-                entry['status'] = status
-                if error_msg:
-                    entry['error_message'] = error_msg
-                progress[key] = entry
+            sync_orchestrator.set_entity_status(job_id, key, status, error_message=error_msg)
             # Persist the outcome (see run_sync for rationale).
             _state.record_entity_result(journal_name_, entity_name, status, error_message=error_msg, run_id=run_id)
             emitter.entity_progress(
@@ -1074,17 +1009,14 @@ def create_app():
             )
 
         def on_new_entity_suggestion(suggestion, jn):
-            key = (jn, suggestion.get('entity_name', ''))
-            with _sync_lock:
-                entry = progress.get(key, {})
-                entry['status'] = 'done'
-                entry['_new_entity_queued'] = True
-                progress[key] = entry
+            sync_orchestrator.set_entity_status(
+                job_id, (jn, suggestion.get('entity_name', '')), 'done', _new_entity_queued=True
+            )
             emitter.proposal_pushed(
                 {
                     'type': suggestion.get('proposal_type', 'new_entity'),
                     'name': suggestion.get('entity_name', ''),
-                    'kind': suggestion.get('suggested_type', ''),
+                    'kind': suggestion.get('entity_kind', ''),
                     'suggested_type': suggestion.get('suggested_type', ''),
                     'status': 'pending',
                     'journal': jn,
@@ -1092,14 +1024,14 @@ def create_app():
             )
 
         def on_journal_completed(jn, entities_processed, suggestions_count):
-            keys_to_done = []
-            with _sync_lock:
-                for key in list(progress.keys()):
-                    if key[0] == jn and progress[key]['status'] in ('pending', 'processing'):
-                        entry = progress[key]
-                        entry['status'] = 'done'
-                        keys_to_done.append(key)
+            progress = sync_orchestrator.get_entity_progress(job_id) or {}
+            keys_to_done = [
+                key
+                for key in list(progress.keys())
+                if key[0] == jn and progress[key]['status'] in ('pending', 'processing')
+            ]
             for key in keys_to_done:
+                sync_orchestrator.set_entity_status(job_id, key, 'done')
                 emitter.entity_progress('done', name=key[1], journal_name=jn)
 
         callbacks = {
@@ -1113,73 +1045,56 @@ def create_app():
             'journal_entities_discovered': lambda jn, names: None,
         }
 
-        def _retry_thread():
-            try:
-                client = KankaClient()
-                # Import here to avoid circular imports at module level
-                from kanka_wiki_updater.sync.ingest_journal import (
-                    RelationTypeTracker,
-                    _process_journal,
-                )
+        def _retry_body(cancel_event):
+            client = KankaClient()
+            # Import here to avoid circular imports at module level
+            from kanka_wiki_updater.sync.ingest_journal import (
+                RelationTypeTracker,
+                _process_journal,
+            )
 
-                index = entity_match.build_entity_index(client)
-                # Known-entity names for new-entity dedup: the index is keyed by
-                # entity IDs, so map back through the names (passing IDs here
-                # would silently disable new-entity dedup).
-                name_to_id = {data['name']: eid for eid, data in index.items()}
-                known_names = set(name_to_id.keys())
-                tracker = RelationTypeTracker()
-                tracker.load()
+            index = entity_match.build_entity_index(client)
+            # Known-entity names for new-entity dedup: the index is keyed by
+            # entity IDs, so map back through the names (passing IDs here
+            # would silently disable new-entity dedup).
+            name_to_id = {data['name']: eid for eid, data in index.items()}
+            known_names = set(name_to_id.keys())
+            tracker = RelationTypeTracker()
+            tracker.load()
 
-                journal_data = None
-                # No `since` filter: the sync cursor may already have advanced
-                # past this journal, and a retry must still find it.
-                for j in client.get_journals(
-                    journal_types=pkg_config.SESSION_JOURNAL_TYPES or None,
-                ):
-                    if j.get('name') == journal_name:
-                        journal_data = j
-                        break
+            journal_data = None
+            # No `since` filter: the sync cursor may already have advanced
+            # past this journal, and a retry must still find it.
+            for j in client.get_journals(
+                journal_types=pkg_config.SESSION_JOURNAL_TYPES or None,
+            ):
+                if j.get('name') == journal_name:
+                    journal_data = j
+                    break
 
-                if journal_data is None:
-                    emitter.status_change('error')
-                    return
+            if journal_data is None:
+                raise RuntimeError(f'Journal not found: {journal_name}')
 
-                # Delegate to the shared per-journal engine (same code path as
-                # run_ingest). Retries deliberately do NOT mark the journal
-                # processed, so a later re-sync can still pick it up.
-                result = _process_journal(
-                    journal_data,
-                    index,
-                    known_names,
-                    callbacks,
-                    tracker,
-                    cancelled_event=_sync_cancelled,
-                    label=journal_name,
-                )
-                if not result['cancelled']:
-                    emitter.status_change('completed')
-            except Exception as exc:
-                print(f'[RETRY ERROR] {exc}', file=sys.stderr)
-                import traceback
+            # Delegate to the shared per-journal engine (same code path as
+            # run_ingest). Retries deliberately do NOT mark the journal
+            # processed, so a later re-sync can still pick it up.
+            _process_journal(
+                journal_data,
+                index,
+                known_names,
+                callbacks,
+                tracker,
+                cancelled_event=cancel_event,
+                label=journal_name,
+            )
 
-                traceback.print_exc(file=sys.stderr)
-                emitter.status_change('error')
-
-        thread = threading.Thread(target=_retry_thread, daemon=True)
-        thread.start()
-
-        buffer = deque(maxlen=500)
-        job_id = f'retry-{journal_name}'
+        # Attach the SSE buffer BEFORE starting the worker thread so no early
+        # frames are lost, then start the orchestrator job.
         with _sync_lock:
-            _sync_jobs[job_id] = {
-                'status': 'running',
-                'started_at': time.time(),
-                'finished_at': None,
-                'progress': progress,
-                'buffer': buffer,
-            }
-
+            _sync_buffers[job_id] = deque(maxlen=500)
+        # ValueError: cancelled between create and start — job stays 'cancelled'.
+        with contextlib.suppress(ValueError):
+            sync_orchestrator.start_job(job_id, _retry_body)
         return jsonify({'job_id': job_id, 'status': 'running'})
 
     @app.route('/api/sync/entity-results')

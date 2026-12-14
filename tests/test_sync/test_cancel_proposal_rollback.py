@@ -147,12 +147,13 @@ def test_retry_thread_cancel_rolls_back_partial_proposals(state_db, app_with_que
     """A retry-journal run cancelled mid-loop rolls back the journal's partial proposals.
 
     Drives the real /api/sync/retry-journal endpoint. The first entity's LLM
-    call sets the shared cancel event; the entity loop then breaks and the
+    call sets the job's own cancel event; the entity loop then breaks and the
     thread must delete the journal's pending proposals.
     """
     from kanka_wiki_updater.core import state
     from kanka_wiki_updater.review import web as rw
     from kanka_wiki_updater.sync import ingest_journal as ij
+    from kanka_wiki_updater.sync import sync_orchestrator as so
 
     mock_client = umock.MagicMock()
     mock_client.get_journals.return_value = [JOURNAL]
@@ -170,8 +171,11 @@ def test_retry_thread_cancel_rolls_back_partial_proposals(state_db, app_with_que
         proposal['entity_name'] = INDEX[entity_id]['name']
         proposal['entity_local_id'] = INDEX[entity_id]['local_id']
         if entity_id == 42:
-            # Cancel lands during the first entity's LLM call.
-            rw._sync_cancelled.set()
+            # Cancel lands during the first entity's LLM call — signal the
+            # orchestrator job's own cancel_event (the registry holds exactly
+            # this one job; the app_with_queue fixture clears it per test).
+            for job in so._jobs.values():
+                job['cancel_event'].set()
             cancel_seen.append(entity_id)
         return proposal
 
@@ -200,8 +204,6 @@ def test_retry_thread_cancel_rolls_back_partial_proposals(state_db, app_with_que
 
         # The retry thread runs in the background; wait for its rollback to run.
         assert cleanup_done.wait(timeout=10), 'retry thread never reached the cancel rollback'
-
-    rw._sync_cancelled.clear()
 
     assert cancel_seen == [42]
     # Cleanup ran for this journal and removed the partial proposal.

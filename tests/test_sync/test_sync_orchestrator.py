@@ -6,14 +6,28 @@ Covers:
 - cancel_sync marks jobs as cancelled (U1)
 - get_job_status returns correct info (U1)
 - list_jobs returns all job summaries (U1)
-- _set_entity_status updates progress under lock (U1)
+- set_entity_status updates progress under lock (U1)
 - Thread safety of concurrent progress updates (U1)
 """
 
 import threading
+import time
 from unittest import mock as umock
 
 import pytest
+
+
+def _wait_terminal(so, job_id, timeout=5.0):
+    """Poll until the job reaches a terminal status; return its status dict."""
+    deadline = time.time() + timeout
+    st = None
+    while time.time() < deadline:
+        st = so.get_job_status(job_id)
+        if st is not None and st['status'] in ('completed', 'error', 'cancelled'):
+            return st
+        time.sleep(0.02)
+    return st
+
 
 # ── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -92,18 +106,16 @@ class TestStartSync:
         assert status['status'] == 'completed'
         assert isinstance(status['finished_at'], float)
 
-    def test_cancelled_event_is_cleared(self, so):
-        event = threading.Event()
-        mock_ingest = umock.patch(
-            'kanka_wiki_updater.sync.sync_orchestrator.run_ingest',
-            side_effect=lambda **kw: None,
-        )
-        with mock_ingest:
-            so.start_sync(callbacks={}, cancelled_event=event)
-            import time
-
-            time.sleep(0.2)
-        assert not event.is_set()  # orchestrator doesn't set the event
+    def test_cancel_event_is_per_job(self, so):
+        """Each job owns its cancel_event; cancel_sync signals only that job."""
+        job_a = so.create_job()
+        job_b = so.create_job()
+        assert job_a != job_b
+        assert so._jobs[job_a]['cancel_event'] is not so._jobs[job_b]['cancel_event']
+        assert not so._jobs[job_a]['cancel_event'].is_set()
+        assert so.cancel_sync(job_a) is True
+        assert so._jobs[job_a]['cancel_event'].is_set()
+        assert not so._jobs[job_b]['cancel_event'].is_set()
 
     def test_error_sets_status_to_error(self, so):
         """If run_ingest raises, status should be 'error'."""
@@ -121,6 +133,7 @@ class TestStartSync:
         status = so.get_job_status(job_id)
         assert status is not None
         assert status['status'] == 'error'
+        assert 'test failure' in status['error']  # error message is stored
 
 
 # ── cancel_sync (U1) ───────────────────────────────────────────────────────
@@ -167,7 +180,7 @@ class TestGetJobStatus:
         """Progress dict should be included in the status."""
         job_id = so.start_sync(callbacks={})
         key = ('J1', 'E1')
-        so._set_entity_status(job_id, key, 'processing')
+        so.set_entity_status(job_id, key, 'processing')
 
         import time
 
@@ -204,7 +217,7 @@ class TestListJobs:
             assert 'finished_at' in job
 
 
-# ── _set_entity_status (U1) ───────────────────────────────────────────────
+# ── set_entity_status (U1) ────────────────────────────────────────────────
 
 
 class TestSetEntityStatus:
@@ -213,7 +226,7 @@ class TestSetEntityStatus:
     def test_creates_entry(self, so):
         job_id = so.start_sync(callbacks={})
         key = ('Session 1', 'Kael')
-        so._set_entity_status(job_id, key, 'processing')
+        so.set_entity_status(job_id, key, 'processing')
 
         import time
 
@@ -227,8 +240,8 @@ class TestSetEntityStatus:
     def test_updates_entry(self, so):
         job_id = so.start_sync(callbacks={})
         key = ('J1', 'E1')
-        so._set_entity_status(job_id, key, 'pending')
-        so._set_entity_status(job_id, key, 'processing')
+        so.set_entity_status(job_id, key, 'pending')
+        so.set_entity_status(job_id, key, 'processing')
 
         import time
 
@@ -239,7 +252,7 @@ class TestSetEntityStatus:
     def test_extra_fields_merged(self, so):
         job_id = so.start_sync(callbacks={})
         key = ('J1', 'E1')
-        so._set_entity_status(
+        so.set_entity_status(
             job_id,
             key,
             'error',
@@ -258,7 +271,7 @@ class TestSetEntityStatus:
     def test_none_extra_fields_ignored(self, so):
         job_id = so.start_sync(callbacks={})
         key = ('J1', 'E1')
-        so._set_entity_status(job_id, key, 'done', error_message=None)
+        so.set_entity_status(job_id, key, 'done', error_message=None)
 
         import time
 
@@ -269,10 +282,10 @@ class TestSetEntityStatus:
     def test_invalid_status_raises(self, so):
         job_id = so.start_sync(callbacks={})
         with pytest.raises(ValueError, match='Invalid entity status'):
-            so._set_entity_status(job_id, ('J', 'E'), 'bogus')
+            so.set_entity_status(job_id, ('J', 'E'), 'bogus')
 
     def test_unknown_job_is_safe_noop(self, so):
-        so._set_entity_status('nonexistent', ('J', 'E'), 'pending')  # no error
+        so.set_entity_status('nonexistent', ('J', 'E'), 'pending')  # no error
 
 
 # ── Thread safety (U1) ────────────────────────────────────────────────────
@@ -289,7 +302,7 @@ class TestThreadSafety:
         def updater(thread_num):
             try:
                 for status in ('pending', 'processing', 'done'):
-                    so._set_entity_status(job_id, key, status)
+                    so.set_entity_status(job_id, key, status)
             except Exception as e:
                 errors.append(e)
 
@@ -311,7 +324,7 @@ class TestThreadSafety:
         def updater(journal, entity_name, thread_num):
             key = (journal, entity_name)
             for status in ('pending', 'processing', 'done'):
-                so._set_entity_status(job_id, key, status)
+                so.set_entity_status(job_id, key, status)
 
         threads = [threading.Thread(target=updater, args=(f'J{i}', f'E{i}', i)) for i in range(20)]
         for t in threads:
@@ -342,7 +355,7 @@ class TestThreadSafety:
             try:
                 for i in range(50):
                     key = (f'J{i % 3}', f'E{i}')
-                    so._set_entity_status(job_id, key, 'processing')
+                    so.set_entity_status(job_id, key, 'processing')
             except Exception as e:
                 errors.append(e)
 
@@ -354,3 +367,200 @@ class TestThreadSafety:
             t.join()
 
         assert not errors
+
+
+# ── Two-phase job API (M9) ─────────────────────────────────────────────────
+
+
+class TestTwoPhaseApi:
+    """create_job registers a pending record; start_job launches it."""
+
+    def test_create_job_registers_pending(self, so):
+        job_id = so.create_job()
+        assert job_id.startswith('sync-')
+        st = so.get_job_status(job_id)
+        assert st['status'] == 'pending'
+        assert st['started_at'] is None
+        assert st['finished_at'] is None
+        assert st['error'] is None
+        assert isinstance(so._jobs[job_id]['cancel_event'], threading.Event)
+        assert not so._jobs[job_id]['cancel_event'].is_set()
+
+    def test_start_job_moves_to_running(self, so):
+        job_id = so.create_job()
+        release = threading.Event()
+        so.start_job(job_id, lambda cancel_event: release.wait(timeout=5))
+        st = so.get_job_status(job_id)
+        assert st['status'] == 'running'
+        assert isinstance(st['started_at'], float)
+        release.set()
+
+    def test_start_job_twice_raises(self, so):
+        job_id = so.create_job()
+        release = threading.Event()
+        so.start_job(job_id, lambda cancel_event: release.wait(timeout=5))
+        with pytest.raises(ValueError, match='not pending'):
+            so.start_job(job_id, lambda cancel_event: None)
+        release.set()
+
+    def test_start_unknown_job_raises_keyerror(self, so):
+        with pytest.raises(KeyError, match='Unknown job'):
+            so.start_job('nope', lambda cancel_event: None)
+
+    def test_cancel_before_start_blocks_start(self, so):
+        """A job cancelled while still pending cannot be started afterwards."""
+        job_id = so.create_job()
+        assert so.cancel_sync(job_id) is True
+        with pytest.raises(ValueError, match='not pending'):
+            so.start_job(job_id, lambda cancel_event: None)
+        assert so.get_job_status(job_id)['status'] == 'cancelled'
+
+
+# ── Real cancellation (M9) ─────────────────────────────────────────────────
+
+
+class TestCancelSyncReal:
+    """cancel_sync signals the job's own event and the worker observes it."""
+
+    def test_cancel_event_observed_by_worker(self, so):
+        job_id = so.create_job()
+        started = threading.Event()
+        observed = threading.Event()
+
+        def body(cancel_event):
+            started.set()
+            cancel_event.wait(timeout=5)
+            if cancel_event.is_set():
+                observed.set()
+
+        so.start_job(job_id, body)
+        assert started.wait(timeout=2)
+        assert so.cancel_sync(job_id) is True
+        assert observed.wait(timeout=2), 'worker thread never observed the cancel event'
+        st = so.get_job_status(job_id)
+        assert st['status'] == 'cancelled'
+        assert isinstance(st['finished_at'], float)
+
+    def test_cancel_of_terminal_job_is_noop_but_found(self, so):
+        """Cancelling an already-completed job returns True without flipping status."""
+        job_id = so.create_job()
+        so.start_job(job_id, lambda cancel_event: None)
+        _wait_terminal(so, job_id)
+        assert so.cancel_sync(job_id) is True
+        # The runner's finally block must not resurrect/overwrite terminal state;
+        # cancel_sync itself leaves terminal jobs untouched.
+        assert so._jobs[job_id]['status'] in ('completed', 'cancelled')
+
+
+# ── Bounded job store / eviction (M9) ──────────────────────────────────────
+
+
+class TestEviction:
+    """Terminal/pending jobs are evicted; running jobs never are."""
+
+    def test_cap_evicts_oldest_terminal(self, so, monkeypatch):
+        monkeypatch.setattr(so, '_MAX_JOBS', 2)
+        ids = []
+        for _ in range(5):
+            jid = so.create_job()
+            so.start_job(jid, lambda cancel_event: None)
+            _wait_terminal(so, jid)
+            ids.append(jid)
+        assert len(so._jobs) <= 2
+        assert ids[-1] in so._jobs, 'newest terminal job must survive'
+        assert ids[0] not in so._jobs, 'oldest terminal job must be evicted'
+
+    def test_ttl_evicts_expired_terminal(self, so, monkeypatch):
+        monkeypatch.setattr(so, '_TERMINAL_TTL', 0.05)
+        old = so.create_job()
+        so.start_job(old, lambda cancel_event: None)
+        _wait_terminal(so, old)
+        time.sleep(0.1)  # let the terminal record expire
+        fresh = so.create_job()  # eviction pass runs inside create_job
+        assert old not in so._jobs
+        assert fresh in so._jobs
+
+    def test_running_never_evicted(self, so, monkeypatch):
+        monkeypatch.setattr(so, '_MAX_JOBS', 0)
+        release = threading.Event()
+        running = so.create_job()
+        so.start_job(running, lambda cancel_event: release.wait(timeout=10))
+
+        # Seed completed jobs directly (with cap=0 a real worker's terminal
+        # state is evicted within the same lock hold, so polling for it would
+        # race). The eviction pass must skip the running job regardless.
+        now = time.time()
+        for i in range(3):
+            so._jobs[f'sync-done-{i}'] = {
+                'status': 'completed',
+                'started_at': now,
+                'finished_at': now,
+                'progress': {},
+                'error': None,
+                'cancel_event': threading.Event(),
+                '_registered_at': now,
+            }
+
+        fresh = so.create_job()  # eviction pass runs inside create_job
+        assert running in so._jobs
+        assert so._jobs[running]['status'] == 'running'
+        assert all(f'sync-done-{i}' not in so._jobs for i in range(3))
+        assert fresh in so._jobs
+
+        release.set()
+        # Once the running job turns terminal it becomes evictable too.
+        deadline = time.time() + 5
+        while time.time() < deadline and running in so._jobs:
+            time.sleep(0.02)
+        assert running not in so._jobs
+
+    def test_stale_pending_reaped(self, so, monkeypatch):
+        monkeypatch.setattr(so, '_TERMINAL_TTL', 0.05)
+        stale = so.create_job()  # pending, never started
+        with so._lock:
+            so._jobs[stale]['_registered_at'] -= 10
+        fresh = so.create_job()
+        assert stale not in so._jobs, 'stale pending record must be reaped'
+        assert fresh in so._jobs
+        assert so._jobs[fresh]['status'] == 'pending'
+
+
+# ── Error surfacing (M9) ───────────────────────────────────────────────────
+
+
+class TestErrorSurfacing:
+    """get_job_status and list_jobs both carry the stored error message."""
+
+    def test_list_jobs_includes_error(self, so):
+        with umock.patch.object(so, 'run_ingest', side_effect=RuntimeError('boom')):
+            job_id = so.start_sync(callbacks={})
+            _wait_terminal(so, job_id)
+        jobs = {j['job_id']: j for j in so.list_jobs()}
+        assert job_id in jobs
+        assert jobs[job_id]['status'] == 'error'
+        assert 'boom' in jobs[job_id]['error']
+
+
+# ── Concurrent job ID generation (M9) ──────────────────────────────────────
+
+
+class TestConcurrentJobIds:
+    """_next_job_id runs under _lock; concurrent create_job stays unique."""
+
+    def test_concurrent_create_job_ids_unique(self, so):
+        ids = []
+        ids_lock = threading.Lock()
+
+        def worker():
+            local = [so.create_job() for _ in range(25)]
+            with ids_lock:
+                ids.extend(local)
+
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert len(ids) == 200
+        assert len(set(ids)) == 200

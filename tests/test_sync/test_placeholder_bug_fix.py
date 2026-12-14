@@ -29,18 +29,13 @@ class TestSSEProposalPushedIncludesJournal:
     """Verify the 'journal' field is present in all proposal_pushed SSE events."""
 
     def test_proposal_queued_event_has_journal_field(self, app_with_queue):
+        import kanka_wiki_updater.review.web as rw
         from kanka_wiki_updater.review.web import _SSECallbackEmitter
 
         job_id = 'test-proposal-journal-job'
         buffer = []
-        with app_with_queue.application.test_request_context():
-            import kanka_wiki_updater.review.web as rw
-
-            rw._sync_jobs[job_id] = {
-                'status': 'running',
-                'buffer': buffer,
-                'progress': {},
-            }
+        # The emitter only needs the web-side buffer registration.
+        rw._sync_buffers[job_id] = buffer
 
         emitter = _SSECallbackEmitter(job_id)
         proposal = {
@@ -70,18 +65,12 @@ class TestSSEProposalPushedIncludesJournal:
         )
 
     def test_new_entity_suggestion_event_has_journal_field(self, app_with_queue):
+        import kanka_wiki_updater.review.web as rw
         from kanka_wiki_updater.review.web import _SSECallbackEmitter
 
         job_id = 'test-new-entity-journal-job'
         buffer = []
-        with app_with_queue.application.test_request_context():
-            import kanka_wiki_updater.review.web as rw
-
-            rw._sync_jobs[job_id] = {
-                'status': 'running',
-                'buffer': buffer,
-                'progress': {},
-            }
+        rw._sync_buffers[job_id] = buffer
 
         emitter = _SSECallbackEmitter(job_id)
         suggestion = {'entity_name': 'NewCharacter', 'suggested_type': 'character'}
@@ -105,18 +94,12 @@ class TestSSEProposalPushedIncludesJournal:
 
     def test_proposal_queued_callback_includes_journal(self, app_with_queue):
         """The on_proposal_queued callback in /api/sync/run should pass journal."""
+        import kanka_wiki_updater.review.web as rw
         from kanka_wiki_updater.review.web import _SSECallbackEmitter
 
         job_id = 'test-callback-journal-job'
         buffer = []
-        with app_with_queue.application.test_request_context():
-            import kanka_wiki_updater.review.web as rw
-
-            rw._sync_jobs[job_id] = {
-                'status': 'running',
-                'buffer': buffer,
-                'progress': {},
-            }
+        rw._sync_buffers[job_id] = buffer
 
         emitter = _SSECallbackEmitter(job_id)
 
@@ -150,18 +133,12 @@ class TestEntityProgressIncludesJournalName:
     """Verify entity_progress SSE events include journal_name."""
 
     def test_entity_progress_has_journal_name(self, app_with_queue):
+        import kanka_wiki_updater.review.web as rw
         from kanka_wiki_updater.review.web import _SSECallbackEmitter
 
         job_id = 'test-entity-progress-journal-job'
         buffer = []
-        with app_with_queue.application.test_request_context():
-            import kanka_wiki_updater.review.web as rw
-
-            rw._sync_jobs[job_id] = {
-                'status': 'running',
-                'buffer': buffer,
-                'progress': {},
-            }
+        rw._sync_buffers[job_id] = buffer
 
         emitter = _SSECallbackEmitter(job_id)
         # The real callers pass journal_name (see web/__init__.py lines 514, 525, etc.)
@@ -439,17 +416,22 @@ class TestEndToEndPlaceholderFlow:
         3. User clicks proposal → selectProposal resolves via name+journal match
         """
         import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.sync import sync_orchestrator as so
 
-        # Step 1: Create a running sync job and emit events directly
+        # Step 1: Register the web SSE buffer + an orchestrator job record,
+        # then emit events directly
         job_id = 'test-e2e-job'
         buffer = deque(maxlen=500)
-
-        with app_with_queue.application.test_request_context():
-            rw._sync_jobs[job_id] = {
-                'status': 'running',
-                'buffer': buffer,
-                'progress': {},
-            }
+        rw._sync_buffers[job_id] = buffer
+        so._jobs[job_id] = {
+            'status': 'running',
+            'started_at': time.time(),
+            'finished_at': None,
+            'progress': {},
+            'error': None,
+            'cancel_event': threading.Event(),
+            '_registered_at': time.time(),
+        }
 
         # Step 2: Emit entity_progress (sets up syncEntities state in frontend)
         emitter = type('Emitter', (), {})()
@@ -458,8 +440,7 @@ class TestEndToEndPlaceholderFlow:
         emitter = _SSECallbackEmitter(job_id)
 
         key = ('Session 12', 'Kael Ironfist')
-        with app_with_queue.application.test_request_context():
-            rw._set_entity_status(job_id, key, 'processing')
+        so.set_entity_status(job_id, key, 'processing')
 
         # Step 3: Emit proposal_pushed (should include journal field)
         emitter.proposal_pushed(
@@ -489,18 +470,12 @@ class TestEndToEndPlaceholderFlow:
 
     def test_sync_entities_progress_has_journal_name(self, app_with_queue):
         """entity_progress events must include journal_name for frontend matching."""
+        import kanka_wiki_updater.review.web as rw
         from kanka_wiki_updater.review.web import _SSECallbackEmitter
 
         job_id = 'test-entity-journal-job'
         buffer = []
-        with app_with_queue.application.test_request_context():
-            import kanka_wiki_updater.review.web as rw
-
-            rw._sync_jobs[job_id] = {
-                'status': 'running',
-                'buffer': buffer,
-                'progress': {},
-            }
+        rw._sync_buffers[job_id] = buffer
 
         emitter = _SSECallbackEmitter(job_id)
         # Real callers pass journal_name (see web/__init__.py lines 514, 525, etc.)
