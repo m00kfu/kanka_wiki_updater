@@ -18,13 +18,9 @@ import sys
 import traceback
 from pathlib import Path
 
-_DEBUG = bool(__import__('os').environ.get('KANKA_DEBUG'))
+from kanka_wiki_updater.core.debug import make_debug
 
-
-def _debug(*args):
-    if _DEBUG:
-        print('[SYNC-ENGINE DEBUG]', *args, file=sys.stderr)
-
+_debug = make_debug('SYNC')
 
 if __name__ == '__main__' and __package__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))

@@ -19,13 +19,11 @@ Two resolution entry points, on purpose:
 """
 
 import difflib
-import os
 import re
 import sys
 
+from kanka_wiki_updater.core.debug import make_debug
 from kanka_wiki_updater.core.mentions import KINDS_ALT
-
-_DEBUG = bool(os.environ.get('KANKA_DEBUG'))
 
 # Name-matching tunables for resolve_entity_name's tiered strategy.
 # Deliberately NOT shared with mentions.py's fuzzy thresholds (0.84/0.7) or
@@ -35,9 +33,7 @@ FUZZY_MATCH_CUTOFF = 0.8  # difflib.get_close_matches ratio floor for the fuzzy 
 FUZZY_MAX_CANDIDATES = 5  # n passed to difflib.get_close_matches
 
 
-def _debug(*args):
-    if _DEBUG:
-        print('[ENTITY-MATCH]', *args, file=sys.stderr)
+_debug = make_debug('ENTITY')
 
 
 # ---------------------------------------------------------------------------
@@ -179,7 +175,7 @@ def resolve_entity_name(client, name, entity_index_cache):
     int | None
         The Kanka entity_id, or None if resolution failed.
     """
-    _debug(f'@@@ resolve_entity_name CALLED: {name!r} cache_has={bool(entity_index_cache)} @@@')
+    _debug(f'resolve_entity_name CALLED: {name!r} cache_has={bool(entity_index_cache)}')
 
     needle = name.strip().lower()
 

@@ -1,7 +1,5 @@
 """Thin HTTP wrapper around the Kanka API v1 using requests.Session."""
 
-import os
-import sys
 import threading
 import time as _time
 from email.utils import parsedate_to_datetime as _parsed
@@ -9,8 +7,7 @@ from email.utils import parsedate_to_datetime as _parsed
 import requests
 
 from . import config
-
-_DEBUG = bool(os.environ.get('KANKA_DEBUG'))
+from .debug import make_debug
 
 # Module-wide shared pacing clock: every KankaClient in the process throttles
 # against the same timestamp, so concurrent callers (Flask request threads,
@@ -20,9 +17,7 @@ _last_request_ts: float | None = None
 _throttle_lock = threading.Lock()
 
 
-def _debug(*args):
-    if _DEBUG:
-        print('[KANKA-DEBUG]', *args, file=sys.stderr)
+_debug = make_debug('KANKA')
 
 
 class KankaError(RuntimeError):

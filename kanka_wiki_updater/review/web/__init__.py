@@ -17,13 +17,9 @@ import time
 from collections import deque
 from pathlib import Path
 
-_DEBUG = bool(os.environ.get('KANKA_DEBUG'))
+from kanka_wiki_updater.core.debug import make_debug
 
-
-def _debug(*args):
-    if _DEBUG:
-        print('[DEBUG]', *args, file=sys.stderr)
-
+_debug = make_debug('WEB')
 
 if __name__ == '__main__' and __package__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -584,17 +580,16 @@ def create_app():
 
         proposal = queue[index]
         ptype = proposal.get('proposal_type', PROPOSAL_TYPE_UPDATE)
-        if _DEBUG:
-            _debug(
-                'regenerate #{} type={} truncated={} entity_id={} journal_id={} source_journal={}'.format(
-                    index,
-                    ptype,
-                    proposal.get('truncated'),
-                    proposal.get('entity_id'),
-                    proposal.get('_journal_id'),
-                    proposal.get('source_journal'),
-                )
+        _debug(
+            'regenerate #{} type={} truncated={} entity_id={} journal_id={} source_journal={}'.format(
+                index,
+                ptype,
+                proposal.get('truncated'),
+                proposal.get('entity_id'),
+                proposal.get('_journal_id'),
+                proposal.get('source_journal'),
             )
+        )
 
         force = request.args.get('force', '0').lower() in ('1', 'true')
 

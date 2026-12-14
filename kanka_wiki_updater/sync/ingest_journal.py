@@ -27,7 +27,6 @@ Usage — CLI (logging handlers installed by main() reproduce the familiar termi
 
 import argparse
 import logging
-import os
 import re
 import sys
 import time
@@ -37,6 +36,7 @@ if __name__ == '__main__' and __package__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kanka_wiki_updater.core import config, state
+from kanka_wiki_updater.core.debug import make_debug
 from kanka_wiki_updater.core.entity_match import build_entity_index
 from kanka_wiki_updater.core.kanka_client import KankaClient
 from kanka_wiki_updater.core.mentions import (
@@ -65,12 +65,7 @@ from kanka_wiki_updater.sync.synopsis_generator import (
 
 logger = logging.getLogger(__name__)
 
-_DEBUG = bool(os.environ.get('KANKA_DEBUG'))  # type: ignore[unused-ignore,assignment]
-
-
-def _debug(*args):
-    if _DEBUG:
-        print('[INGEST DEBUG]', *args, file=sys.stderr)
+_debug = make_debug('INGEST')
 
 
 # ---------------------------------------------------------------------------
