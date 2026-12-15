@@ -8,7 +8,9 @@ Covers the behaviour the refactor made explicit but must not change:
   discarded details exactly when things went wrong),
 - ``_relation_write_action`` upsert predicate semantics,
 - ``_resolve_relation_entity_id`` replaces the old ``'entity_id' in locals()``
-  check with an explicit ``(entity_id, error)`` pair.
+  check with an explicit ``(entity_id, error)`` pair,
+- the relation-change decomposition helpers: ``_has_reverse_same_type``
+  truth table, unknown-action dispatch, and ``_make_relation_result`` shape.
 """
 
 from unittest.mock import MagicMock
@@ -252,3 +254,116 @@ class TestReverseSameTypeRelationGuard:
         client.update_relation.assert_called_once()
         assert result['ok'] is True
         assert 'Updated relation' in result['message']
+
+
+class TestHasReverseSameType:
+    """Truth table for the reverse-direction same-type guard predicate."""
+
+    @staticmethod
+    def _rel(owner, target, relation):
+        return {'id': 1, 'owner_id': owner, 'target_id': target, 'relation': relation}
+
+    def test_reverse_same_type_detected(self):
+        from kanka_wiki_updater.sync.sync_engine import _has_reverse_same_type
+
+        # Proposing Alice→Bob 'commands' while Bob→Alice 'commands' exists.
+        rels = [self._rel(102, 101, 'Commands')]
+        assert _has_reverse_same_type(rels, 102, 101, 'commands') is True
+
+    def test_forward_relation_is_not_reverse(self):
+        from kanka_wiki_updater.sync.sync_engine import _has_reverse_same_type
+
+        rels = [self._rel(101, 102, 'Commands')]
+        assert _has_reverse_same_type(rels, 102, 101, 'commands') is False
+
+    def test_different_type_does_not_match(self):
+        from kanka_wiki_updater.sync.sync_engine import _has_reverse_same_type
+
+        rels = [self._rel(102, 101, 'Ally of')]
+        assert _has_reverse_same_type(rels, 102, 101, 'commands') is False
+
+    def test_match_is_case_and_whitespace_insensitive(self):
+        from kanka_wiki_updater.sync.sync_engine import _has_reverse_same_type
+
+        # Callers normalise the proposed label (strip+lower) before calling;
+        # the stored label's case/padding must not matter.
+        rels = [self._rel(102, 101, '  COMMANDS ')]
+        assert _has_reverse_same_type(rels, 102, 101, 'commands') is True
+
+    def test_empty_list_returns_false(self):
+        from kanka_wiki_updater.sync.sync_engine import _has_reverse_same_type
+
+        assert _has_reverse_same_type([], 102, 101, 'commands') is False
+
+    def test_non_dict_relation_supported(self):
+        from kanka_wiki_updater.sync.sync_engine import _has_reverse_same_type
+
+        class Rel:
+            owner_id = 102
+            target_id = 101
+            relation = 'Commands'
+
+        assert _has_reverse_same_type([Rel()], 102, 101, 'commands') is True
+
+
+class TestUnknownActionDispatch:
+    def test_unknown_action_is_skipped_with_explanatory_message(self):
+        """An action outside delete/create/update must surface as a skipped
+        warning, not silently disappear or hit the API."""
+        from kanka_wiki_updater.sync.sync_engine import apply_proposal
+
+        client = make_client()
+        client.create_relation.return_value = {'data': {'id': 9}}
+        proposal = update_proposal(
+            relation_changes=[
+                {'action': 'rename', 'relation': 'ally', 'target_name': 'Bob', 'attitude': 50},
+            ]
+        )
+
+        result = apply_proposal(client, proposal, {})
+
+        client.create_relation.assert_not_called()
+        client.update_relation.assert_not_called()
+        client.delete_relation.assert_not_called()
+        assert result['ok'] is True  # skipped → warning, not error
+        assert len(result['warnings']) == 1
+        assert 'unknown action' in result['warnings'][0]
+        assert 'rename' in result['warnings'][0]
+
+
+class TestRelationResultShape:
+    EXPECTED_KEYS = frozenset(
+        {
+            'action_taken',
+            'target_id',
+            'target_name',
+            'owner_id',
+            'previous',
+            'status',
+            'message',
+            'notes',
+        }
+    )
+
+    def test_factory_returns_exact_keys_with_defaults(self):
+        from kanka_wiki_updater.sync.sync_engine import _make_relation_result
+
+        result = _make_relation_result('Bob', 101)
+
+        assert set(result) == self.EXPECTED_KEYS
+        assert result['action_taken'] is None
+        assert result['target_id'] is None
+        assert result['target_name'] == 'Bob'
+        assert result['owner_id'] == 101
+        assert result['previous'] is None
+        assert result['status'] == 'noop'
+        assert result['message'] is None
+        assert result['notes'] == []
+
+    def test_notes_list_is_not_shared_between_calls(self):
+        from kanka_wiki_updater.sync.sync_engine import _make_relation_result
+
+        a = _make_relation_result('Bob', 101)
+        b = _make_relation_result('Bob', 101)
+        a['notes'].append('x')
+        assert b['notes'] == []

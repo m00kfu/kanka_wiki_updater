@@ -227,8 +227,268 @@ def _http_error_message(exc, target_name, verb):
     return f'Failed to {verb} relation -> {target_name}: {exc}'
 
 
+def _make_relation_result(target_name, apply_entity_id):
+    """Build the empty structured result for one relation change.
+
+    Shape is load-bearing: :func:`apply_proposal` folds ``status``/``message``
+    /``notes`` into its details/warnings/errors, and the ``action_taken`` /
+    ``target_id`` / ``previous`` keys mirror the ``relation_results`` entries
+    the revert tooling reads.
+    """
+    return {
+        'action_taken': None,
+        'target_id': None,
+        'target_name': target_name,
+        'owner_id': apply_entity_id,
+        'previous': None,
+        'status': 'noop',
+        'message': None,
+        'notes': [],
+    }
+
+
+def _has_reverse_same_type(existing_relations, target_entity_id, apply_entity_id, proposed_relation):
+    """True when a same-type relation already exists in the opposite direction.
+
+    Kanka returns 409 for an exact duplicate link in reverse (e.g., proposing
+    A 'commands' B while B 'commands' A already exists), so callers guard
+    against this before writing.
+    """
+    return any(
+        rel_owner(r) == target_entity_id
+        and rel_target(r) == apply_entity_id
+        and (r.get('relation') if isinstance(r, dict) else getattr(r, 'relation', '')).strip().lower()
+        == proposed_relation
+        for r in existing_relations
+    )
+
+
+def _apply_delete_relation(client, proposal, rc, apply_entity_id, existing_relations, rels_memo, resolve, result):
+    """Apply a ``delete`` relation change; mutates and returns *result*.
+
+    Early-return guards: unresolved target → ``skipped``; self-relation →
+    ``noop``; relation without an id → ``error``; no existing relation →
+    ``noop``.  API exceptions are NOT caught here — the dispatcher's
+    catch-all handles them.
+    """
+    target_name = rc['target_name']
+    _debug(f'  DELETE relation -> {target_name}')
+    target_entity_id = resolve(target_name)
+    _debug(f"    resolved target '{target_name}' -> entity_id={target_entity_id!r}")
+    if not target_entity_id:
+        result['status'] = 'skipped'
+        result['message'] = f'Skipped delete relation -> {target_name}: entity not found in Kanka.'
+        return result
+    # Guard: skip deleting self-relations.
+    if apply_entity_id == target_entity_id:
+        result['status'] = 'noop'
+        result['message'] = (
+            f'Skipped delete relation -> {target_name}: would delete a self-relation on entity {apply_entity_id}.'
+        )
+        return result
+
+    existing = next((r for r in existing_relations if rel_target(r) == target_entity_id), None)
+    _debug(f'    existing relation lookup: {existing is not None}')
+    if existing and rel_id(existing):
+        rid = rel_id(existing)
+        _debug(f'    calling delete_relation eid={apply_entity_id} rid={rid}')
+        client.delete_relation(apply_entity_id, rid)
+        rels_memo.pop(apply_entity_id, None)  # list changed
+        previous = rel_fields(existing)
+        _record_relation_result(
+            proposal,
+            'deleted',
+            target_entity_id,
+            target_name,
+            apply_entity_id,
+            previous,
+        )
+        result.update(
+            action_taken='deleted',
+            target_id=target_entity_id,
+            previous=previous,
+            status='applied',
+            message=f'Deleted relation -> {target_name}',
+        )
+    elif existing:
+        result['status'] = 'error'
+        result['message'] = (
+            f'Cannot delete relation -> {target_name}: API did not return a '
+            f'relation id. Raw relation object: {existing}. '
+            f'Try deleting manually in Kanka.'
+        )
+    else:
+        result['status'] = 'noop'
+        result['message'] = f"No existing relation to '{target_name}' found — already removed or deleted externally."
+    return result
+
+
+def _create_relation_change(client, proposal, rc, apply_entity_id, target_entity_id, rels_memo, result):
+    """POST a new relation; mutates and returns *result*.
+
+    API failures are captured here (not re-raised) so the message can come
+    from :func:`_http_error_message`; the dispatcher's catch-all remains a
+    safety net for everything else.
+    """
+    target_name = rc['target_name']
+    _debug(f'    create_relation eid={apply_entity_id} tid={target_entity_id}')
+    _debug(f'    relation_name={rc.get("relation")!r}, attitude={rc.get("attitude")!r}')
+    try:
+        resp = client.create_relation(apply_entity_id, target_entity_id, rc['relation'], rc.get('attitude'))
+        rels_memo.pop(apply_entity_id, None)  # list changed
+        resp_keys = list(resp.keys()) if isinstance(resp, dict) else type(resp)
+        _debug(f'    create_relation response keys: {resp_keys}')
+        _debug(f'    create_relation response: {resp}')
+        _record_relation_result(
+            proposal,
+            'created',
+            target_entity_id,
+            target_name,
+            apply_entity_id,
+            None,
+        )
+        result.update(
+            action_taken='created',
+            target_id=target_entity_id,
+            status='applied',
+            message=f"Created relation -> {target_name}: '{rc['relation']}'",
+        )
+    except Exception as create_err:
+        _debug(f'    create_relation ERR: {type(create_err).__name__}')
+        _debug(f'    full traceback:\n{traceback.format_exc()}')
+        result['status'] = 'error'
+        result['message'] = _http_error_message(create_err, target_name, 'create')
+    return result
+
+
+def _update_relation_change(client, proposal, rc, apply_entity_id, target_entity_id, existing, rels_memo, result):
+    """PATCH an existing relation; mutates and returns *result*.
+
+    A missing relation id (known Kanka quirk) is an ``error`` result, not an
+    exception.  API failures are captured here, not re-raised.
+    """
+    target_name = rc['target_name']
+    rid = rel_id(existing)
+    if not rid:
+        result['status'] = 'error'
+        result['message'] = (
+            f'Cannot update relation -> {target_name}: '
+            "API returned a relation without an 'id'. "
+            f'Raw: {existing}. Try updating manually in Kanka.'
+        )
+        return result
+
+    _debug(f'    update_relation eid={apply_entity_id} rid={rid} rel={rc.get("relation")!r}')
+    try:
+        client.update_relation(
+            apply_entity_id,
+            rid,
+            relation=rc['relation'],
+            attitude=rc.get('attitude'),
+        )
+        rels_memo.pop(apply_entity_id, None)  # list changed
+        _debug('    update_relation succeeded')
+        previous = rel_fields(existing)
+        _record_relation_result(
+            proposal,
+            'updated',
+            target_entity_id,
+            target_name,
+            apply_entity_id,
+            previous,
+        )
+        result.update(
+            action_taken='updated',
+            target_id=target_entity_id,
+            previous=previous,
+            status='applied',
+            message=f"Updated relation -> {target_name}: '{rc['relation']}'",
+        )
+    except Exception as update_err:
+        _debug(f'    update_relation ERR: {type(update_err).__name__}')
+        _debug(f'    full traceback:\n{traceback.format_exc()}')
+        result['status'] = 'error'
+        result['message'] = _http_error_message(update_err, target_name, 'update')
+    return result
+
+
+def _apply_upsert_relation(
+    client, proposal, rc, action, apply_entity_id, existing_relations, rels_memo, resolve, result
+):
+    """Apply a ``create``/``update`` relation change; mutates and returns *result*.
+
+    Guard chain (each an early return): unresolved target → ``skipped``;
+    same-type relation in the opposite direction with no forward relation →
+    ``noop`` (with an explanatory note); self-relation → ``noop``.  Then
+    :func:`_relation_write_action` decides create vs update (upsert
+    semantics) and delegates to :func:`_create_relation_change` /
+    :func:`_update_relation_change`.
+    """
+    target_name = rc['target_name']
+    _debug(f'  {action.upper()} relation -> {target_name} (relation={rc.get("relation")!r})')
+    target_entity_id = resolve(target_name)
+    if target_entity_id:
+        _debug(f"    resolved target '{target_name}' -> entity_id={target_entity_id}")
+    else:
+        _debug(f"    FAILED to resolve '{target_name}' — entity not found in Kanka index")
+
+    if not target_entity_id:
+        result['status'] = 'skipped'
+        result['message'] = f'Skipped {action} relation -> {target_name}: entity not found in Kanka.'
+        return result
+
+    existing = next((r for r in existing_relations if rel_target(r) == target_entity_id), None)
+
+    # Detect reverse-direction relations with the same type.
+    # Kanka returns 409 if trying to create the exact same relation
+    # in the opposite direction (e.g., A 'commands' B and B 'commands' A).
+    proposed_relation = rc.get('relation', '').strip().lower()
+    has_reverse_same_type = _has_reverse_same_type(
+        existing_relations, target_entity_id, apply_entity_id, proposed_relation
+    )
+    _debug(f'    has_reverse_same_type: {has_reverse_same_type}')
+    if has_reverse_same_type:
+        result['notes'].append(
+            f"Relation '{proposed_relation}' already exists between this entity "
+            f"and '{target_name}' (in the opposite direction — cannot create a duplicate link)."
+        )
+        # Guard: without a forward relation this would fall through to
+        # create_relation, which Kanka rejects with 409. Skip early with
+        # an explanatory noop instead (desired end state already holds —
+        # the relation exists, just mirrored). Nothing is mutated, so no
+        # _record_relation_result. A forward relation (existing) still
+        # allows a legitimate update, so only guard the create path.
+        if existing is None:
+            result['status'] = 'noop'
+            result['message'] = (
+                f'Skipped {action} relation -> {target_name}: '
+                f"'{proposed_relation}' already exists in the opposite direction."
+            )
+            return result
+
+    # Guard: skip if owner and target resolve to the same entity.
+    if apply_entity_id == target_entity_id:
+        result['status'] = 'noop'
+        result['message'] = (
+            f'Skipped {action} relation -> {target_name}: would create a self-relation on entity {apply_entity_id}.'
+        )
+        return result
+
+    write_action = _relation_write_action(action, existing)
+    _debug(f'    write_action={write_action!r} (requested={action!r}, existing={existing is not None})')
+
+    if write_action == 'create':
+        return _create_relation_change(client, proposal, rc, apply_entity_id, target_entity_id, rels_memo, result)
+    return _update_relation_change(client, proposal, rc, apply_entity_id, target_entity_id, existing, rels_memo, result)
+
+
 def _apply_relation_change(client, proposal, rc, apply_entity_id, existing_relations, rels_memo, resolve):
-    """Apply a single relation change and return a structured result.
+    """Dispatch one relation change to its action handler.
+
+    Routing only: ``delete`` → :func:`_apply_delete_relation`,
+    ``create``/``update`` → :func:`_apply_upsert_relation`, unknown actions
+    → skipped result.  Owns result construction and the outer exception
+    guard; all branch logic lives in the handlers.
 
     Parameters
     ----------
@@ -263,203 +523,18 @@ def _apply_relation_change(client, proposal, rc, apply_entity_id, existing_relat
     """
     target_name = rc['target_name']
     action = (rc.get('action') or '').strip().lower()
-    result = {
-        'action_taken': None,
-        'target_id': None,
-        'target_name': target_name,
-        'owner_id': apply_entity_id,
-        'previous': None,
-        'status': 'noop',
-        'message': None,
-        'notes': [],
-    }
+    result = _make_relation_result(target_name, apply_entity_id)
 
     try:
         if action == 'delete':
-            _debug(f'  DELETE relation -> {target_name}')
-            target_entity_id = resolve(target_name)
-            _debug(f"    resolved target '{target_name}' -> entity_id={target_entity_id!r}")
-            if not target_entity_id:
-                result['status'] = 'skipped'
-                result['message'] = f'Skipped delete relation -> {target_name}: entity not found in Kanka.'
-                return result
-            # Guard: skip deleting self-relations.
-            if apply_entity_id == target_entity_id:
-                result['status'] = 'noop'
-                result['message'] = (
-                    f'Skipped delete relation -> {target_name}: '
-                    f'would delete a self-relation on entity {apply_entity_id}.'
-                )
-                return result
-
-            existing = next((r for r in existing_relations if rel_target(r) == target_entity_id), None)
-            _debug(f'    existing relation lookup: {existing is not None}')
-            if existing and rel_id(existing):
-                rid = rel_id(existing)
-                _debug(f'    calling delete_relation eid={apply_entity_id} rid={rid}')
-                client.delete_relation(apply_entity_id, rid)
-                rels_memo.pop(apply_entity_id, None)  # list changed
-                previous = rel_fields(existing)
-                _record_relation_result(
-                    proposal,
-                    'deleted',
-                    target_entity_id,
-                    target_name,
-                    apply_entity_id,
-                    previous,
-                )
-                result.update(
-                    action_taken='deleted',
-                    target_id=target_entity_id,
-                    previous=previous,
-                    status='applied',
-                    message=f'Deleted relation -> {target_name}',
-                )
-            elif existing:
-                result['status'] = 'error'
-                result['message'] = (
-                    f'Cannot delete relation -> {target_name}: API did not return a '
-                    f'relation id. Raw relation object: {existing}. '
-                    f'Try deleting manually in Kanka.'
-                )
-            else:
-                result['status'] = 'noop'
-                result['message'] = (
-                    f"No existing relation to '{target_name}' found — already removed or deleted externally."
-                )
-            return result
+            return _apply_delete_relation(
+                client, proposal, rc, apply_entity_id, existing_relations, rels_memo, resolve, result
+            )
 
         if action in ('create', 'update'):
-            _debug(f'  {action.upper()} relation -> {target_name} (relation={rc.get("relation")!r})')
-            target_entity_id = resolve(target_name)
-            if target_entity_id:
-                _debug(f"    resolved target '{target_name}' -> entity_id={target_entity_id}")
-            else:
-                _debug(f"    FAILED to resolve '{target_name}' — entity not found in Kanka index")
-
-            if not target_entity_id:
-                result['status'] = 'skipped'
-                result['message'] = f'Skipped {action} relation -> {target_name}: entity not found in Kanka.'
-                return result
-
-            existing = next((r for r in existing_relations if rel_target(r) == target_entity_id), None)
-
-            # Detect reverse-direction relations with the same type.
-            # Kanka returns 409 if trying to create the exact same relation
-            # in the opposite direction (e.g., A 'commands' B and B 'commands' A).
-            proposed_relation = rc.get('relation', '').strip().lower()
-            has_reverse_same_type = any(
-                rel_owner(r) == target_entity_id
-                and rel_target(r) == apply_entity_id
-                and (r.get('relation') if isinstance(r, dict) else getattr(r, 'relation', '')).strip().lower()
-                == proposed_relation
-                for r in existing_relations
+            return _apply_upsert_relation(
+                client, proposal, rc, action, apply_entity_id, existing_relations, rels_memo, resolve, result
             )
-            _debug(f'    has_reverse_same_type: {has_reverse_same_type}')
-            if has_reverse_same_type:
-                result['notes'].append(
-                    f"Relation '{proposed_relation}' already exists between this entity "
-                    f"and '{target_name}' (in the opposite direction — cannot create a duplicate link)."
-                )
-                # Guard: without a forward relation this would fall through to
-                # create_relation, which Kanka rejects with 409. Skip early with
-                # an explanatory noop instead (desired end state already holds —
-                # the relation exists, just mirrored). Nothing is mutated, so no
-                # _record_relation_result. A forward relation (existing) still
-                # allows a legitimate update, so only guard the create path.
-                if existing is None:
-                    result['status'] = 'noop'
-                    result['message'] = (
-                        f'Skipped {action} relation -> {target_name}: '
-                        f"'{proposed_relation}' already exists in the opposite direction."
-                    )
-                    return result
-
-            # Guard: skip if owner and target resolve to the same entity.
-            if apply_entity_id == target_entity_id:
-                result['status'] = 'noop'
-                result['message'] = (
-                    f'Skipped {action} relation -> {target_name}: '
-                    f'would create a self-relation on entity {apply_entity_id}.'
-                )
-                return result
-
-            write_action = _relation_write_action(action, existing)
-            _debug(f'    write_action={write_action!r} (requested={action!r}, existing={existing is not None})')
-
-            if write_action == 'create':
-                _debug(f'    create_relation eid={apply_entity_id} tid={target_entity_id}')
-                _debug(f'    relation_name={rc.get("relation")!r}, attitude={rc.get("attitude")!r}')
-                try:
-                    resp = client.create_relation(apply_entity_id, target_entity_id, rc['relation'], rc.get('attitude'))
-                    rels_memo.pop(apply_entity_id, None)  # list changed
-                    resp_keys = list(resp.keys()) if isinstance(resp, dict) else type(resp)
-                    _debug(f'    create_relation response keys: {resp_keys}')
-                    _debug(f'    create_relation response: {resp}')
-                    _record_relation_result(
-                        proposal,
-                        'created',
-                        target_entity_id,
-                        target_name,
-                        apply_entity_id,
-                        None,
-                    )
-                    result.update(
-                        action_taken='created',
-                        target_id=target_entity_id,
-                        status='applied',
-                        message=f"Created relation -> {target_name}: '{rc['relation']}'",
-                    )
-                except Exception as create_err:
-                    _debug(f'    create_relation ERR: {type(create_err).__name__}')
-                    _debug(f'    full traceback:\n{traceback.format_exc()}')
-                    result['status'] = 'error'
-                    result['message'] = _http_error_message(create_err, target_name, 'create')
-                return result
-
-            # write_action == 'update'
-            rid = rel_id(existing)
-            if not rid:
-                result['status'] = 'error'
-                result['message'] = (
-                    f'Cannot update relation -> {target_name}: '
-                    "API returned a relation without an 'id'. "
-                    f'Raw: {existing}. Try updating manually in Kanka.'
-                )
-                return result
-
-            _debug(f'    update_relation eid={apply_entity_id} rid={rid} rel={rc.get("relation")!r}')
-            try:
-                client.update_relation(
-                    apply_entity_id,
-                    rid,
-                    relation=rc['relation'],
-                    attitude=rc.get('attitude'),
-                )
-                rels_memo.pop(apply_entity_id, None)  # list changed
-                _debug('    update_relation succeeded')
-                previous = rel_fields(existing)
-                _record_relation_result(
-                    proposal,
-                    'updated',
-                    target_entity_id,
-                    target_name,
-                    apply_entity_id,
-                    previous,
-                )
-                result.update(
-                    action_taken='updated',
-                    target_id=target_entity_id,
-                    previous=previous,
-                    status='applied',
-                    message=f"Updated relation -> {target_name}: '{rc['relation']}'",
-                )
-            except Exception as update_err:
-                _debug(f'    update_relation ERR: {type(update_err).__name__}')
-                _debug(f'    full traceback:\n{traceback.format_exc()}')
-                result['status'] = 'error'
-                result['message'] = _http_error_message(update_err, target_name, 'update')
-            return result
 
         # Unknown action — surface it rather than silently ignoring.
         result['status'] = 'skipped'
