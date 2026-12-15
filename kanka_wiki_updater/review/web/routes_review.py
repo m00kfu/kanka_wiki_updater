@@ -1,6 +1,6 @@
 """Review-tab routes: proposal queue, editing, applying, regeneration."""
 
-import sys
+import logging
 
 from flask import Blueprint, jsonify, render_template, request
 
@@ -12,9 +12,16 @@ from kanka_wiki_updater.review.web.deps import _sync_lock, make_client
 from kanka_wiki_updater.review.web.entity_index import _register_created_entity, _shared_entity_index
 from kanka_wiki_updater.sync import sync_engine, synopsis_generator
 from kanka_wiki_updater.sync.proposals import APPLY_RESULT_KEYS
-from kanka_wiki_updater.sync.sync_events import PROPOSAL_TYPE_NEW_ENTITY, PROPOSAL_TYPE_UPDATE
+from kanka_wiki_updater.sync.sync_events import (
+    APPLY_REVIEW_STATUSES,
+    PROPOSAL_TYPE_NEW_ENTITY,
+    PROPOSAL_TYPE_UPDATE,
+    REVIEW_STATUSES,
+)
 
 _debug = make_debug('WEB')
+
+logger = logging.getLogger(__name__)
 
 bp = Blueprint('review', __name__)
 
@@ -50,12 +57,11 @@ def update_status(proposal_id):
 
     body = request.get_json()
     status_value = body.get('status')
-    valid_statuses = ('approved_all', 'approved_synopsis_only', 'rejected')
-    if status_value not in valid_statuses:
-        return jsonify({'error': f'Invalid status. Must be one of {valid_statuses}'}), 400
+    if status_value not in REVIEW_STATUSES:
+        return jsonify({'error': f'Invalid status. Must be one of {REVIEW_STATUSES}'}), 400
 
     sync_result = None
-    if status_value in ('approved_all', 'approved_synopsis_only'):
+    if status_value in APPLY_REVIEW_STATUSES:
         with _sync_lock:
             client = make_client()
             index_cache = _shared_entity_index(client)
@@ -186,10 +192,7 @@ def regenerate_proposal_route(proposal_id):
     try:
         data = queue_manager.load_queue()
     except Exception as e:
-        print(f'[REGEN] ERROR loading queue: {e}', file=sys.stderr, flush=True)
-        import traceback
-
-        traceback.print_exc(file=sys.stderr)
+        logger.exception('REGEN: error loading queue: %s', e)
         return jsonify({'error': str(e)}), 500
     queue = data['proposals']
     proposal = queue_manager.find_proposal(queue, proposal_id)

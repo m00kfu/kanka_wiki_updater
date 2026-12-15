@@ -211,7 +211,7 @@ class TestRevertNewEntityEntry:
 
         revert_new_entity_entry(entry, client)
 
-        client.delete_character.assert_called_once_with(789)
+        client.delete_entity.assert_called_once_with('character', 789)
 
     @patch('kanka_wiki_updater.cli.revert.KankaClient')
     def test_deletes_location(self, MockClient):
@@ -226,7 +226,7 @@ class TestRevertNewEntityEntry:
 
         revert_new_entity_entry(entry, client)
 
-        client.delete_location.assert_called_once_with(999)
+        client.delete_entity.assert_called_once_with('location', 999)
 
     @patch('kanka_wiki_updater.cli.revert.KankaClient')
     def test_deletes_organization(self, MockClient):
@@ -241,7 +241,7 @@ class TestRevertNewEntityEntry:
 
         revert_new_entity_entry(entry, client)
 
-        client.delete_organization.assert_called_once_with(111)
+        client.delete_entity.assert_called_once_with('organization', 111)
 
     @patch('kanka_wiki_updater.cli.revert.KankaClient')
     def test_deletes_creature(self, MockClient):
@@ -256,13 +256,17 @@ class TestRevertNewEntityEntry:
 
         revert_new_entity_entry(entry, client)
 
-        client.delete_creature.assert_called_once_with(222)
+        client.delete_entity.assert_called_once_with('creature', 222)
 
     @patch('kanka_wiki_updater.cli.revert.KankaClient')
     def test_unknown_kind_prints_warning(self, MockClient):
         from kanka_wiki_updater.cli.revert import revert_new_entity_entry
+        from kanka_wiki_updater.core.kanka_client import KankaError
 
         client = MagicMock()
+        # delete_entity resolves the endpoint itself, so an unknown kind
+        # surfaces as KankaError from the client, not a missing dict entry.
+        client.delete_entity.side_effect = KankaError('Unknown entity kind: deity')
         entry = {
             'entity_name': 'Mystery',
             'created_kind': 'deity',
@@ -271,8 +275,7 @@ class TestRevertNewEntityEntry:
 
         revert_new_entity_entry(entry, client)
 
-        for attr in ('delete_character', 'delete_location', 'delete_organization', 'delete_creature'):
-            getattr(client, attr).assert_not_called()
+        client.delete_entity.assert_called_once_with('deity', 333)
 
     @patch('kanka_wiki_updater.cli.revert.KankaClient')
     def test_no_record_prints_warning(self, MockClient):
@@ -287,8 +290,7 @@ class TestRevertNewEntityEntry:
 
         revert_new_entity_entry(entry, client)
 
-        client.delete_character.assert_not_called()
-        client.delete_location.assert_not_called()
+        client.delete_entity.assert_not_called()
 
 
 class TestCollectJournalBatches:
@@ -473,6 +475,46 @@ class TestRevertJournal:
         assert any('A' in m for m in result['results'][0]['messages'])
         # No stray output on stdout when collecting
         assert result['title'] == 'Session A'
+
+    def _entry_with_missing_relation(self, name='A', local_id=1):
+        entry = self._entry(name, local_id)
+        entry['relation_results'] = [
+            {'action_taken': 'created', 'target_id': 9, 'target_name': 'Bob', 'owner_id': local_id}
+        ]
+        return entry
+
+    def test_collect_captures_structured_warnings(self, state_db):
+        """Soft warnings (e.g. a relation already gone) land in each item's
+        'warnings' list as plain messages -- the web route must not scrape
+        '!' prefixes out of captured output."""
+        from kanka_wiki_updater.cli.revert import revert_journal
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.log_applied_batch([self._entry_with_missing_relation()])
+
+        client = MagicMock()
+        client.get_relations.return_value = []  # the relation is already gone
+        result = revert_journal('101', client, collect=True)
+
+        assert result['failed'] == 0
+        item = result['results'][0]
+        assert len(item['warnings']) == 1
+        assert item['warnings'][0].startswith("Couldn't find the relation -> Bob to remove")
+        assert not any(w.startswith('!') for w in item['warnings'])
+
+    def test_warning_still_prints_in_cli_mode(self, state_db, capsys):
+        """CLI mode output is unchanged: warnings still print with the '!' marker."""
+        from kanka_wiki_updater.cli.revert import revert_journal
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.log_applied_batch([self._entry_with_missing_relation()])
+
+        client = MagicMock()
+        client.get_relations.return_value = []
+        revert_journal('101', client)
+
+        out = capsys.readouterr().out
+        assert "! Couldn't find the relation -> Bob to remove" in out
 
     def test_failing_entry_is_recorded_but_others_continue(self, state_db):
         from kanka_wiki_updater.cli.revert import revert_journal

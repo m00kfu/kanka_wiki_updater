@@ -258,6 +258,20 @@ class TestCRUDOperations:
         assert '/locations/789' in call_args[0][1]
         assert result is True
 
+    def test_delete_entity_resolves_kind(self):
+        client, session = self._make_client()
+        result = client.delete_entity('character', 321)
+        call_args = session.request.call_args
+        assert call_args[0][0] == 'DELETE'
+        assert '/characters/321' in call_args[0][1]
+        assert result is True
+
+    def test_delete_entity_unknown_kind_raises(self):
+        client, session = self._make_client()
+        with pytest.raises(KankaError, match='Unknown entity kind'):
+            client.delete_entity('villain', 123)
+        session.request.assert_not_called()
+
     # -- relations --
 
     def test_create_relation_with_attitude(self):

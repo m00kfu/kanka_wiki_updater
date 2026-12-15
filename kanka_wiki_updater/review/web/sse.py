@@ -5,6 +5,13 @@ All job lifecycle state (status, progress, cancellation, errors) lives in
 the sync_orchestrator job registry — this module keeps only what is
 web-specific.  Mutations happen under ``deps._sync_lock`` (shared with the
 apply/revert paths).
+
+Buffer tradeoff (audit item 16, accepted for now): each job's frame buffer
+is a ``deque(maxlen=500)`` — on overflow the oldest frames drop silently,
+and a reconnecting client gets a full buffer replay plus progress replay.
+Fine for a localhost single-user tool; growth beyond that (multiple
+devices, long-running jobs) would need a cursor-based event log (client
+sends ``Last-Event-ID``, server replays only what's missing).
 """
 
 import json

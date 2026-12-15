@@ -23,6 +23,8 @@ from kanka_wiki_updater.sync.sync_events import (
     PROPOSAL_STATUS_APPLIED,
     PROPOSAL_STATUS_REJECTED,
     PROPOSAL_TYPE_NEW_ENTITY,
+    REVIEW_STATUS_REJECTED,
+    REVIEW_STATUSES,
 )
 
 logger = logging.getLogger(__name__)
@@ -138,9 +140,11 @@ def update_status(proposal, status_value):
     ----------
     proposal : dict
     status_value : str
-        One of ``'approved_all'``, ``'approved_synopsis_only'``, or
-        ``'rejected'``.  The first two map to the stored value ``'applied'``;
-        ``'rejected'`` maps to ``'rejected'``.
+        One of the :data:`~kanka_wiki_updater.sync.sync_events.REVIEW_STATUSES`
+        request statuses (``'approved_all'``,
+        ``'approved_synopsis_only'``, ``'rejected'``).  The approval statuses
+        map to the stored value ``'applied'``; ``'rejected'`` maps to
+        ``'rejected'``.
 
     Returns
     -------
@@ -148,11 +152,10 @@ def update_status(proposal, status_value):
         The *new* status string (e.g. ``'applied'``), or ``None`` if the
         input was invalid.
     """
-    valid = {'approved_all', 'approved_synopsis_only', 'rejected'}
-    if status_value not in valid:
+    if status_value not in REVIEW_STATUSES:
         return None
 
-    proposal['status'] = PROPOSAL_STATUS_APPLIED if status_value != 'rejected' else PROPOSAL_STATUS_REJECTED
+    proposal['status'] = PROPOSAL_STATUS_REJECTED if status_value == REVIEW_STATUS_REJECTED else PROPOSAL_STATUS_APPLIED
     return proposal['status']
 
 

@@ -126,3 +126,15 @@ PROPOSAL_STATUS_PENDING = 'pending'
 PROPOSAL_STATUS_APPLIED = 'applied'
 PROPOSAL_STATUS_REJECTED = 'rejected'
 PROPOSAL_STATUSES = (PROPOSAL_STATUS_PENDING, PROPOSAL_STATUS_APPLIED, PROPOSAL_STATUS_REJECTED)
+
+# Review-request statuses (the ``status`` field of a POST to
+# ``/api/proposals/<id>/status``) — distinct from the stored statuses above:
+# the two approval requests both map to the stored ``'applied'`` value, and
+# ``'rejected'`` maps to itself.  Single home so the request validation in
+# the web route and in queue_manager.update_status can't drift apart.
+REVIEW_STATUS_APPROVED_ALL = 'approved_all'
+REVIEW_STATUS_APPROVED_SYNOPSIS_ONLY = 'approved_synopsis_only'
+REVIEW_STATUS_REJECTED = 'rejected'
+REVIEW_STATUSES = (REVIEW_STATUS_APPROVED_ALL, REVIEW_STATUS_APPROVED_SYNOPSIS_ONLY, REVIEW_STATUS_REJECTED)
+# Subset that triggers a sync apply (as opposed to a pure rejection).
+APPLY_REVIEW_STATUSES = (REVIEW_STATUS_APPROVED_ALL, REVIEW_STATUS_APPROVED_SYNOPSIS_ONLY)

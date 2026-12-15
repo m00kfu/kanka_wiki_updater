@@ -41,5 +41,5 @@ def revert_journal_route():
         # Reverted entities may have been deleted or rolled back — the
         # cached index must not keep resolving them.
         _invalidate_entity_index()
-    result['warnings'] = [m for r in result['results'] for m in r['messages'] if m.startswith('!')]
+    result['warnings'] = [w for r in result['results'] for w in r.get('warnings', [])]
     return jsonify(result)

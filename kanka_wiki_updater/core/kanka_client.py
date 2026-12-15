@@ -350,25 +350,34 @@ class KankaClient:
         """Create a new location. `name` is the only required field."""
         return self._create_entity('locations', name, entry, **extra)
 
+    def delete_entity(self, kind, local_id):
+        """Delete an entity of any kind, resolving the endpoint via
+        :func:`endpoint_for_kind` (singular/plural and AmE/BrE spellings).
+
+        Raises KankaError for unknown kinds.  Single home for kind→delete
+        resolution; callers used to carry their own kind→method maps.
+        """
+        return self._delete_entity(endpoint_for_kind(kind), local_id)
+
     def delete_character(self, local_id):
-        return self._delete_entity('characters', local_id)
+        return self.delete_entity('character', local_id)
 
     def delete_location(self, local_id):
-        return self._delete_entity('locations', local_id)
+        return self.delete_entity('location', local_id)
 
     def create_creature(self, name, entry=None, **extra):
         """Create a new creature. `name` is the only required field."""
         return self._create_entity('creatures', name, entry, **extra)
 
     def delete_creature(self, local_id):
-        return self._delete_entity('creatures', local_id)
+        return self.delete_entity('creature', local_id)
 
     def create_organization(self, name, entry=None, **extra):
         """Create a new organisation. `name` is the only required field."""
         return self._create_entity('organisations', name, entry, **extra)
 
     def delete_organization(self, local_id):
-        return self._delete_entity('organisations', local_id)
+        return self.delete_entity('organization', local_id)
 
     # -- Relations --------------------------------------------------------
 

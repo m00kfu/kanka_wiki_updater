@@ -119,13 +119,26 @@ def collect_journal_batches(journal_key=None):
     return dict(sorted(groups.items(), key=lambda kv: kv[1]['last_applied'] or '', reverse=True))
 
 
-def _revert_entry(entry, client):
+def _warn(msg, warnings):
+    """Print a yellow ``!`` warning line and record it structurally.
+
+    *warnings* is the collect-mode sink (``list | None``): when provided, the
+    plain message is appended so web callers get structured warnings instead
+    of scraping the ``'!'`` prefix out of captured output.  CLI mode passes
+    ``None`` and only sees the printed line, as before.
+    """
+    print(colors.yellow(f'  ! {msg}'))
+    if warnings is not None:
+        warnings.append(msg)
+
+
+def _revert_entry(entry, client, warnings=None):
     """Revert one batch entry (new-entity creation or update); prints progress."""
     print('\n' + colors.dim('-' * 70))
     if entry.get('proposal_type') == PROPOSAL_TYPE_NEW_ENTITY:
-        revert_new_entity_entry(entry, client)
+        revert_new_entity_entry(entry, client, warnings=warnings)
     else:
-        revert_update_entry(entry, client)
+        revert_update_entry(entry, client, warnings=warnings)
 
 
 def revert_journal(journal_key, client, collect=False):
@@ -140,10 +153,12 @@ def revert_journal(journal_key, client, collect=False):
     even when individual reverts failed -- re-syncing is the recovery path.
 
     Returns ``{'journal_key', 'title', 'reverted_batches': [...],
-    'results': [{'entity_name', 'proposal_type', 'kind', 'ok', 'messages'}],
-    'failed': int, 'proposals_removed': int, 'journal_unmarked': bool}``.
-    With *collect*, per-entry output is captured into *results* instead of
-    printed (used by the web route).
+    'results': [{'entity_name', 'proposal_type', 'kind', 'ok', 'messages',
+    'warnings'}], 'failed': int, 'proposals_removed': int,
+    'journal_unmarked': bool}``.  With *collect*, per-entry output is
+    captured into *results* instead of printed, and soft warnings are also
+    recorded structurally in each item's ``warnings`` list (used by the web
+    route, which must not scrape ``'!'`` prefixes out of *messages*).
     """
     groups = collect_journal_batches(journal_key)
     result = {
@@ -167,21 +182,24 @@ def revert_journal(journal_key, client, collect=False):
                 'kind': (entry.get('entity_kind') or entry.get('created_kind') or entry.get('suggested_type')),
                 'ok': True,
                 'messages': [],
+                'warnings': [],
             }
             buf = io.StringIO()
             try:
                 if collect:
                     with contextlib.redirect_stdout(buf):
-                        _revert_entry(entry, client)
+                        _revert_entry(entry, client, warnings=item['warnings'])
                 else:
                     _revert_entry(entry, client)
             except Exception as e:
                 item['ok'] = False
                 result['failed'] += 1
-                err = f'! Failed to revert this entry: {e}'
+                msg = f'Failed to revert this entry: {e}'
+                err = f'! {msg}'
                 if collect:
                     partial = [line.strip() for line in _strip_ansi(buf.getvalue()).splitlines() if line.strip()]
                     item['messages'] = [*partial, err]
+                    item['warnings'].append(msg)
                 else:
                     print(colors.red(f'  {err}'))
             else:
@@ -232,7 +250,7 @@ def purge_journal_proposals(journal_key):
     return getattr(_modifier, 'removed', 0)
 
 
-def revert_relation_result(entity_id, rr, client):
+def revert_relation_result(entity_id, rr, client, warnings=None):
     """Best-effort undo of one relation change. Always re-fetches current
     relations and matches by target_id rather than trusting a cached
     relation id, since that id may not have been available at apply time."""
@@ -250,11 +268,10 @@ def revert_relation_result(entity_id, rr, client):
             client.delete_relation(owner_id, rel_id(existing))
             print(colors.green(f'  - Removed relation -> {rr["target_name"]} (undoing a create)'))
         else:
-            print(
-                colors.yellow(
-                    f"  ! Couldn't find the relation -> {rr['target_name']} to remove -- it "
-                    f"may already be gone, or the API isn't returning an id for it."
-                )
+            _warn(
+                f"Couldn't find the relation -> {rr['target_name']} to remove -- it "
+                f"may already be gone, or the API isn't returning an id for it.",
+                warnings,
             )
     elif action_taken == 'updated':
         prev = rr.get('previous_relation') or {}
@@ -264,7 +281,7 @@ def revert_relation_result(entity_id, rr, client):
             )
             print(colors.green(f'  - Restored relation -> {rr["target_name"]} to its previous label/attitude'))
         else:
-            print(colors.yellow(f"  ! Couldn't find the relation -> {rr['target_name']} to restore."))
+            _warn(f"Couldn't find the relation -> {rr['target_name']} to restore.", warnings)
     elif action_taken == 'deleted':
         prev = rr.get('previous_relation') or {}
         if existing:
@@ -274,7 +291,7 @@ def revert_relation_result(entity_id, rr, client):
             print(colors.green(f'  - Re-created relation -> {rr["target_name"]} (undoing a delete)'))
 
 
-def revert_update_entry(entry, client):
+def revert_update_entry(entry, client, warnings=None):
     print(
         colors.bold(colors.cyan(f'{entry["entity_name"]} ({entry["entity_kind"]})'))
         + colors.dim(f'  <-  {entry["source_journal"]}')
@@ -283,12 +300,12 @@ def revert_update_entry(entry, client):
     # Reverse of application order: relations were applied after the
     # synopsis, so undo them first.
     for rr in reversed(entry.get('relation_results', [])):
-        revert_relation_result(entry['entity_id'], rr, client)
+        revert_relation_result(entry['entity_id'], rr, client, warnings=warnings)
 
     try:
         api_kind = endpoint_for_kind(entry['entity_kind'])
     except KankaError:
-        print(colors.yellow(f"  ! Skipping synopsis restore: unknown entity kind '{entry['entity_kind']}'"))
+        _warn(f"Skipping synopsis restore: unknown entity kind '{entry['entity_kind']}'", warnings)
         return
     # ``previous_entry`` has journal citation tags stripped (it feeds the UI
     # diff and info-loss detection), so writing it back would wipe citations.
@@ -298,37 +315,29 @@ def revert_update_entry(entry, client):
     print(colors.green('  - Synopsis restored to its pre-review version.'))
 
 
-def revert_new_entity_entry(entry, client):
+def revert_new_entity_entry(entry, client, warnings=None):
     kind = entry.get('created_kind')
     local_id = entry.get('created_local_id')
     print(colors.bold(colors.magenta(f'NEW {(kind or "?").upper()}: {entry["entity_name"]}')))
 
     if not local_id or not kind:
-        print(
-            colors.yellow(
-                "  ! No record of this entity's Kanka ID -- can't delete it automatically. "
-                "Remove it manually in Kanka if you don't want to keep it."
-            )
+        _warn(
+            "No record of this entity's Kanka ID -- can't delete it automatically. "
+            "Remove it manually in Kanka if you don't want to keep it.",
+            warnings,
         )
         return
 
-    _DELETE_MAP = {
-        'character': 'delete_character',
-        'location': 'delete_location',
-        'organization': 'delete_organization',
-        'creature': 'delete_creature',
-    }
-    method_name = _DELETE_MAP.get(kind)
-    if not method_name:
-        print(
-            colors.yellow(
-                f'  ! Unknown entity kind "{kind}" -- can\'t delete it automatically. '
-                "Remove it manually in Kanka if you don't want to keep it."
-            )
+    try:
+        client.delete_entity(kind, local_id)
+    except KankaError:
+        _warn(
+            f'Unknown entity kind "{kind}" -- can\'t delete it automatically. '
+            "Remove it manually in Kanka if you don't want to keep it.",
+            warnings,
         )
         return
 
-    getattr(client, method_name)(local_id)
     print(colors.green(f'  - Deleted the {kind} created during the last review.'))
 
 

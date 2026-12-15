@@ -2250,3 +2250,53 @@ class TestProposalIdAddressing:
         assert resp.status_code == 200
         after = {p['entity_name']: p['proposal_id'] for p in app_with_queue.get('/api/proposals').get_json()}
         assert before == after
+
+
+class TestRegenerateQueueFailureLogging:
+    """Audit item 15: the regenerate route logs queue-load failures via
+    logging (with traceback), not raw stderr prints."""
+
+    def test_queue_load_failure_logs_exception(self, app_with_queue, caplog):
+        import logging
+        from unittest import mock as umock
+
+        with (
+            umock.patch(
+                'kanka_wiki_updater.review.web.routes_review.queue_manager.load_queue',
+                side_effect=RuntimeError('db locked'),
+            ),
+            caplog.at_level(logging.ERROR, logger='kanka_wiki_updater.review.web.routes_review'),
+        ):
+            resp = app_with_queue.post('/api/proposals/pid-1/regenerate')
+
+        assert resp.status_code == 500
+        assert 'REGEN: error loading queue: db locked' in caplog.text
+        # logger.exception includes the traceback
+        assert 'RuntimeError' in caplog.text
+
+
+class TestApiEntitiesSkipLogging:
+    """Audit item 15: a failing entity kind is skipped and logged via
+    logging, not raw stderr prints."""
+
+    def test_failed_kind_is_skipped_and_logged(self, app_with_queue, caplog):
+        import logging
+        from unittest import mock as umock
+
+        def fetch(kind):
+            if kind == 'character':
+                return [{'id': 1, 'name': 'Bob'}]
+            raise RuntimeError('rate limited')
+
+        mock_client = umock.MagicMock()
+        mock_client.fetch_by_kind.side_effect = fetch
+
+        with (
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
+            caplog.at_level(logging.WARNING, logger='kanka_wiki_updater.review.web.routes_meta'),
+        ):
+            resp = app_with_queue.get('/api/entities')
+
+        assert resp.status_code == 200
+        assert resp.get_json()['entities'] == [{'id': 1, 'name': 'Bob'}]
+        assert 'Skipping entity kind location: rate limited' in caplog.text

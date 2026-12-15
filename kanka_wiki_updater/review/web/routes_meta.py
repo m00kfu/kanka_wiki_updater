@@ -1,12 +1,14 @@
 """Meta routes: entity autocomplete, known relation types, tree state."""
 
-import sys
+import logging
 
 from flask import Blueprint, jsonify, request
 
 from kanka_wiki_updater.core import state as _state
 from kanka_wiki_updater.review import queue_manager
 from kanka_wiki_updater.review.web.deps import make_client
+
+logger = logging.getLogger(__name__)
 
 bp = Blueprint('meta', __name__)
 
@@ -23,7 +25,7 @@ def get_entities():
                 entities.append({'id': item.get('id'), 'name': item.get('name', '')})
         except Exception as exc:
             # Skip this kind on failure — don't block others
-            print(f'[ENTITIES] Skipping {kind}: {exc}', file=sys.stderr, flush=True)
+            logger.warning('Skipping entity kind %s: %s', kind, exc)
     return jsonify({'entities': entities})
 
 
