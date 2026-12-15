@@ -1,4 +1,3 @@
-import os
 import unittest.mock as mock
 
 import pytest
@@ -24,15 +23,23 @@ def state_db(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True, scope='session')
 def mock_env():
-    """Set minimal env vars for modules that require them."""
-    os.environ.setdefault('KANKA_TOKEN', 'test-token')
-    os.environ.setdefault('KANKA_CAMPAIGN_ID', '1')
+    """Set minimal env vars for modules that require them.
+
+    Uses an explicit session-scoped MonkeyPatch (unconditional override +
+    restore at teardown) so a real KANKA_TOKEN exported in the developer's
+    shell can never leak into test runs. (A function-scoped ``monkeypatch``
+    fixture cannot be requested from a session-scoped one.)
+    """
+    mp = pytest.MonkeyPatch()
+    mp.setenv('KANKA_TOKEN', 'test-token')
+    mp.setenv('KANKA_CAMPAIGN_ID', '1')
     # Force relation generation on in tests so existing behaviour is preserved.
     # (the local .env file may have GENERATE_RELATIONS=0 for dev convenience).
     import kanka_wiki_updater.core.config as config
 
     config.GENERATE_RELATIONS = True
     yield
+    mp.undo()
 
 
 @pytest.fixture

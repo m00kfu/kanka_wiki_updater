@@ -1077,14 +1077,11 @@ def _regenerate_new_entity(client, proposal, src_journal, regen_max, force=False
     if not session_text.strip():
         return {'ok': False, 'error': 'Source journal has no content.'}
 
-    # Build known-names list (all entities currently in the wiki).
-    known_names: list[str] = []
-    for entity_list_key in ('characters', 'locations'):
-        try:
-            entities = getattr(client, f'get_{entity_list_key}')()
-            known_names.extend(e.get('name', '') for e in entities if isinstance(e, dict))
-        except Exception:
-            pass
+    # Build known-names list (all entities currently in the wiki). Uses the
+    # shared index builder so organizations/creatures are covered and
+    # per-kind API failures are reported instead of silently skipped.
+    index = build_entity_index(client)
+    known_names = [e['name'] for e in index.values() if e.get('name')]
 
     user_prompt = NEW_ENTITY_USER_PROMPT_TEMPLATE.format(
         known_names='\n'.join(f'- {n}' for n in sorted(known_names)) or '(none yet)',

@@ -361,6 +361,19 @@ def _apply_relation_change(client, proposal, rc, apply_entity_id, existing_relat
                     f"Relation '{proposed_relation}' already exists between this entity "
                     f"and '{target_name}' (in the opposite direction — cannot create a duplicate link)."
                 )
+                # Guard: without a forward relation this would fall through to
+                # create_relation, which Kanka rejects with 409. Skip early with
+                # an explanatory noop instead (desired end state already holds —
+                # the relation exists, just mirrored). Nothing is mutated, so no
+                # _record_relation_result. A forward relation (existing) still
+                # allows a legitimate update, so only guard the create path.
+                if existing is None:
+                    result['status'] = 'noop'
+                    result['message'] = (
+                        f'Skipped {action} relation -> {target_name}: '
+                        f"'{proposed_relation}' already exists in the opposite direction."
+                    )
+                    return result
 
             # Guard: skip if owner and target resolve to the same entity.
             if apply_entity_id == target_entity_id:

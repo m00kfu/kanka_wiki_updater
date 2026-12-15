@@ -15,6 +15,8 @@ Proposal dicts follow the named schema in :mod:`kanka_wiki_updater.sync.proposal
 (:class:`~kanka_wiki_updater.sync.proposals.Proposal`).
 """
 
+import logging
+
 from kanka_wiki_updater.core import state
 from kanka_wiki_updater.sync.relation_types import RelationTypeTracker, ensure_seeded
 from kanka_wiki_updater.sync.sync_events import (
@@ -22,6 +24,8 @@ from kanka_wiki_updater.sync.sync_events import (
     PROPOSAL_STATUS_REJECTED,
     PROPOSAL_TYPE_NEW_ENTITY,
 )
+
+logger = logging.getLogger(__name__)
 
 # Seed default relation types on first run (when persistence file is missing).
 # Wrapped in try/except so module import doesn't fail when the DB isn't
@@ -37,7 +41,10 @@ def _get_tracker():
             ensure_seeded()
             _tracker = RelationTypeTracker()  # reads config.DATA_DIR at call time
             _tracker.load()
-        except Exception:
+        except Exception as e:
+            # Visible fallback: a corrupt DB would otherwise look identical to
+            # a fresh one, silently losing approved-type counts.
+            logger.warning('queue_manager: tracker seeding/load failed; starting fresh: %s', e)
             _tracker = RelationTypeTracker()
     return _tracker
 
@@ -252,6 +259,8 @@ def add_known_relation_type(label: str) -> bool:
     bool
         True if the type was added, False if empty/invalid.
     """
-    _get_tracker().add_type(label)
+    if not label or not label.strip():
+        return False
+    _get_tracker().add_type(label.strip())
     _get_tracker().save()
     return True

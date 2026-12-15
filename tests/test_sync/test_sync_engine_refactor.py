@@ -202,3 +202,53 @@ class TestBlockedSynopsisPhase:
         assert 'could not be read' in result['message']
         assert 'Cannot resolve relations' not in result['message']
         client.create_relation.assert_not_called()
+
+
+class TestReverseSameTypeRelationGuard:
+    """Audit item 3: a same-type relation in the opposite direction must not
+    fall through to create_relation (Kanka rejects with 409)."""
+
+    def _reverse_rel(self):
+        # Bob (102) 'commands' Alice (101) — reverse of the proposed
+        # Alice 'commands' Bob.
+        return {'id': 77, 'owner_id': 102, 'target_id': 101, 'relation': 'Commands', 'attitude': 50}
+
+    def test_create_skipped_with_noop_when_reverse_same_type_exists(self):
+        """Explicit assertions: noop status, note present, nothing recorded."""
+        from kanka_wiki_updater.sync.sync_engine import apply_proposal
+
+        client = make_client(existing_relations=[self._reverse_rel()])
+        client.create_relation.return_value = {'data': {'id': 9}}
+        proposal = update_proposal(
+            relation_changes=[
+                {'action': 'create', 'relation': 'commands', 'target_name': 'Bob', 'attitude': 50},
+            ]
+        )
+
+        result = apply_proposal(client, proposal, {})
+
+        client.create_relation.assert_not_called()
+        # noop → informational, not a warning/error; message + note in details.
+        assert result['ok'] is True
+        assert any('opposite direction' in d for d in result['details'])
+        assert 'relation_results' not in proposal
+
+    def test_update_still_applies_when_reverse_same_type_exists(self):
+        """A forward relation exists alongside the reverse duplicate → the
+        update path is legitimate and must still run."""
+        from kanka_wiki_updater.sync.sync_engine import apply_proposal
+
+        forward = {'id': 88, 'owner_id': 101, 'target_id': 102, 'relation': 'Commands', 'attitude': 50}
+        client = make_client(existing_relations=[self._reverse_rel(), forward])
+        client.update_relation.return_value = {'data': {'id': 88}}
+        proposal = update_proposal(
+            relation_changes=[
+                {'action': 'update', 'relation': 'commands', 'target_name': 'Bob', 'attitude': 60},
+            ]
+        )
+
+        result = apply_proposal(client, proposal, {})
+
+        client.update_relation.assert_called_once()
+        assert result['ok'] is True
+        assert 'Updated relation' in result['message']
