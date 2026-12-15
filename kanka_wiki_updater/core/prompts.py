@@ -1,6 +1,6 @@
 """Prompt templates for the synopsis update task."""
 
-from kanka_wiki_updater.sync.default_attitudes import attitude_guidance_text
+from kanka_wiki_updater.core.default_attitudes import attitude_guidance_text
 
 # ---------------------------------------------------------------------------
 # Synopsis generation prompt (rules 1-9 + new-paragraph indices)

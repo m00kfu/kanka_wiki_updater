@@ -545,7 +545,7 @@ def test_ensure_seeded_idempotent(tmp_path, monkeypatch):
 
 def test_attitude_guidance_text_format():
     """attitude_guidance_text() returns non-empty, multi-line string."""
-    from kanka_wiki_updater.sync.default_attitudes import attitude_guidance_text
+    from kanka_wiki_updater.core.default_attitudes import attitude_guidance_text
 
     text = attitude_guidance_text()
     assert isinstance(text, str)

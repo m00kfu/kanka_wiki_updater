@@ -415,8 +415,8 @@ def test_unresolved_target_name_still_applies_delta():
 
 def test_prompt_includes_dynamic_attitude_guidance():
     """RELATION_SYSTEM_PROMPT uses attitude_guidance_text() output."""
+    from kanka_wiki_updater.core.default_attitudes import DEFAULT_ATTITUDES, attitude_guidance_text
     from kanka_wiki_updater.core.prompts import RELATION_SYSTEM_PROMPT
-    from kanka_wiki_updater.sync.default_attitudes import DEFAULT_ATTITUDES, attitude_guidance_text
 
     guidance = attitude_guidance_text()
     # The prompt should contain the dynamic guidance text

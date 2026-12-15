@@ -63,6 +63,7 @@ kanka_wiki_updater/
 ├── core/                   # Core business logic
 │   ├── config.py           # .env loading; required: KANKA_TOKEN, KANKA_CAMPAIGN_ID
 │   ├── db.py               # SQLite lifecycle: connect/init_db/reset_db/transaction (DB at {DATA_DIR}/kanka_wiki_updater.db)
+│   ├── default_attitudes.py # Starting attitude values per relation type (guideline for LLM prompts)
 │   ├── entity_match.py     # Shared entity-name resolution (tiered resolver + strict matcher) & relation accessors
 │   ├── kanka_client.py     # HTTP wrapper around Kanka API v1 (throttled ~1 req/2.1s)
 │   ├── mentions.py         # Entity resolution: [entity:N] links + fuzzy name matching
@@ -80,7 +81,6 @@ kanka_wiki_updater/
 │   ├── synopsis_generator.py # LLM-driven synopsis generation (used by ingest + review_web)
 │   ├── sync_events.py      # SSE event constants + proposal kind/status constants + IngestCallbacks contract (validated merge)
 │   ├── proposals.py        # Single proposal schema: TypedDicts, LLM error stub, constructors, validate_proposal, APPLY_RESULT_KEYS
-│   ├── default_attitudes.py  # Starting attitude values per relation type (guideline for LLM prompts)
 │   └── relation_types.py       # Track known relation types, fuzzy matching, symmetric/inverse mappings (explicit DB paths, no DATA_DIR mutation)
 ├── review/                 # Review & queue management
 │   ├── queue_manager.py    # Load/save pending_changes.json, edit proposal text/status/relation changes
@@ -116,7 +116,7 @@ Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfil
 | `sync/sync_orchestrator.py` | Job lifecycle management: start/cancel/status APIs with per-entity progress tracking. Used by review_web Sync tab. |
 | `sync/synopsis_generator.py`      | LLM-driven synopsis generation: prompt construction, response parsing, paragraph normalisation, journal-tag dedup/italics. Exports `build_synopsis_proposal()`, `regenerate_proposal()`; re-exports `build_entity_index()` from `core.entity_match`.
 | `sync/proposals.py` | Single source of truth for the proposal dict shape: `Proposal`/`NewEntityProposal` TypedDicts, `LLMErrorStub` + `is_llm_error_stub()`, `make_error_stub_proposal()` / `make_update_proposal()` constructors, `validate_proposal()` (enforced by `sync_engine.apply_proposal`), and `APPLY_RESULT_KEYS` (the internal keys `routes_review` carries over on re-queue). |
-| `sync/default_attitudes.py`     | Starting attitude values per relation type (guideline for LLM prompts) |
+| `core/default_attitudes.py`     | Starting attitude values per relation type (guideline for LLM prompts) |
 | `sync/relation_types.py`        | Track known relation types, fuzzy matching, symmetric/inverse mappings. `RelationTypeTracker(db_path=...)` takes an explicit DB path (via `core.db.db_path`); no `config.DATA_DIR` mutation. |
 | `review/queue_manager.py` | Queue I/O and in-memory manipulation over the SQLite `proposals` table: edit proposal text/status/relation changes, track known relation types. |
 | `review/web/` | Flask app factory at http://127.0.0.1:5555 — three tabs: New (journal-tree grouping, pending new-entities first, then updates), Reviewed (applied/rejected with unified/side-by-side diff), Sync (SSE streaming, per-entity progress, cancel, retry-journal, and an Applied changes panel with journal-granularity revert). Supports inline editing, relation type autocomplete, regenerate, and synopsis-only approval. Split into sibling blueprint modules (`routes_review.py`, `routes_sync.py`, `routes_revert.py`, `routes_meta.py`) over shared infrastructure (`deps.py`, `entity_index.py`, `sse.py`, `sync_jobs.py`, `revert_conflicts.py`); `__init__.py` is the thin factory plus SSE-schema compat re-exports. |
