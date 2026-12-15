@@ -29,13 +29,12 @@ class TestSSEProposalPushedIncludesJournal:
     """Verify the 'journal' field is present in all proposal_pushed SSE events."""
 
     def test_proposal_queued_event_has_journal_field(self, app_with_queue):
-        import kanka_wiki_updater.review.web as rw
-        from kanka_wiki_updater.review.web import _SSECallbackEmitter
+        from kanka_wiki_updater.review.web import _SSECallbackEmitter, sse
 
         job_id = 'test-proposal-journal-job'
         buffer = []
         # The emitter only needs the web-side buffer registration.
-        rw._sync_buffers[job_id] = buffer
+        sse._sync_buffers[job_id] = buffer
 
         emitter = _SSECallbackEmitter(job_id)
         proposal = {
@@ -65,12 +64,11 @@ class TestSSEProposalPushedIncludesJournal:
         )
 
     def test_new_entity_suggestion_event_has_journal_field(self, app_with_queue):
-        import kanka_wiki_updater.review.web as rw
-        from kanka_wiki_updater.review.web import _SSECallbackEmitter
+        from kanka_wiki_updater.review.web import _SSECallbackEmitter, sse
 
         job_id = 'test-new-entity-journal-job'
         buffer = []
-        rw._sync_buffers[job_id] = buffer
+        sse._sync_buffers[job_id] = buffer
 
         emitter = _SSECallbackEmitter(job_id)
         suggestion = {'entity_name': 'NewCharacter', 'suggested_type': 'character'}
@@ -94,12 +92,11 @@ class TestSSEProposalPushedIncludesJournal:
 
     def test_proposal_queued_callback_includes_journal(self, app_with_queue):
         """The on_proposal_queued callback in /api/sync/run should pass journal."""
-        import kanka_wiki_updater.review.web as rw
-        from kanka_wiki_updater.review.web import _SSECallbackEmitter
+        from kanka_wiki_updater.review.web import _SSECallbackEmitter, sse
 
         job_id = 'test-callback-journal-job'
         buffer = []
-        rw._sync_buffers[job_id] = buffer
+        sse._sync_buffers[job_id] = buffer
 
         emitter = _SSECallbackEmitter(job_id)
 
@@ -133,12 +130,11 @@ class TestEntityProgressIncludesJournalName:
     """Verify entity_progress SSE events include journal_name."""
 
     def test_entity_progress_has_journal_name(self, app_with_queue):
-        import kanka_wiki_updater.review.web as rw
-        from kanka_wiki_updater.review.web import _SSECallbackEmitter
+        from kanka_wiki_updater.review.web import _SSECallbackEmitter, sse
 
         job_id = 'test-entity-progress-journal-job'
         buffer = []
-        rw._sync_buffers[job_id] = buffer
+        sse._sync_buffers[job_id] = buffer
 
         emitter = _SSECallbackEmitter(job_id)
         # The real callers pass journal_name (see web/__init__.py lines 514, 525, etc.)
@@ -415,14 +411,14 @@ class TestEndToEndPlaceholderFlow:
         2. Frontend creates placeholder with correct source_journal
         3. User clicks proposal → selectProposal resolves via name+journal match
         """
-        import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.review.web import sse
         from kanka_wiki_updater.sync import sync_orchestrator as so
 
         # Step 1: Register the web SSE buffer + an orchestrator job record,
         # then emit events directly
         job_id = 'test-e2e-job'
         buffer = deque(maxlen=500)
-        rw._sync_buffers[job_id] = buffer
+        sse._sync_buffers[job_id] = buffer
         so._jobs[job_id] = {
             'status': 'running',
             'started_at': time.time(),
@@ -470,12 +466,11 @@ class TestEndToEndPlaceholderFlow:
 
     def test_sync_entities_progress_has_journal_name(self, app_with_queue):
         """entity_progress events must include journal_name for frontend matching."""
-        import kanka_wiki_updater.review.web as rw
-        from kanka_wiki_updater.review.web import _SSECallbackEmitter
+        from kanka_wiki_updater.review.web import _SSECallbackEmitter, sse
 
         job_id = 'test-entity-journal-job'
         buffer = []
-        rw._sync_buffers[job_id] = buffer
+        sse._sync_buffers[job_id] = buffer
 
         emitter = _SSECallbackEmitter(job_id)
         # Real callers pass journal_name (see web/__init__.py lines 514, 525, etc.)

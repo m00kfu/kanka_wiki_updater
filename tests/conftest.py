@@ -98,11 +98,10 @@ def mock_queue(seed_queue):
 @pytest.fixture
 def app_with_queue(mock_queue):
     """Create a Flask test client with the review_web app and a seeded queue."""
-    import kanka_wiki_updater.review.web as rw
-    from kanka_wiki_updater.review.web import create_app
+    from kanka_wiki_updater.review.web import create_app, sse
 
     # Reset module-level sync job state between tests
-    rw._sync_buffers.clear()
+    sse._sync_buffers.clear()
     from kanka_wiki_updater.sync import sync_orchestrator as so
 
     so._jobs.clear()
@@ -137,7 +136,7 @@ def stream_sse_job():
     import time
     from collections import deque
 
-    import kanka_wiki_updater.review.web as rw
+    from kanka_wiki_updater.review.web import sse
     from kanka_wiki_updater.sync import sync_orchestrator as so
 
     def _stream(client, job_id, final_status, buffer=None, progress=None, delay=0.1):
@@ -152,7 +151,7 @@ def stream_sse_job():
             'cancel_event': threading.Event(),
             '_registered_at': time.time(),
         }
-        rw._sync_buffers[job_id] = buffer if buffer is not None else deque(maxlen=500)
+        sse._sync_buffers[job_id] = buffer if buffer is not None else deque(maxlen=500)
 
         def _flip():
             time.sleep(delay)

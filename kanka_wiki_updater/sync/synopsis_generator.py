@@ -928,6 +928,133 @@ def regenerate_proposal(client, proposal, force=False, relation_tracker=None):
         )
 
 
+def regenerate_skipped_entity(client, *, journal_name=None, journal_id=None, entity_name=''):
+    """Regenerate a proposal for an entity the LLM skipped during sync.
+
+    Locates the source journal (by id, else by exact-name scan — no cursor
+    filter, since the journal may predate the sync cursor), resolves the
+    entity (mentioned-in-journal first, then a strict wiki-wide exact match),
+    and re-runs :func:`build_synopsis_proposal` with ``force=True`` (the
+    gentle reviewer-override note that makes the LLM propose even minor
+    updates).
+
+    Parameters
+    ----------
+    client : KankaClient
+        Authenticated API client.
+    journal_name : str | None
+        Exact journal title (used when *journal_id* is absent or unresolvable).
+    journal_id : int | str | None
+        Journal id (preferred identifier when present).
+    entity_name : str
+        Entity name to regenerate (matched case-insensitively).
+
+    Returns
+    -------
+    dict
+        ``{'status': 'queued'|'skipped'|'error', 'error': str | None,
+            'error_kind': 'upstream'|'not_found'|'llm'|None, 'journal': str,
+            'entity': str, 'proposal': dict | None}``
+
+        * ``upstream`` — Kanka could not be reached (callers map to 502).
+        * ``not_found`` — journal or entity not found (callers map to 404).
+        * ``llm`` — proposal generation failed (callers return ok=False).
+        * ``skipped`` — the LLM saw no meaningful change; nothing to queue.
+        * ``queued`` — proposal built in ``proposal``; the caller decides
+          whether to persist it.
+
+    State-free by design: the caller persists outcomes (entity-result log /
+    proposal queue) — the same division of labour as :func:`regenerate_proposal`.
+    """
+    # Function-level imports: ingest_journal imports this module, so a
+    # module-level import there would be circular.
+    from kanka_wiki_updater.sync.ingest_journal import find_mentioned_entities
+    from kanka_wiki_updater.sync.relation_types import RelationTypeTracker
+
+    result = {
+        'status': 'error',
+        'error': None,
+        'error_kind': None,
+        'journal': journal_name or '',
+        'entity': entity_name,
+        'proposal': None,
+    }
+
+    # --- Locate the source journal (no cursor filter: the journal may
+    #     predate the sync cursor) -----------------------------------------
+    src_journal = None
+    if journal_id not in (None, ''):
+        try:
+            src_journal = client.get_journal(int(journal_id))
+        except Exception:
+            src_journal = None
+    if src_journal is None and journal_name:
+        try:
+            journals = client.get_journals(journal_types=config.SESSION_JOURNAL_TYPES or None)
+        except Exception as exc:
+            result['error'] = f'Cannot contact Kanka: {exc}'
+            result['error_kind'] = 'upstream'
+            return result
+        for j in journals:
+            if j.get('name') == journal_name:
+                src_journal = j
+                break
+    if not src_journal:
+        result['error'] = 'Journal not found'
+        result['error_kind'] = 'not_found'
+        return result
+    jname = src_journal.get('name') or journal_name
+    result['journal'] = jname
+
+    # --- Resolve the entity by name (mentioned-in-journal first) ----------
+    try:
+        index = build_entity_index(client)
+    except Exception as exc:
+        result['error'] = f'Cannot build entity index: {exc}'
+        result['error_kind'] = 'upstream'
+        return result
+
+    target = None
+    try:
+        mentioned = find_mentioned_entities(src_journal.get('entry', '') or '', index)
+    except Exception:
+        mentioned = []
+    for eid in mentioned:
+        ent = index.get(eid)
+        if ent and (ent.get('name') or '').strip().lower() == entity_name.lower():
+            target = (eid, ent)
+            break
+    if target is None:
+        # Fallback: exact name match anywhere in the wiki (strict — no fuzzy).
+        fallback_eid = exact_entity_match(entity_name, index)
+        if fallback_eid is not None:
+            target = (fallback_eid, index[fallback_eid])
+    if target is None:
+        result['error'] = f'Entity "{entity_name}" not found'
+        result['error_kind'] = 'not_found'
+        return result
+    eid, ent = target
+
+    # --- Regenerate with the gentle reviewer-override note -----------------
+    tracker = RelationTypeTracker()
+    tracker.load()
+    prop = build_synopsis_proposal(eid, ent, src_journal, index, relation_tracker=tracker, force=True)
+
+    if prop is None:
+        result['status'] = 'skipped'
+        return result
+    if not isinstance(prop, dict) or 'proposal_type' not in prop:
+        result['error'] = (
+            prop.get('_llm_error', 'Unexpected LLM output') if isinstance(prop, dict) else 'Unexpected LLM output'
+        )
+        result['error_kind'] = 'llm'
+        return result
+
+    result['status'] = 'queued'
+    result['proposal'] = prop
+    return result
+
+
 def _regenerate_new_entity(client, proposal, src_journal, regen_max, force=False):
     """Regenerate a new-entity suggestion by re-running the LLM prompt."""
     entity_name = proposal.get('entity_name', '')

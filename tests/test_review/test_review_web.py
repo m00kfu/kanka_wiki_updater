@@ -81,7 +81,7 @@ class TestApiProposalStatus:
             return types.SimpleNamespace(name=name)
 
         with (
-            mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             mock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {
@@ -154,7 +154,7 @@ class TestApiProposalStatus:
         state.save_queue({'proposals': [stub], '_tree_state': {'per_tab': {}}})
 
         mock_client = mock.MagicMock()
-        with mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+        with mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
             resp = app_with_queue.post('/api/proposals/pid-0/status', json={'status': 'approved_all'})
 
         assert resp.status_code == 409
@@ -188,7 +188,7 @@ class TestApiProposalStatus:
         state.save_queue({'proposals': [stub], '_tree_state': {'per_tab': {}}})
 
         mock_client = mock.MagicMock()
-        with mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+        with mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
             resp = app_with_queue.post('/api/proposals/pid-0/status', json={'status': 'approved_synopsis_only'})
 
         assert resp.status_code == 409
@@ -225,7 +225,7 @@ class TestApiProposalStatus:
         mock_client = mock.MagicMock()
         mock_client.get_relations.return_value = []
         with (
-            mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             mock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {},
@@ -251,7 +251,7 @@ class TestApiProposalStatus:
             return types.SimpleNamespace(name=name)
 
         with (
-            mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             mock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {
@@ -442,7 +442,7 @@ class TestSyncOutputEndFrames:
         import time
         from collections import deque
 
-        import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.review.web import sse
         from kanka_wiki_updater.sync import sync_orchestrator as so
 
         so._jobs[job_id] = {
@@ -454,14 +454,14 @@ class TestSyncOutputEndFrames:
             'cancel_event': threading.Event(),
             '_registered_at': time.time(),
         }
-        rw._sync_buffers[job_id] = deque()
+        sse._sync_buffers[job_id] = deque()
         return app_with_queue, job_id
 
     def test_idle_timeout_end_frame_reports_running(self, app_with_queue, monkeypatch):
         """Idle-timeout termination emits end + {status: running, reason: idle_timeout}."""
-        import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.review.web import sse
 
-        monkeypatch.setattr(rw, '_SSE_IDLE_TIMEOUT', 0)
+        monkeypatch.setattr(sse, '_SSE_IDLE_TIMEOUT', 0)
         _client, job_id = self._start_fake_job(app_with_queue)
 
         resp = app_with_queue.get(f'/api/sync/output?job_id={job_id}')
@@ -473,10 +473,10 @@ class TestSyncOutputEndFrames:
 
     def test_terminal_end_frame_reports_status(self, app_with_queue, monkeypatch):
         """Terminal termination emits status_change + end with the terminal status."""
-        import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.review.web import sse
 
         # Keep the idle timeout large; flip to terminal via the counter dict.
-        monkeypatch.setattr(rw, '_SSE_IDLE_TIMEOUT', 60)
+        monkeypatch.setattr(sse, '_SSE_IDLE_TIMEOUT', 60)
         _client, job_id = self._start_fake_job(app_with_queue)
 
         class FlakyStatusDict(dict):
@@ -512,15 +512,15 @@ class TestSyncOutputEndFrames:
         Drives the SSE generator directly so the disconnect can be simulated
         deterministically (close the generator mid-stream).
         """
-        import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.review.web import sse
         from kanka_wiki_updater.sync import sync_orchestrator as so
 
         _client, job_id = self._start_fake_job(app_with_queue)
-        rw._sync_buffers[job_id].append('event: ping\ndata: {}\n\n')
+        sse._sync_buffers[job_id].append('event: ping\ndata: {}\n\n')
 
         app = app_with_queue.application
         with app.test_request_context(f'/api/sync/output?job_id={job_id}'):
-            resp = app.view_functions['sync_output']()
+            resp = app.view_functions['sync.sync_output']()
             gen = resp.response
             frame = next(gen)
             assert 'event: ping' in frame
@@ -638,15 +638,15 @@ class TestSyncJobRegistry:
         """POST /api/sync/retry-journal registers a retry-* job in the registry."""
         import time
 
-        import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.review.web import deps as deps_mod
         from kanka_wiki_updater.sync import sync_orchestrator as so
 
         # Stub client: get_journals() iterates empty -> RuntimeError
         # ('Journal not found') inside the worker thread.
         mock_client = umock.MagicMock()
         with (
-            umock.patch.object(rw, 'KankaClient', return_value=mock_client),
-            umock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value={}),
+            umock.patch.object(deps_mod, 'KankaClient', return_value=mock_client),
+            umock.patch('kanka_wiki_updater.sync.ingest_journal.build_entity_index', return_value={}),
         ):
             resp = app_with_queue.post('/api/sync/retry-journal', json={'journal': 'Session 9'})
         assert resp.status_code == 200
@@ -855,7 +855,7 @@ class TestApiProposalSync:
         mock_client.get_relations.return_value = []
 
         with (
-            mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             mock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value={}),
         ):
             resp = app_with_queue.post('/api/proposals/pid-0/sync')
@@ -873,7 +873,7 @@ class TestApiProposalSync:
         mock_client.get_relations.return_value = []
 
         with (
-            mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             mock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value={}),
         ):
             data = app_with_queue.post('/api/proposals/pid-0/sync').get_json()
@@ -888,7 +888,7 @@ class TestApiProposalSync:
         mock_client.get_relations.return_value = []
 
         with (
-            mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             mock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {
@@ -914,7 +914,7 @@ class TestApiProposalSync:
         mock_client = mock.MagicMock()
         mock_client.create_character.side_effect = Exception('API is down')
 
-        with mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+        with mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
             resp = app_with_queue.post('/api/proposals/pid-0/sync')
             data = resp.get_json()
             assert data['ok'] is False
@@ -932,7 +932,7 @@ class TestStatusWithSync:
         mock_client.get_relations.return_value = []
 
         with (
-            mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             mock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value={}),
         ):
             resp = app_with_queue.post(
@@ -953,7 +953,7 @@ class TestStatusWithSync:
         mock_client = mock.MagicMock()
         mock_client.create_character.side_effect = Exception('Connection refused')
 
-        with mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+        with mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
             resp = app_with_queue.post(
                 '/api/proposals/pid-0/status',
                 json={'status': 'approved_all'},
@@ -969,7 +969,7 @@ class TestStatusWithSync:
 
         mock_client = mock.MagicMock()
 
-        with mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+        with mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
             resp = app_with_queue.post(
                 '/api/proposals/pid-0/status',
                 json={'status': 'rejected'},
@@ -985,7 +985,7 @@ class TestStatusWithSync:
         mock_client.get_relations.return_value = []
 
         with (
-            mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             mock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {
@@ -1009,7 +1009,7 @@ class TestStatusWithSync:
         mock_client.get_relations.return_value = []
 
         with (
-            mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             mock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {
@@ -1037,7 +1037,7 @@ class TestLogAppliedBatch:
         mock_client.get_relations.return_value = []
 
         with (
-            umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             umock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {
@@ -1046,7 +1046,7 @@ class TestLogAppliedBatch:
                 },
             ),
             umock.patch.object(
-                __import__('kanka_wiki_updater.review.web', fromlist=['_state'])._state,
+                __import__('kanka_wiki_updater.review.web.routes_review', fromlist=['_state'])._state,
                 'log_applied_batch',
             ) as mock_log,
         ):
@@ -1068,7 +1068,7 @@ class TestLogAppliedBatch:
 
         with (
             umock.patch.object(
-                __import__('kanka_wiki_updater.review.web', fromlist=['_state'])._state,
+                __import__('kanka_wiki_updater.review.web.routes_review', fromlist=['_state'])._state,
                 'log_applied_batch',
             ) as mock_log,
         ):
@@ -1114,7 +1114,7 @@ class TestApiProposalRegenerate:
         mock_client.fetch_by_kind.return_value = [mock_entity]
 
         with (
-            umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             umock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
@@ -1154,7 +1154,7 @@ class TestApiProposalRegenerate:
         mock_client.get_relations.return_value = []
 
         with (
-            umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             umock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
@@ -1179,7 +1179,7 @@ class TestApiProposalRegenerate:
         mock_client = umock.MagicMock()
         mock_client.get_journal.return_value = None
 
-        with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+        with umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
             resp = app_with_queue.post('/api/proposals/pid-1/regenerate')
         assert resp.status_code == 400
 
@@ -1209,7 +1209,7 @@ class TestApiProposalRegenerate:
         mock_client.fetch_by_kind.return_value = [mock_entity]
 
         with (
-            umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             umock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
@@ -1251,7 +1251,7 @@ class TestApiProposalRegenerate:
         mock_client.fetch_by_kind.return_value = [mock_entity]
 
         with (
-            umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             umock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
@@ -1295,7 +1295,7 @@ class TestApiProposalRegenerate:
         mock_client.fetch_by_kind.return_value = [mock_entity]
 
         with (
-            umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             umock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
@@ -1343,7 +1343,7 @@ class TestApiProposalRegenerate:
         mock_client.fetch_by_kind.return_value = [mock_entity]
 
         with (
-            umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             umock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
@@ -1392,7 +1392,7 @@ class TestApiProposalRegenerate:
         mock_client.fetch_by_kind.return_value = [mock_entity]
 
         with (
-            umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             umock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
@@ -1452,7 +1452,7 @@ class TestApiProposalRegenerate:
         mock_client.fetch_by_kind.return_value = [mock_entity]
 
         with (
-            umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             umock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {queue[1]['entity_local_id']: {'name': queue[1]['entity_name']}},
@@ -1488,7 +1488,7 @@ class TestRegenerateApiErrors:
         mock_client = umock.MagicMock()
         mock_client.get_journal.side_effect = Exception('Connection refused')
 
-        with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+        with umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
             resp = app_with_queue.post('/api/proposals/pid-1/regenerate?force=1')
 
         assert resp.status_code == 400
@@ -1513,7 +1513,7 @@ class TestRegenerateApiErrors:
         # No _journal_id — returns 400 early before any API call
         mock_client.get_journal.return_value = None
 
-        with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+        with umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
             resp = app_with_queue.post('/api/proposals/pid-1/regenerate?force=1')
 
         assert resp.status_code == 400
@@ -1537,7 +1537,7 @@ class TestRegenerateApiErrors:
         mock_client.get_journal.return_value = mock_journal
         mock_client.fetch_by_kind.side_effect = Exception('Not found')
 
-        with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+        with umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
             resp = app_with_queue.post('/api/proposals/pid-1/regenerate?force=1')
 
         assert resp.status_code == 400
@@ -1880,7 +1880,7 @@ class TestAppliedBatchLogging:
         mock_client.create_character.return_value = {
             'data': {'id': 77, 'entity_id': 999, 'name': 'New Guy', 'entry': ''},
         }
-        with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+        with umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
             resp = app_with_queue.post('/api/proposals/seed-0/status', json={'status': 'approved_all'})
         assert resp.status_code == 200
 
@@ -1928,7 +1928,7 @@ class TestAppliedBatchLogging:
             return {'ok': True, 'message': 'ok', 'warnings': []}
 
         with (
-            umock.patch('kanka_wiki_updater.review.web.KankaClient'),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient'),
             umock.patch('kanka_wiki_updater.sync.sync_engine.apply_proposal', side_effect=fake_apply),
         ):
             resp = app_with_queue.post('/api/proposals/seed-0/status', json={'status': 'approved_all'})
@@ -1962,7 +1962,7 @@ class TestAppliedBatchLogging:
         )
 
         with (
-            umock.patch('kanka_wiki_updater.review.web.KankaClient'),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient'),
             umock.patch(
                 'kanka_wiki_updater.sync.sync_engine.apply_proposal',
                 return_value={'ok': True, 'message': 'ok', 'warnings': []},
@@ -1995,7 +1995,7 @@ class TestAppliedBatchLogging:
         )
 
         with (
-            umock.patch('kanka_wiki_updater.review.web.KankaClient'),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient'),
             umock.patch(
                 'kanka_wiki_updater.sync.sync_engine.apply_proposal',
                 return_value={'ok': False, 'message': 'boom', 'warnings': []},
@@ -2095,7 +2095,7 @@ class TestRevertRoutes:
         state_mod.mark_journal_processed(202, title='Session B')
 
         mock_client = umock.MagicMock()
-        with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+        with umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
             resp = app_with_queue.post('/api/revert/journal', json={'journal_key': '101'})
         assert resp.status_code == 200
         data = resp.get_json()
@@ -2141,7 +2141,7 @@ class TestRevertRoutes:
         )
 
         mock_client = umock.MagicMock()
-        with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
+        with umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
             resp = app_with_queue.post('/api/revert/journal', json={'journal_key': '101'})
         assert resp.status_code == 200
         data = resp.get_json()
@@ -2167,16 +2167,16 @@ class TestSyncEntityResults:
 
         proposal_mock = umock.MagicMock(return_value=llm_result)
         with (
-            umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             umock.patch(
-                'kanka_wiki_updater.core.entity_match.build_entity_index',
+                'kanka_wiki_updater.sync.synopsis_generator.build_entity_index',
                 return_value=index if index is not None else {},
             ),
             umock.patch(
                 'kanka_wiki_updater.sync.ingest_journal.find_mentioned_entities',
                 return_value=mentioned if mentioned is not None else [],
             ),
-            umock.patch('kanka_wiki_updater.sync.ingest_journal.RelationTypeTracker'),
+            umock.patch('kanka_wiki_updater.sync.relation_types.RelationTypeTracker'),
             umock.patch(
                 'kanka_wiki_updater.sync.synopsis_generator.build_synopsis_proposal',
                 proposal_mock,

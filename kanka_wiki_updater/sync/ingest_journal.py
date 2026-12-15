@@ -491,6 +491,73 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
     return summary
 
 
+def run_single_journal(client, journal_name, callbacks=None, cancelled_event=None):
+    """Re-run one named journal through the ingestion pipeline.
+
+    Retry path behind the web UI's ``/api/sync/retry-journal``: unlike
+    :func:`run_ingest` it ignores the sync cursor and the processed-journal
+    filter (the cursor may already have advanced past this journal), and —
+    like the retry route it replaces — deliberately does NOT mark the journal
+    processed, so a later regular sync can still pick it up.
+
+    Parameters
+    ----------
+    client : KankaClient
+        Pre-built API client (the web layer owns client lifecycle).
+    journal_name : str
+        Exact in-fiction title of the journal to re-process.
+    callbacks : Mapping[str, callable] | None
+        Callback overrides, validated by ``sync_events.merge_callbacks``
+        (same contract as :func:`run_ingest`).
+    cancelled_event : threading.Event | None
+        Cooperative cancellation event passed to :func:`_process_journal`.
+
+    Raises
+    ------
+    RuntimeError
+        If no journal with *journal_name* exists in the campaign.
+
+    Returns
+    -------
+    dict
+        Summary from :func:`_process_journal` (`updates_queued`,
+        ``new_entities``, ``has_units``, ``cancelled``).
+    """
+    cbs = merge_callbacks(callbacks)
+
+    logger.info('Building character/location index...')
+    index = build_entity_index(client)
+    # Known-entity names for new-entity dedup: the index is keyed by entity
+    # IDs, so map back through the names (passing IDs here would silently
+    # disable new-entity dedup).
+    known_names = {data['name'] for data in index.values()}
+
+    tracker = RelationTypeTracker()
+    tracker.load()
+
+    journal_data = None
+    # No `since` filter: the sync cursor may already have advanced past this
+    # journal, and a retry must still find it.
+    for j in client.get_journals(journal_types=config.SESSION_JOURNAL_TYPES or None):
+        if j.get('name') == journal_name:
+            journal_data = j
+            break
+
+    if journal_data is None:
+        raise RuntimeError(f'Journal not found: {journal_name}')
+
+    logger.info("Re-processing journal '%s'", journal_name)
+    return _process_journal(
+        journal_data,
+        index,
+        known_names,
+        cbs,
+        tracker,
+        cancelled_event=cancelled_event,
+        label=journal_name,
+    )
+
+
 # ---------------------------------------------------------------------------
 # CLI entry point (owns presentation: logging handlers + run_ingest)
 # ---------------------------------------------------------------------------

@@ -19,10 +19,11 @@ import pytest
 def rw():
     """Import review_web fresh for each test."""
     import kanka_wiki_updater.review.web as rw_mod
+    from kanka_wiki_updater.review.web import sse as sse_mod
 
     yield rw_mod
     # Reset module-level state between tests
-    rw_mod._sync_buffers.clear()
+    sse_mod._sync_buffers.clear()
 
 
 @pytest.fixture

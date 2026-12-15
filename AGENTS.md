@@ -83,9 +83,18 @@ kanka_wiki_updater/
 │   └── relation_types.py       # Track known relation types, fuzzy matching, symmetric/inverse mappings
 ├── review/                 # Review & queue management
 │   ├── queue_manager.py    # Load/save pending_changes.json, edit proposal text/status/relation changes
-│   └── web/                # Flask web UI
+│   └── web/                # Flask web UI (thin __init__.py app factory + sibling modules)
 │       ├── __main__.py     # Entry point: python -m kanka_wiki_updater.review.web
-│       └── __init__.py     # App factory, SSE streaming, API routes
+│       ├── __init__.py     # App factory: blueprint registration + SSE-schema compat re-exports
+│       ├── deps.py         # Shared runtime deps: KankaClient factory, _sync_lock, client wiring
+│       ├── entity_index.py # Process-wide shared entity index cache (build/invalidate)
+│       ├── sse.py          # SSE frame buffer, _emit_sse, _SSECallbackEmitter, stream_job_frames
+│       ├── sync_jobs.py    # Job factory: _make_ingest_callbacks (run + retry share one wiring)
+│       ├── revert_conflicts.py # Journal-revert conflict detection (cross-journal recency warnings)
+│       ├── routes_review.py    # New/Reviewed tabs: queue, edit, approve/reject, apply, synopsis
+│       ├── routes_sync.py      # Sync tab: run/output/cancel/status, retry-journal, entity results
+│       ├── routes_revert.py    # Journal-granularity revert routes
+│       └── routes_meta.py      # Entity autocomplete, known relation types, tree state
 └── tests/                  # pytest suite (see below)
 ```
 
@@ -108,7 +117,7 @@ Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfil
 | `sync/default_attitudes.py`     | Starting attitude values per relation type (guideline for LLM prompts) |
 | `sync/relation_types.py`        | Track known relation types, fuzzy matching, symmetric/inverse mappings |
 | `review/queue_manager.py` | Queue I/O and in-memory manipulation over the SQLite `proposals` table: edit proposal text/status/relation changes, track known relation types. |
-| `review/web/__init__.py` | Flask app factory at http://127.0.0.1:5555 — three tabs: New (journal-tree grouping, pending new-entities first, then updates), Reviewed (applied/rejected with unified/side-by-side diff), Sync (SSE streaming, per-entity progress, cancel, retry-journal, and an Applied changes panel with journal-granularity revert). Supports inline editing, relation type autocomplete, regenerate, and synopsis-only approval. |
+| `review/web/` | Flask app factory at http://127.0.0.1:5555 — three tabs: New (journal-tree grouping, pending new-entities first, then updates), Reviewed (applied/rejected with unified/side-by-side diff), Sync (SSE streaming, per-entity progress, cancel, retry-journal, and an Applied changes panel with journal-granularity revert). Supports inline editing, relation type autocomplete, regenerate, and synopsis-only approval. Split into sibling blueprint modules (`routes_review.py`, `routes_sync.py`, `routes_revert.py`, `routes_meta.py`) over shared infrastructure (`deps.py`, `entity_index.py`, `sse.py`, `sync_jobs.py`, `revert_conflicts.py`); `__init__.py` is the thin factory plus SSE-schema compat re-exports. |
 | `cli/revert.py` | Undoes applied changes in reverse order: relations + synopses first, new-entity deletions last. Default scope = most recent unreverted batch; `--journal <id-or-title>` reverts every unreverted change from one journal (newest batch first), deletes that journal's queue proposals, and un-marks it as processed so the next sync regenerates fresh proposals. The web Sync tab surfaces cross-journal conflict warnings when reverting that journal would roll entities back over changes applied by NEWER unreverted batches (first-touch recency — the most recent journal never warns). |
 | `cli/reset_to_first.py` | Nuclear undo: resets all entities to their earliest recorded `previous_entry`, preserving the verbatim `previous_entry_full` so citation tags survive. Supports `--dry-run` (module) and `-y/--yes` (CLI). |
 | `core/state.py` | State API over the SQLite DB at `{DATA_DIR}/kanka_wiki_updater.db`: sync cursor (`get/set_last_sync`), pending queue (`load_queue`, `save_queue`, `update_queue`, `append_to_queue`), applied-log (`log_applied_batch`, `get_last_applied_batch`, `get_applied_batches`, `mark_batch_reverted`), processed journals (`mark/unmark_journal_processed`, `get_processed_journal_ids`). |

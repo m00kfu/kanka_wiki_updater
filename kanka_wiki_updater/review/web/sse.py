@@ -1,0 +1,165 @@
+"""SSE frame buffers, emitter, and stream generator for sync jobs.
+
+Web-specific SSE frame storage: job_id -> deque of serialized SSE frames.
+All job lifecycle state (status, progress, cancellation, errors) lives in
+the sync_orchestrator job registry — this module keeps only what is
+web-specific.  Mutations happen under ``deps._sync_lock`` (shared with the
+apply/revert paths).
+"""
+
+import json
+import os
+import time
+from collections import deque
+
+from kanka_wiki_updater.review.web.deps import _sync_lock
+from kanka_wiki_updater.sync import sync_orchestrator
+from kanka_wiki_updater.sync.sync_events import (
+    EVENT_ENTITY_PROGRESS,
+    EVENT_PROPOSAL_PUSHED,
+    EVENT_STATUS_CHANGE,
+)
+
+_sync_buffers: dict[str, deque] = {}
+
+# SSE idle timeout in seconds — if no data arrives within this window, the
+# generator terminates and sends ``event: end`` so clients can reconnect.
+_SSE_IDLE_TIMEOUT = int(os.environ.get('SSE_IDLE_TIMEOUT', 15))
+
+
+def _prune_sync_buffers():
+    """Drop SSE buffers whose job no longer exists in the orchestrator registry.
+
+    Called when new jobs are attached and on status polls so evicted jobs
+    don't leak buffers in the long-running web process.
+    """
+    known = {j['job_id'] for j in sync_orchestrator.list_jobs()}
+    with _sync_lock:
+        for jid in [jid for jid in _sync_buffers if jid not in known]:
+            del _sync_buffers[jid]
+
+
+def _emit_sse(event_type, data):
+    """Serialize a typed event to SSE format.
+
+    Returns ``event: <type>\ndata: <json>\n\n``.
+    """
+    return f'event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n'
+
+
+class _SSECallbackEmitter:
+    """Wraps per-job SSE infrastructure for structured callback emission.
+
+    Each sync job gets its own emitter instance. The emitter appends typed
+    SSE frames to the job's output buffer so the SSE generator can stream
+    them to connected clients.
+    """
+
+    __slots__ = ('job_id',)
+
+    def __init__(self, job_id):
+        self.job_id = job_id
+
+    # -- helpers -----------------------------------------------------------
+
+    def _append(self, event_type, data):
+        """Append a single SSE frame to the job's buffer (under lock)."""
+        if self.job_id is None:
+            return  # emitter created before its job record exists
+        frame = f'event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n'
+        with _sync_lock:
+            _sync_buffers.setdefault(self.job_id, deque(maxlen=500)).append(frame)
+
+    # -- public API --------------------------------------------------------
+
+    def emit(self, event_type, data):
+        """Emit a typed SSE event to the job's buffer."""
+        self._append(event_type, data)
+
+    def entity_progress(self, status, **extra):
+        """Emit an entity_progress event with *status* and optional fields."""
+        payload = {'status': status}
+        payload.update(extra)
+        self._append(EVENT_ENTITY_PROGRESS, payload)
+
+    def proposal_pushed(self, data):
+        """Emit a proposal_pushed event (for new or updated proposals)."""
+        self._append(EVENT_PROPOSAL_PUSHED, data)
+
+    def status_change(self, status):
+        """Emit a top-level status_change event."""
+        self._append(EVENT_STATUS_CHANGE, {'status': status})
+
+
+def attach_buffer(job_id):
+    """Create (or reset) the SSE frame buffer for *job_id* under the lock.
+
+    Call BEFORE starting the worker thread so no early frames are lost.
+    """
+    with _sync_lock:
+        _sync_buffers[job_id] = deque(maxlen=500)
+
+
+def stream_job_frames(job_id):
+    """Return a generator yielding SSE frames for *job_id*.
+
+    The generator drains the job's buffer and polls the orchestrator for
+    status.  If no frames arrive within ``_SSE_IDLE_TIMEOUT`` seconds, or
+    if the job reaches a terminal state (completed / error / cancelled),
+    the stream terminates with an ``event: end`` frame so clients can
+    reconnect.  A client disconnect does NOT cancel the job — the stream
+    simply closes; a reconnecting client resumes from the buffer plus
+    progress replay.
+    """
+    buffer = _sync_buffers.setdefault(job_id, deque(maxlen=500))
+
+    def generate():
+        idle_start = time.time()
+        seen_progress_keys = set()  # track which progress keys already emitted
+        while True:
+            # Drain any buffered SSE lines from _SSECallbackEmitter.
+            # Lines are already properly formatted SSE frames
+            # ('event: <type>\ndata: {...}\n\n') — yield them directly
+            # so the frontend receives typed events (entity_progress,
+            # status_change, etc.) instead of double-wrapped message events.
+            while buffer:
+                line = buffer.popleft()
+                yield line
+                idle_start = time.time()  # reset on data
+
+            # Also emit any entity progress entries that haven't been sent yet.
+            # This handles cases where set_entity_status was called directly
+            # (e.g. in tests) rather than through the emitter.
+            prog = sync_orchestrator.get_entity_progress(job_id) or {}
+            for key, entry in list(prog.items()):
+                if key not in seen_progress_keys:
+                    yield f'event: {EVENT_ENTITY_PROGRESS}\ndata: {json.dumps(entry, ensure_ascii=False)}\n\n'
+                    seen_progress_keys.add(key)
+                    idle_start = time.time()
+
+            st = sync_orchestrator.get_job_status(job_id)
+            status = st['status'] if st is not None else 'cancelled'
+            if status in ('completed', 'error', 'cancelled'):
+                # Drain any remaining buffered events (e.g. final
+                # entity completion or journal-complete events) before
+                # closing the stream so the frontend sees them.
+                while buffer:
+                    line = buffer.popleft()
+                    yield line
+                yield f'event: status_change\ndata: {json.dumps({"status": status})}\n\n'
+                end_payload = {'status': status, 'reason': 'job_finished'}
+                if st and st.get('error'):
+                    end_payload['error'] = st['error']
+                yield 'event: end\ndata: ' + json.dumps(end_payload) + '\n\n'
+                return
+            if time.time() - idle_start > _SSE_IDLE_TIMEOUT:
+                # Idle timeout — the job may still be running (e.g. a
+                # long LLM call emits no events).  Carry the current
+                # status so the client can reconnect instead of
+                # treating this as completion.
+                yield ('event: end\ndata: ' + json.dumps({'status': status, 'reason': 'idle_timeout'}) + '\n\n')
+                return
+
+            time.sleep(0.2)  # poll interval
+
+    return generate()

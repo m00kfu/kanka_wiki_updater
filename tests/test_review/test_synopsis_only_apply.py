@@ -16,14 +16,14 @@ def _load_queue():
 class TestSynopsisOnlySkipsRelations:
     def test_synopsis_only_applies_synopsis_but_not_relations(self, app_with_queue):
         """approved_synopsis_only → update_entity_entry called, relation APIs untouched."""
-        from kanka_wiki_updater.review import web as rw
+        from kanka_wiki_updater.review.web import entity_index as ei
 
         mock_client = umock.MagicMock()
         mock_client.get_relations.return_value = []
 
         with (
-            umock.patch.object(rw, '_entity_index_cache', None),
-            umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            umock.patch.object(ei, '_entity_index_cache', None),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             umock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
@@ -53,14 +53,14 @@ class TestSynopsisOnlySkipsRelations:
 
     def test_approved_all_still_applies_relations(self, app_with_queue):
         """approved_all keeps the full-apply behaviour (relation create called)."""
-        from kanka_wiki_updater.review import web as rw
+        from kanka_wiki_updater.review.web import entity_index as ei
 
         mock_client = umock.MagicMock()
         mock_client.get_relations.return_value = []
 
         with (
-            umock.patch.object(rw, '_entity_index_cache', None),
-            umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            umock.patch.object(ei, '_entity_index_cache', None),
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             umock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=lambda c: {

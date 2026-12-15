@@ -28,12 +28,13 @@ def test_flag_captured_at_factory_time(monkeypatch, capsys):
 
 
 def test_every_former_debug_site_binds_the_shared_factory():
-    # The five modules that hand-rolled _debug must now bind the factory,
-    # so no module-private copy can drift again.
+    # The modules that hand-rolled _debug must now bind the factory,
+    # so no module-private copy can drift again.  The review.web site moved
+    # to sibling modules in the R-N4 split.
     from kanka_wiki_updater.core import entity_match, kanka_client
-    from kanka_wiki_updater.review import web as review_web
+    from kanka_wiki_updater.review.web import entity_index, routes_review
     from kanka_wiki_updater.sync import ingest_journal, sync_engine
 
-    for module in (entity_match, kanka_client, ingest_journal, sync_engine, review_web):
+    for module in (entity_match, kanka_client, ingest_journal, sync_engine, entity_index, routes_review):
         assert callable(module._debug)
         assert not hasattr(module, '_DEBUG')

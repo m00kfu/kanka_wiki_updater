@@ -151,7 +151,7 @@ def test_retry_thread_cancel_rolls_back_partial_proposals(state_db, app_with_que
     thread must delete the journal's pending proposals.
     """
     from kanka_wiki_updater.core import state
-    from kanka_wiki_updater.review import web as rw
+    from kanka_wiki_updater.review.web import deps as deps_mod
     from kanka_wiki_updater.sync import ingest_journal as ij
     from kanka_wiki_updater.sync import sync_orchestrator as so
 
@@ -192,8 +192,8 @@ def test_retry_thread_cancel_rolls_back_partial_proposals(state_db, app_with_que
         return result
 
     with (
-        umock.patch.object(rw, 'KankaClient', return_value=mock_client),
-        umock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value=dict(two_entity_index)),
+        umock.patch.object(deps_mod, 'KankaClient', return_value=mock_client),
+        umock.patch.object(ij, 'build_entity_index', return_value=dict(two_entity_index)),
         umock.patch.object(ij, 'find_mentioned_entities', return_value=[42, 99]),
         umock.patch.object(ij, 'propose_new_entities', return_value=[]),
         umock.patch.object(ij, 'build_synopsis_proposal', side_effect=propose_then_cancel),

@@ -17,9 +17,9 @@ from unittest import mock
 class TestSharedEntityIndexCache:
     def test_index_built_once_across_two_approvals(self, app_with_queue):
         """Two approvals (new_entity + update) trigger exactly one index build."""
-        import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.review.web import entity_index as ei
 
-        rw._invalidate_entity_index()
+        ei._invalidate_entity_index()
 
         mock_client = mock.MagicMock()
         mock_client.create_character.return_value = {'data': {'id': 1234, 'entity_id': 500}}
@@ -33,7 +33,7 @@ class TestSharedEntityIndexCache:
             return {42: {'name': 'Kael Ironfist', 'kind': 'character', 'local_id': 101}}
 
         with (
-            mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
+            mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             mock.patch(
                 'kanka_wiki_updater.core.entity_match.build_entity_index',
                 side_effect=fake_build,
@@ -50,7 +50,7 @@ class TestSharedEntityIndexCache:
         assert len(build_calls) == 1
 
         # The created entity was inserted into the shared cache.
-        index, name_map = rw._entity_index_cache[0], rw._entity_index_cache[1]
+        index, name_map = ei._entity_index_cache[0], ei._entity_index_cache[1]
         assert name_map.get('vexara the veiled') == 500
         assert index[500]['name'] == 'Vexara the Veiled'
 
@@ -60,18 +60,18 @@ class TestSharedEntityIndexCache:
 
     def test_invalidate_drops_cache(self, app_with_queue):
         """_invalidate_entity_index clears the module-level cache (revert hook)."""
-        import kanka_wiki_updater.review.web as rw
+        from kanka_wiki_updater.review.web import entity_index as ei
 
-        rw._invalidate_entity_index()
+        ei._invalidate_entity_index()
         mock_client = mock.MagicMock()
         with mock.patch(
             'kanka_wiki_updater.core.entity_match.build_entity_index',
             return_value={42: {'name': 'Kael Ironfist'}},
         ):
-            rw._shared_entity_index(mock_client)
-        assert rw._entity_index_cache is not None
-        rw._invalidate_entity_index()
-        assert rw._entity_index_cache is None
+            ei._shared_entity_index(mock_client)
+        assert ei._entity_index_cache is not None
+        ei._invalidate_entity_index()
+        assert ei._entity_index_cache is None
 
 
 # ── get_relations memoization (sync_engine layer) ─────────────────────────
