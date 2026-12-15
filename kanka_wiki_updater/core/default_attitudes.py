@@ -1,36 +1,18 @@
 """Default starting attitudes for new relations (guideline for LLM prompts).
 
-This module provides a static lookup table and a formatting function that
-produces human-readable guidance text. The output is injected into the LLM
+``DEFAULT_ATTITUDES`` is derived from :mod:`core.relation_vocabulary` (the
+single source of truth for relation-label metadata) — entries whose
+``default_attitude`` is set. Keys are canonical lowercase labels (e.g.
+``'member of'``).
+
+:func:`attitude_guidance_text` formats the table for inclusion in the LLM
 system prompt so it can choose an informed starting attitude when creating
 brand-new relations with no prior score in Kanka.
 """
 
-DEFAULT_ATTITUDES: dict[str, int] = {
-    # Nemesis-tier hostility
-    'nemesis': -80,
-    'captor_of': -80,
-    'mortal_enemy': -80,
-    # Rivalry-tier animosity
-    'rival': -30,
-    'opponent': -30,
-    'debtor': -30,
-    # Neutral / business
-    'business_partner': 0,
-    'employer': 0,
-    'member_of': 0,
-    # Acquaintance-tier goodwill
-    'acquaintance': 15,
-    'informant': 15,
-    # Ally-tier warmth
-    'ally': 50,
-    'friend': 50,
-    'sibling': 50,
-    # Devotion-tier deep bond
-    'devoted_follower': 85,
-    'spouse': 85,
-    'sworn_protector': 85,
-}
+from __future__ import annotations
+
+from kanka_wiki_updater.core.relation_vocabulary import DEFAULT_ATTITUDES
 
 
 def attitude_guidance_text() -> str:

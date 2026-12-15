@@ -17,175 +17,23 @@ from __future__ import annotations
 import difflib
 import logging
 
+from kanka_wiki_updater.core.relation_vocabulary import (
+    DEFAULT_RELATION_TYPES,
+    INVERSE_RELATIONS,
+    SYMMETRIC_RELATIONS,
+)
 from kanka_wiki_updater.sync.proposals import Proposal
+
+# Relation vocabulary tables (DEFAULT_RELATION_TYPES / INVERSE_RELATIONS /
+# SYMMETRIC_RELATIONS) are derived from core.relation_vocabulary — the single
+# source of truth — and re-exported here so existing importers and tests keep
+# working unchanged.
 
 logger = logging.getLogger(__name__)
 
 # SequenceMatcher ratio floor for suggest_similar's fuzzy matching — labels
 # scoring below this are not offered as suggestions.
 SUGGEST_FUZZY_RATIO = 0.6
-
-# ---------------------------------------------------------------------------
-# Default relation types — seeded on first run when no persistence exists
-# ---------------------------------------------------------------------------
-
-DEFAULT_RELATION_TYPES: frozenset[str] = frozenset(
-    {
-        # Symmetric / bidirectional
-        'ally',
-        'allies',
-        'enemy',
-        'enemies',
-        'rival',
-        'rivals',
-        'nemesis',
-        'nemesises',
-        'friend',
-        'friends',
-        'foe',
-        'foes',
-        'opponent',
-        'opponents',
-        'comrade',
-        'comrades',
-        'sibling',
-        'siblings',
-        'spouse',
-        'spouses',
-        'partner',
-        'partners',
-        'coworker',
-        'coworkers',
-        'teammate',
-        'teammates',
-        # Asymmetric / inverse pairs (both directions seeded)
-        'parent',
-        'child',
-        'mother',
-        'father',
-        'son',
-        'daughter',
-        'brother',
-        'sister',
-        'grandparent',
-        'grandchild',
-        'uncle',
-        'aunt',
-        'nephew',
-        'niece',
-        'master',
-        'servant',
-        'employer',
-        'employee',
-        'teacher',
-        'student',
-        'mentor',
-        'mentee',
-        'guardian',
-        'ward',
-        # Additional common types
-        'lover',
-        'fiancee',
-        'crush',
-        'ex',
-        'betrothed',
-        'betrayer',
-        'traitor',
-        'assassin',
-        'kidnapper',
-        'slayer',
-        'apprentice',
-        'patron',
-        'client',
-        'healer',
-        'bodyguard',
-        'spy',
-        'informant',
-        'member of',
-        'leader of',
-        'founder',
-        'lieutenant',
-        'subordinate',
-        'blood oath',
-        'familiar',
-        'cursed by',
-        'blessed by',
-        'owes favor',
-        'indebted to',
-        'rescued by',
-    }
-)
-
-# ---------------------------------------------------------------------------
-# Symmetric relations & inverse mapping (used by reciprocal generation)
-# ---------------------------------------------------------------------------
-
-# Relations that are naturally bidirectional with the same label.
-SYMMETRIC_RELATIONS = frozenset(
-    {
-        'ally',
-        'allies',
-        'enemy',
-        'enemies',
-        'rival',
-        'rivals',
-        'nemesis',
-        'nemesises',
-        'friend',
-        'friends',
-        'foe',
-        'foes',
-        'opponent',
-        'opponents',
-        'comrade',
-        'comrades',
-        'sibling',
-        'siblings',
-        'spouse',
-        'spouses',
-        'partner',
-        'partners',
-        'coworker',
-        'coworkers',
-        'teammate',
-        'teammates',
-    }
-)
-
-# Inverse mapping for asymmetric relation pairs.
-# Key = label from owner→target; value = inverse label for target→owner.
-INVERSE_RELATIONS: dict[str, str] = {
-    # Family
-    'parent': 'child',
-    'child': 'parent',
-    'mother': 'son',  # simplified — doesn't distinguish son/daughter
-    'father': 'son',
-    'son': 'father',
-    'daughter': 'father',  # or could be 'parent' for gender-neutral
-    'brother': 'sibling',
-    'sister': 'sibling',
-    'grandparent': 'grandchild',
-    'grandchild': 'grandparent',
-    'uncle': 'nephew/niece',
-    'aunt': 'nephew/niece',
-    'nephew': 'uncle/aunt',
-    'niece': 'uncle/aunt',
-    # Power/authority
-    'master': 'servant',
-    'servant': 'master',
-    'employer': 'employee',
-    'employee': 'employer',
-    'teacher': 'student',
-    'student': 'teacher',
-    'mentor': 'mentee',
-    'mentee': 'mentor',
-    'guardian': 'ward',
-    'ward': 'guardian',
-    'captain': 'crew member',
-    # Other
-    'debtor': 'creditor',
-    'creditor': 'debtor',
-}
 
 
 def is_symmetric_relation(label: str) -> bool:

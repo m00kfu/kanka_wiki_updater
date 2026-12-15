@@ -69,6 +69,7 @@ kanka_wiki_updater/
 │   ├── mentions.py         # Entity resolution: [entity:N] links + fuzzy name matching
 │   ├── progress.py         # In-memory progress tracker with Unicode bar
 │   ├── prompts.py          # System/user prompt templates for LLM calls
+│   ├── relation_vocabulary.py # Single source of truth for relation labels: attitudes, symmetric/inverse maps, seed set (all tables derive from here)
 │   ├── state.py            # SQLite state API: sync cursor, pending queue, applied-log, processed journals
 │   └── colors.py           # ANSI color helpers for CLI output
 ├── llm/                    # LLM provider abstraction
