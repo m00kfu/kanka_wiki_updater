@@ -61,6 +61,7 @@ def mock_queue(seed_queue):
     """Seed a temporary queue with mixed proposal types."""
     proposals = [
         {
+            'proposal_id': 'pid-0',
             'proposal_type': 'new_entity',
             'entity_name': 'Vexara the Veiled',
             'suggested_type': 'character',
@@ -69,6 +70,7 @@ def mock_queue(seed_queue):
             'status': 'pending',
         },
         {
+            'proposal_id': 'pid-1',
             'proposal_type': 'update',
             'entity_name': 'Kael Ironfist',
             'entity_kind': 'character',

@@ -8,8 +8,9 @@ Usage
 -----
     from kanka_wiki_updater.review.queue_manager import load_queue, save_queue, edit_proposal_text, ...
 
-All functions are pure (load/save excepted) and operate on a queue list
-returned by :func:`load_queue`.
+All functions are pure (load/save excepted) and operate on individual
+proposal dicts as returned by :func:`load_queue`; proposals are addressed by
+their stable ``proposal_id`` (see :func:`find_proposal`), never by position.
 """
 
 from kanka_wiki_updater.core import state
@@ -92,39 +93,41 @@ def get_tracker():
 # ---------------------------------------------------------------------------
 
 
-def edit_proposal_text(queue, index, text, proposal_type):
-    """Update the draft or proposed entry text for a queue entry.
+def find_proposal(queue, proposal_id):
+    """Return the proposal dict with this stable ``proposal_id``, or ``None``.
 
-    Parameters
-    ----------
-    queue : list[dict]
-        The current in-memory queue (mutated in-place).
-    index : int
-        Position of the target proposal.
-    text : str
-        The new text to store.
-    proposal_type : str
-        ``'new_entity'`` → sets ``draft_entry``; anything else →
-        sets ``proposed_entry``.
-
-    Raises
-    ------
-    IndexError
-        If *index* is out of range (same as bare dict access).
+    The single lookup path for ID-addressed mutations; garbage or unknown IDs
+    simply don't match, so callers can 404 on ``None``.
     """
-    if proposal_type == PROPOSAL_TYPE_NEW_ENTITY:
-        queue[index]['draft_entry'] = text
-    else:
-        queue[index]['proposed_entry'] = text
+    for p in queue:
+        if p.get('proposal_id') == proposal_id:
+            return p
+    return None
 
 
-def update_status(queue, index, status_value):
-    """Update the status field of a queue entry.
+def edit_proposal_text(proposal, text):
+    """Update the draft or proposed entry text for a proposal (in place).
 
     Parameters
     ----------
-    queue : list[dict]
-    index : int
+    proposal : dict
+        The proposal to mutate.
+    text : str
+        The new text to store.  ``proposal['proposal_type'] == 'new_entity'``
+        → sets ``draft_entry``; anything else → sets ``proposed_entry``.
+    """
+    if proposal.get('proposal_type') == PROPOSAL_TYPE_NEW_ENTITY:
+        proposal['draft_entry'] = text
+    else:
+        proposal['proposed_entry'] = text
+
+
+def update_status(proposal, status_value):
+    """Update the status field of a proposal (in place).
+
+    Parameters
+    ----------
+    proposal : dict
     status_value : str
         One of ``'approved_all'``, ``'approved_synopsis_only'``, or
         ``'rejected'``.  The first two map to the stored value ``'applied'``;
@@ -140,8 +143,8 @@ def update_status(queue, index, status_value):
     if status_value not in valid:
         return None
 
-    queue[index]['status'] = PROPOSAL_STATUS_APPLIED if status_value != 'rejected' else PROPOSAL_STATUS_REJECTED
-    return queue[index]['status']
+    proposal['status'] = PROPOSAL_STATUS_APPLIED if status_value != 'rejected' else PROPOSAL_STATUS_REJECTED
+    return proposal['status']
 
 
 # ---------------------------------------------------------------------------
@@ -149,13 +152,13 @@ def update_status(queue, index, status_value):
 # ---------------------------------------------------------------------------
 
 
-def add_relation_change(queue, index, action, target_name, relation='', attitude='', reason='', owner_name=''):
+def add_relation_change(proposal, action, target_name, relation='', attitude='', reason='', owner_name=''):
     """Add a new relation change to the proposal's ``relation_changes`` list.
 
     Parameters
     ----------
-    queue : list[dict]
-    index : int
+    proposal : dict
+        The proposal to mutate (in place).
     action : str
         One of ``'create'``, ``'update'``, or ``'delete'``.
     target_name : str
@@ -175,8 +178,8 @@ def add_relation_change(queue, index, action, target_name, relation='', attitude
     dict
         The newly-created relation-change dict (for inspection by callers).
     """
-    if 'relation_changes' not in queue[index]:
-        queue[index]['relation_changes'] = []
+    if 'relation_changes' not in proposal:
+        proposal['relation_changes'] = []
     entry = {
         'action': action,
         'target_name': target_name,
@@ -185,19 +188,19 @@ def add_relation_change(queue, index, action, target_name, relation='', attitude
         'reason': reason,
         'owner_name': owner_name,
     }
-    queue[index]['relation_changes'].append(entry)
+    proposal['relation_changes'].append(entry)
     return entry
 
 
-def delete_relation_change(queue, index, target_name):
-    """Remove a relation change by *target_name* from the proposal.
+def delete_relation_change(proposal, target_name):
+    """Remove a relation change by *target_name* from the proposal (in place).
 
     Returns
     -------
     bool
         ``True`` if a matching entry was found and removed; ``False`` otherwise.
     """
-    rels = queue[index].get('relation_changes', [])
+    rels = proposal.get('relation_changes', [])
     for i, rc in enumerate(rels):
         if rc.get('target_name') == target_name:
             rels.pop(i)
@@ -205,13 +208,13 @@ def delete_relation_change(queue, index, target_name):
     return False
 
 
-def update_relation_change(queue, index, target_name, **fields):
+def update_relation_change(proposal, target_name, **fields):
     """Update fields on an existing relation change identified by *target_name*.
 
     Parameters
     ----------
-    queue : list[dict]
-    index : int
+    proposal : dict
+        The proposal to mutate (in place).
     target_name : str
         The name of the entity whose relation entry to update.
     **fields
@@ -226,7 +229,7 @@ def update_relation_change(queue, index, target_name, **fields):
         The updated relation-change dict, or ``None`` if no matching entry was
         found.
     """
-    rels = queue[index].get('relation_changes', [])
+    rels = proposal.get('relation_changes', [])
     for rc in rels:
         if rc.get('target_name') == target_name:
             rc.update(fields)

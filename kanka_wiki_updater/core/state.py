@@ -12,6 +12,7 @@ import datetime as _dt
 import json
 import sqlite3
 import time
+import uuid
 
 from kanka_wiki_updater.sync.sync_events import PROPOSAL_STATUS_PENDING
 
@@ -67,6 +68,11 @@ def load_queue():
     """Return the full wrapped object::
 
     { 'proposals': [...], '_tree_state': {...} }
+
+    Every proposal carries a stable ``proposal_id`` (random 32-char hex, used
+    by the review web API to address proposals without positional indices).
+    Rows written before the ID mechanism existed get one backfilled here and
+    persisted immediately, so the generated IDs survive across later loads.
     """
     with db.connect() as conn:
         rows = conn.execute('SELECT payload FROM proposals ORDER BY id').fetchall()
@@ -74,6 +80,18 @@ def load_queue():
 
         row = conn.execute('SELECT state FROM tree_state WHERE id = 1').fetchone()
         ts = json.loads(row['state']) if row and row['state'] else _default_tree_state()
+
+    added = False
+    for p in proposals:
+        if not p.get('proposal_id'):
+            p['proposal_id'] = uuid.uuid4().hex
+            added = True
+
+    if added:
+        # Migrate-once: persist the backfilled IDs right away so subsequent
+        # loads return the same IDs.  One extra write after an upgrade, never
+        # again (fresh writes always carry IDs).
+        save_queue({'proposals': proposals, '_tree_state': ts})
 
     return {'proposals': proposals, '_tree_state': ts}
 

@@ -70,7 +70,7 @@ class TestApiProposals:
 
 class TestApiProposalStatus:
     def test_update_status_approved_all(self, app_with_queue):
-        """POST /api/proposals/1/status with status=approved_all sets applied."""
+        """POST /api/proposals/pid-1/status with status=approved_all sets applied."""
         import types
         from unittest import mock
 
@@ -91,7 +91,7 @@ class TestApiProposalStatus:
             ),
         ):
             resp = app_with_queue.post(
-                '/api/proposals/1/status',
+                '/api/proposals/pid-1/status',
                 json={'status': 'approved_all'},
             )
         assert resp.status_code == 200
@@ -99,27 +99,29 @@ class TestApiProposalStatus:
         assert data['proposal']['status'] == 'applied'
 
     def test_update_status_rejected(self, app_with_queue):
-        """POST /api/proposals/1/status with status=rejected."""
+        """POST /api/proposals/pid-1/status with status=rejected."""
         resp = app_with_queue.post(
-            '/api/proposals/1/status',
+            '/api/proposals/pid-1/status',
             json={'status': 'rejected'},
         )
         assert resp.status_code == 200
         data = resp.get_json()
         assert data['proposal']['status'] == 'rejected'
 
-    def test_update_status_invalid_index(self, app_with_queue):
-        """POST /api/proposals/99/status returns 404."""
+    def test_update_status_unknown_id(self, app_with_queue):
+        """POST /api/proposals/nope/status returns 404 (unknown IDs never match;
+        the old negative-index bug — /-1/ mutating the last proposal — is gone
+        because routes no longer parse integers)."""
         resp = app_with_queue.post(
-            '/api/proposals/99/status',
+            '/api/proposals/nope/status',
             json={'status': 'approved_all'},
         )
         assert resp.status_code == 404
 
     def test_update_status_invalid_value(self, app_with_queue):
-        """POST /api/proposals/1/status with bad status returns 400."""
+        """POST /api/proposals/pid-1/status with bad status returns 400."""
         resp = app_with_queue.post(
-            '/api/proposals/1/status',
+            '/api/proposals/pid-1/status',
             json={'status': 'banana'},
         )
         assert resp.status_code == 400
@@ -136,6 +138,7 @@ class TestApiProposalStatus:
         from kanka_wiki_updater.core import state
 
         stub = {
+            'proposal_id': 'pid-0',
             'proposal_type': 'update',
             'entity_name': 'Kael Ironfist',
             'entity_kind': 'character',
@@ -152,7 +155,7 @@ class TestApiProposalStatus:
 
         mock_client = mock.MagicMock()
         with mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
-            resp = app_with_queue.post('/api/proposals/0/status', json={'status': 'approved_all'})
+            resp = app_with_queue.post('/api/proposals/pid-0/status', json={'status': 'approved_all'})
 
         assert resp.status_code == 409
         data = resp.get_json()
@@ -169,6 +172,7 @@ class TestApiProposalStatus:
         from kanka_wiki_updater.core import state
 
         stub = {
+            'proposal_id': 'pid-0',
             'proposal_type': 'update',
             'entity_name': 'Kael Ironfist',
             'entity_kind': 'character',
@@ -185,7 +189,7 @@ class TestApiProposalStatus:
 
         mock_client = mock.MagicMock()
         with mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
-            resp = app_with_queue.post('/api/proposals/0/status', json={'status': 'approved_synopsis_only'})
+            resp = app_with_queue.post('/api/proposals/pid-0/status', json={'status': 'approved_synopsis_only'})
 
         assert resp.status_code == 409
         mock_client.update_entity_entry.assert_not_called()
@@ -203,6 +207,7 @@ class TestApiProposalStatus:
         from kanka_wiki_updater.core import state
 
         proposal = {
+            'proposal_id': 'pid-0',
             'proposal_type': 'new_entity',
             'entity_name': 'Newcomer',
             'suggested_type': 'character',
@@ -226,7 +231,7 @@ class TestApiProposalStatus:
                 side_effect=lambda c: {},
             ),
         ):
-            resp = app_with_queue.post('/api/proposals/0/status', json={'status': 'approved_all'})
+            resp = app_with_queue.post('/api/proposals/pid-0/status', json={'status': 'approved_all'})
 
         assert resp.status_code == 200
         data = resp.get_json()
@@ -256,7 +261,7 @@ class TestApiProposalStatus:
             ),
         ):
             app_with_queue.post(
-                '/api/proposals/1/status',
+                '/api/proposals/pid-1/status',
                 json={'status': 'approved_all'},
             )
         # review_web\'s _load_queue was extracted to queue_manager
@@ -266,9 +271,9 @@ class TestApiProposalStatus:
 
 class TestApiProposalEdit:
     def test_edit_update_synopsis(self, app_with_queue):
-        """POST /api/proposals/1/edit with new entry text."""
+        """POST /api/proposals/pid-1/edit with new entry text."""
         resp = app_with_queue.post(
-            '/api/proposals/1/edit',
+            '/api/proposals/pid-1/edit',
             json={'entry': '<p>Completely rewritten synopsis.</p>'},
         )
         assert resp.status_code == 200
@@ -276,19 +281,19 @@ class TestApiProposalEdit:
         assert data['proposal']['proposed_entry'] == '<p>Completely rewritten synopsis.</p>'
 
     def test_edit_new_entity_draft(self, app_with_queue):
-        """POST /api/proposals/0/edit for a new entity changes draft_entry."""
+        """POST /api/proposals/pid-0/edit for a new entity changes draft_entry."""
         resp = app_with_queue.post(
-            '/api/proposals/0/edit',
+            '/api/proposals/pid-0/edit',
             json={'entry': 'A powerful necromancer from the dark lands.'},
         )
         assert resp.status_code == 200
         data = resp.get_json()
         assert data['proposal']['draft_entry'] == 'A powerful necromancer from the dark lands.'
 
-    def test_edit_invalid_index(self, app_with_queue):
-        """POST /api/proposals/99/edit returns 404."""
+    def test_edit_unknown_id_returns_404(self, app_with_queue):
+        """POST /api/proposals/nope/edit returns 404."""
         resp = app_with_queue.post(
-            '/api/proposals/99/edit',
+            '/api/proposals/nope/edit',
             json={'entry': 'test'},
         )
         assert resp.status_code == 404
@@ -307,7 +312,7 @@ class TestApiProposalEdit:
         state.save_queue(queue)
 
         resp = app_with_queue.post(
-            '/api/proposals/1/edit',
+            '/api/proposals/pid-1/edit',
             json={'entry': '<p>Hand-written synopsis.</p>'},
         )
         assert resp.status_code == 200
@@ -325,7 +330,7 @@ class TestApiProposalEdit:
         state.save_queue(queue)
 
         resp = app_with_queue.post(
-            '/api/proposals/1/edit',
+            '/api/proposals/pid-1/edit',
             json={'entry': '   '},
         )
         assert resp.status_code == 200
@@ -335,9 +340,9 @@ class TestApiProposalEdit:
 
 class TestApiRelations:
     def test_add_relation(self, app_with_queue):
-        """POST /api/proposals/1/relation with action=create."""
+        """POST /api/proposals/pid-1/relation with action=create."""
         resp = app_with_queue.post(
-            '/api/proposals/1/relation',
+            '/api/proposals/pid-1/relation',
             json={
                 'action': 'create',
                 'relation': 'enemy',
@@ -352,9 +357,9 @@ class TestApiRelations:
         assert len(data['proposal']['relation_changes']) == 2
 
     def test_delete_relation(self, app_with_queue):
-        """POST /api/proposals/1/relation with action=delete and target."""
+        """POST /api/proposals/pid-1/relation with action=delete and target."""
         resp = app_with_queue.post(
-            '/api/proposals/1/relation',
+            '/api/proposals/pid-1/relation',
             json={
                 'action': 'delete',
                 'target_name': 'Vexara the Veiled',
@@ -366,9 +371,9 @@ class TestApiRelations:
         assert len(data['proposal']['relation_changes']) == 0
 
     def test_update_relation(self, app_with_queue):
-        """POST /api/proposals/1/relation with action=update and target."""
+        """POST /api/proposals/pid-1/relation with action=update and target."""
         resp = app_with_queue.post(
-            '/api/proposals/1/relation',
+            '/api/proposals/pid-1/relation',
             json={
                 'action': 'update',
                 'target_name': 'Vexara the Veiled',
@@ -388,7 +393,7 @@ class TestApiRelations:
     def test_delete_nonexistent_relation(self, app_with_queue):
         """Deleting a relation that doesn't exist returns 404."""
         resp = app_with_queue.post(
-            '/api/proposals/1/relation',
+            '/api/proposals/pid-1/relation',
             json={
                 'action': 'delete',
                 'target_name': 'Nonexistent Person',
@@ -838,10 +843,10 @@ class TestNewlineEscaping:
 
 
 class TestApiProposalSync:
-    """Tests for the /api/proposals/<index>/sync endpoint."""
+    """Tests for the /api/proposals/<proposal_id>/sync endpoint."""
 
     def test_sync_endpoint_exists(self, app_with_queue):
-        """POST /api/proposals/0/sync returns a JSON response (may fail without Kanka)."""
+        """POST /api/proposals/pid-0/sync returns a JSON response (may fail without Kanka)."""
         import unittest.mock as mock
 
         # Mock KankaClient to avoid needing real API credentials
@@ -853,7 +858,7 @@ class TestApiProposalSync:
             mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             mock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value={}),
         ):
-            resp = app_with_queue.post('/api/proposals/0/sync')
+            resp = app_with_queue.post('/api/proposals/pid-0/sync')
             assert resp.status_code == 200
             data = resp.get_json()
             assert 'ok' in data
@@ -871,7 +876,7 @@ class TestApiProposalSync:
             mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client),
             mock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value={}),
         ):
-            data = app_with_queue.post('/api/proposals/0/sync').get_json()
+            data = app_with_queue.post('/api/proposals/pid-0/sync').get_json()
             assert data['ok'] is True
             mock_client.create_character.assert_called_once()
 
@@ -892,14 +897,14 @@ class TestApiProposalSync:
                 },
             ),
         ):
-            resp = app_with_queue.post('/api/proposals/1/sync')
+            resp = app_with_queue.post('/api/proposals/pid-1/sync')
             data = resp.get_json()
             assert data['ok'] is True
             mock_client.update_entity_entry.assert_called_once()
 
-    def test_sync_invalid_index_returns_404(self, app_with_queue):
-        """POST /api/proposals/99/sync returns 404."""
-        resp = app_with_queue.post('/api/proposals/99/sync')
+    def test_sync_unknown_id_returns_404(self, app_with_queue):
+        """POST /api/proposals/nope/sync returns 404."""
+        resp = app_with_queue.post('/api/proposals/nope/sync')
         assert resp.status_code == 404
 
     def test_sync_failure_returns_error(self, app_with_queue):
@@ -910,7 +915,7 @@ class TestApiProposalSync:
         mock_client.create_character.side_effect = Exception('API is down')
 
         with mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
-            resp = app_with_queue.post('/api/proposals/0/sync')
+            resp = app_with_queue.post('/api/proposals/pid-0/sync')
             data = resp.get_json()
             assert data['ok'] is False
 
@@ -931,7 +936,7 @@ class TestStatusWithSync:
             mock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value={}),
         ):
             resp = app_with_queue.post(
-                '/api/proposals/0/status',
+                '/api/proposals/pid-0/status',
                 json={'status': 'approved_all'},
             )
             assert resp.status_code == 200
@@ -950,7 +955,7 @@ class TestStatusWithSync:
 
         with mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
             resp = app_with_queue.post(
-                '/api/proposals/0/status',
+                '/api/proposals/pid-0/status',
                 json={'status': 'approved_all'},
             )
             assert resp.status_code == 409
@@ -966,7 +971,7 @@ class TestStatusWithSync:
 
         with mock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
             resp = app_with_queue.post(
-                '/api/proposals/0/status',
+                '/api/proposals/pid-0/status',
                 json={'status': 'rejected'},
             )
             assert resp.status_code == 200
@@ -990,7 +995,7 @@ class TestStatusWithSync:
             ),
         ):
             resp = app_with_queue.post(
-                '/api/proposals/1/status',
+                '/api/proposals/pid-1/status',
                 json={'status': 'approved_all'},
             )
             assert resp.status_code == 200
@@ -1014,7 +1019,7 @@ class TestStatusWithSync:
             ),
         ):
             resp = app_with_queue.post(
-                '/api/proposals/1/status',
+                '/api/proposals/pid-1/status',
                 json={'status': 'approved_synopsis_only'},
             )
             assert resp.status_code == 200
@@ -1046,7 +1051,7 @@ class TestLogAppliedBatch:
             ) as mock_log,
         ):
             resp = app_with_queue.post(
-                '/api/proposals/1/status',
+                '/api/proposals/pid-1/status',
                 json={'status': 'approved_all'},
             )
 
@@ -1068,7 +1073,7 @@ class TestLogAppliedBatch:
             ) as mock_log,
         ):
             resp = app_with_queue.post(
-                '/api/proposals/0/status',
+                '/api/proposals/pid-0/status',
                 json={'status': 'rejected'},
             )
 
@@ -1077,7 +1082,7 @@ class TestLogAppliedBatch:
 
 
 class TestApiProposalRegenerate:
-    """Tests for the /api/proposals/<index>/regenerate endpoint."""
+    """Tests for the /api/proposals/<proposal_id>/regenerate endpoint."""
 
     def test_regenerate_clears_llm_error_flag(self, app_with_queue):
         """Successful regeneration pops the stale _llm_error flag.
@@ -1121,7 +1126,7 @@ class TestApiProposalRegenerate:
                 'change_summary': 'Updated.',
                 'relation_changes': [],
             }
-            resp = app_with_queue.post('/api/proposals/1/regenerate')
+            resp = app_with_queue.post('/api/proposals/pid-1/regenerate')
 
         assert resp.status_code == 200
         data = resp.get_json()
@@ -1131,14 +1136,14 @@ class TestApiProposalRegenerate:
 
     def test_regenerate_new_entity_missing_journal_id_returns_400(self, app_with_queue):
         """Regenerating a new_entity proposal without _journal_id returns 400."""
-        resp = app_with_queue.post('/api/proposals/0/regenerate')
+        resp = app_with_queue.post('/api/proposals/pid-0/regenerate')
         assert resp.status_code == 400
         data = resp.get_json()
         assert 'ok' not in data or not data['ok']
 
-    def test_regenerate_invalid_index_returns_404(self, app_with_queue):
-        """POST /api/proposals/99/regenerate returns 404."""
-        resp = app_with_queue.post('/api/proposals/99/regenerate')
+    def test_regenerate_unknown_id_returns_404(self, app_with_queue):
+        """POST /api/proposals/nope/regenerate returns 404."""
+        resp = app_with_queue.post('/api/proposals/nope/regenerate')
         assert resp.status_code == 404
 
     def test_regenerate_missing_journal_id_returns_400(self, app_with_queue):
@@ -1155,7 +1160,7 @@ class TestApiProposalRegenerate:
                 side_effect=lambda c: {42: {'name': 'Kael Ironfist'}},
             ),
         ):
-            app_with_queue.post('/api/proposals/1/status', json={'status': 'rejected'})
+            app_with_queue.post('/api/proposals/pid-1/status', json={'status': 'rejected'})
 
         # review_web's _load_queue was extracted to queue_manager
         queue = _load_queue_from_file()
@@ -1175,7 +1180,7 @@ class TestApiProposalRegenerate:
         mock_client.get_journal.return_value = None
 
         with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
-            resp = app_with_queue.post('/api/proposals/1/regenerate')
+            resp = app_with_queue.post('/api/proposals/pid-1/regenerate')
         assert resp.status_code == 400
 
     def test_regenerate_identical_output_returns_409(self, app_with_queue):
@@ -1217,7 +1222,7 @@ class TestApiProposalRegenerate:
                 'change_summary': '',
                 'relation_changes': [],
             }
-            resp = app_with_queue.post('/api/proposals/1/regenerate')
+            resp = app_with_queue.post('/api/proposals/pid-1/regenerate')
 
         assert resp.status_code == 409
 
@@ -1258,7 +1263,7 @@ class TestApiProposalRegenerate:
                 'change_summary': '',
                 'relation_changes': [],
             }
-            resp = app_with_queue.post('/api/proposals/1/regenerate?force=1')
+            resp = app_with_queue.post('/api/proposals/pid-1/regenerate?force=1')
 
         assert resp.status_code == 200
         data = resp.get_json()
@@ -1303,7 +1308,7 @@ class TestApiProposalRegenerate:
                 'change_summary': 'Updated.',
                 'relation_changes': [],
             }
-            resp = app_with_queue.post('/api/proposals/1/regenerate')
+            resp = app_with_queue.post('/api/proposals/pid-1/regenerate')
 
         assert resp.status_code == 200
         data = resp.get_json()
@@ -1352,7 +1357,7 @@ class TestApiProposalRegenerate:
                 '_is_new_info': True,
                 'relation_changes': [],
             }
-            resp = app_with_queue.post('/api/proposals/1/regenerate')
+            resp = app_with_queue.post('/api/proposals/pid-1/regenerate')
 
         assert resp.status_code == 200
         data = resp.get_json()
@@ -1404,7 +1409,7 @@ class TestApiProposalRegenerate:
                 '_is_new_info': True,
                 'relation_changes': [],
             }
-            resp = app_with_queue.post('/api/proposals/1/regenerate')
+            resp = app_with_queue.post('/api/proposals/pid-1/regenerate')
 
         assert resp.status_code == 200
         data = resp.get_json()
@@ -1458,7 +1463,7 @@ class TestApiProposalRegenerate:
             import requests
 
             mock_chat.side_effect = requests.exceptions.ConnectionError('Connection refused')
-            resp = app_with_queue.post('/api/proposals/1/regenerate')
+            resp = app_with_queue.post('/api/proposals/pid-1/regenerate')
 
         assert resp.status_code == 500
         data = resp.get_json()
@@ -1484,7 +1489,7 @@ class TestRegenerateApiErrors:
         mock_client.get_journal.side_effect = Exception('Connection refused')
 
         with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
-            resp = app_with_queue.post('/api/proposals/1/regenerate?force=1')
+            resp = app_with_queue.post('/api/proposals/pid-1/regenerate?force=1')
 
         assert resp.status_code == 400
         data = resp.get_json()
@@ -1509,7 +1514,7 @@ class TestRegenerateApiErrors:
         mock_client.get_journal.return_value = None
 
         with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
-            resp = app_with_queue.post('/api/proposals/1/regenerate?force=1')
+            resp = app_with_queue.post('/api/proposals/pid-1/regenerate?force=1')
 
         assert resp.status_code == 400
         data = resp.get_json()
@@ -1533,7 +1538,7 @@ class TestRegenerateApiErrors:
         mock_client.fetch_by_kind.side_effect = Exception('Not found')
 
         with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
-            resp = app_with_queue.post('/api/proposals/1/regenerate?force=1')
+            resp = app_with_queue.post('/api/proposals/pid-1/regenerate?force=1')
 
         assert resp.status_code == 400
         data = resp.get_json()
@@ -1859,6 +1864,7 @@ class TestAppliedBatchLogging:
         seed_queue(
             [
                 {
+                    'proposal_id': 'seed-0',
                     'proposal_type': 'new_entity',
                     'entity_name': 'New Guy',
                     'suggested_type': 'character',
@@ -1875,7 +1881,7 @@ class TestAppliedBatchLogging:
             'data': {'id': 77, 'entity_id': 999, 'name': 'New Guy', 'entry': ''},
         }
         with umock.patch('kanka_wiki_updater.review.web.KankaClient', return_value=mock_client):
-            resp = app_with_queue.post('/api/proposals/0/status', json={'status': 'approved_all'})
+            resp = app_with_queue.post('/api/proposals/seed-0/status', json={'status': 'approved_all'})
         assert resp.status_code == 200
 
         batch = state_mod.get_last_applied_batch()
@@ -1893,6 +1899,7 @@ class TestAppliedBatchLogging:
         seed_queue(
             [
                 {
+                    'proposal_id': 'seed-0',
                     'proposal_type': 'update',
                     'entity_name': 'Alice',
                     'entity_kind': 'character',
@@ -1924,20 +1931,21 @@ class TestAppliedBatchLogging:
             umock.patch('kanka_wiki_updater.review.web.KankaClient'),
             umock.patch('kanka_wiki_updater.sync.sync_engine.apply_proposal', side_effect=fake_apply),
         ):
-            resp = app_with_queue.post('/api/proposals/0/status', json={'status': 'approved_all'})
+            resp = app_with_queue.post('/api/proposals/seed-0/status', json={'status': 'approved_all'})
         assert resp.status_code == 200
 
         batch = state_mod.get_last_applied_batch()
         assert batch['entries'][0]['relation_results'][0]['target_id'] == 202
 
     def test_sync_proposal_logs_batch(self, app_with_queue, seed_queue):
-        """POST /api/proposals/<i>/sync records an applied batch on success
+        """POST /api/proposals/<proposal_id>/sync records an applied batch on success
         (it used to apply changes without any batch record)."""
         from kanka_wiki_updater.core import state as state_mod
 
         seed_queue(
             [
                 {
+                    'proposal_id': 'seed-0',
                     'proposal_type': 'update',
                     'entity_name': 'Alice',
                     'entity_kind': 'character',
@@ -1960,7 +1968,7 @@ class TestAppliedBatchLogging:
                 return_value={'ok': True, 'message': 'ok', 'warnings': []},
             ),
         ):
-            resp = app_with_queue.post('/api/proposals/0/sync')
+            resp = app_with_queue.post('/api/proposals/seed-0/sync')
         assert resp.status_code == 200
         assert state_mod.get_last_applied_batch() is not None
 
@@ -1970,6 +1978,7 @@ class TestAppliedBatchLogging:
         seed_queue(
             [
                 {
+                    'proposal_id': 'seed-0',
                     'proposal_type': 'update',
                     'entity_name': 'Alice',
                     'entity_kind': 'character',
@@ -1992,7 +2001,7 @@ class TestAppliedBatchLogging:
                 return_value={'ok': False, 'message': 'boom', 'warnings': []},
             ),
         ):
-            resp = app_with_queue.post('/api/proposals/0/sync')
+            resp = app_with_queue.post('/api/proposals/seed-0/sync')
         assert resp.status_code == 200
         assert state_mod.get_last_applied_batch() is None
 
@@ -2317,3 +2326,73 @@ class TestSyncEntityResults:
         assert resp.get_json()['status'] == 'queued'
         # Resolved via the index fallback (local id 7).
         assert mock_build.call_args.args[0] == 7
+
+
+# ── Proposal-ID addressing (R-N1) ─────────────────────────────────────────
+
+
+class TestProposalIdAddressing:
+    """Proposals are addressed by stable ``proposal_id``, never by position.
+
+    Regression cover for the negative-index bug: routes used to take
+    ``<int:index>`` and guard only the upper bound, so ``/-1/`` silently
+    mutated the *last* proposal.
+    """
+
+    def test_relation_unknown_proposal_404(self, app_with_queue):
+        resp = app_with_queue.post('/api/proposals/nope/relation', json={'action': 'create', 'target_name': 'X'})
+        assert resp.status_code == 404
+
+    def test_negative_index_status_404(self, app_with_queue):
+        """/-1/status must 404 and leave the whole queue untouched."""
+        resp = app_with_queue.post('/api/proposals/-1/status', json={'status': 'rejected'})
+        assert resp.status_code == 404
+        proposals = app_with_queue.get('/api/proposals').get_json()
+        assert all(p['status'] == 'pending' for p in proposals)
+
+    def test_negative_index_edit_404(self, app_with_queue):
+        resp = app_with_queue.post('/api/proposals/-1/edit', json={'entry': '<p>pwned</p>'})
+        assert resp.status_code == 404
+
+    def test_legacy_proposal_gets_generated_id_and_is_actionable(self, app_with_queue):
+        """A queue row seeded without proposal_id (legacy DB shape) gets one
+        generated on first read, persisted, stable across GETs, and the
+        proposal is actionable by that ID."""
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.save_queue(
+            [
+                {
+                    'proposal_type': 'update',
+                    'entity_name': 'Legacy Guy',
+                    'entity_kind': 'character',
+                    'entity_id': 7,
+                    'entity_local_id': 7,
+                    'proposed_entry': '<p>New.</p>',
+                    'previous_entry': '<p>Old.</p>',
+                    'source_journal': 'Session 1',
+                    '_journal_id': 1,
+                    'relation_changes': [],
+                    'status': 'pending',
+                },
+            ]
+        )
+
+        first = app_with_queue.get('/api/proposals').get_json()
+        pid = first[0]['proposal_id']
+        assert isinstance(pid, str) and len(pid) == 32
+        # Stable across reloads (persisted, not regenerated).
+        second = app_with_queue.get('/api/proposals').get_json()
+        assert second[0]['proposal_id'] == pid
+
+        # Actionable by the generated ID (reject needs no Kanka mocks).
+        resp = app_with_queue.post(f'/api/proposals/{pid}/status', json={'status': 'rejected'})
+        assert resp.status_code == 200
+        assert resp.get_json()['proposal']['status'] == 'rejected'
+
+    def test_reject_one_leaves_other_ids_unchanged(self, app_with_queue):
+        before = {p['entity_name']: p['proposal_id'] for p in app_with_queue.get('/api/proposals').get_json()}
+        resp = app_with_queue.post('/api/proposals/pid-0/status', json={'status': 'rejected'})
+        assert resp.status_code == 200
+        after = {p['entity_name']: p['proposal_id'] for p in app_with_queue.get('/api/proposals').get_json()}
+        assert before == after

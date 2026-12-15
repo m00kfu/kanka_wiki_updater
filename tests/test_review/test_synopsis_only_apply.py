@@ -31,7 +31,7 @@ class TestSynopsisOnlySkipsRelations:
         ):
             # Queue index 1 (seeded by mock_queue) is the 'Kael Ironfist' update
             # proposal carrying one relation_change (create ally -> Vexara).
-            resp = app_with_queue.post('/api/proposals/1/status', json={'status': 'approved_synopsis_only'})
+            resp = app_with_queue.post('/api/proposals/pid-1/status', json={'status': 'approved_synopsis_only'})
 
         assert resp.status_code == 200
         data = resp.get_json()
@@ -69,7 +69,7 @@ class TestSynopsisOnlySkipsRelations:
                 },
             ),
         ):
-            resp = app_with_queue.post('/api/proposals/1/status', json={'status': 'approved_all'})
+            resp = app_with_queue.post('/api/proposals/pid-1/status', json={'status': 'approved_all'})
 
         assert resp.status_code == 200
         mock_client.update_entity_entry.assert_called_once()

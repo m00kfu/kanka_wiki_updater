@@ -49,13 +49,28 @@ def test_get_last_applied_batch_none(state_db):
 
 def test_save_and_load_queue_roundtrip(state_db):
     items = [
-        {'proposal_type': 'update', 'entity_name': 'Alice'},
-        {'proposal_type': 'new_entity', 'entity_name': 'Bob'},
+        {'proposal_id': 'a1', 'proposal_type': 'update', 'entity_name': 'Alice'},
+        {'proposal_id': 'b2', 'proposal_type': 'new_entity', 'entity_name': 'Bob'},
     ]
     state.save_queue(items)
     result = state.load_queue()
     assert isinstance(result, dict)
     assert result['proposals'] == items
+
+
+def test_load_queue_backfills_missing_proposal_ids(state_db):
+    """Legacy rows without proposal_id get one generated, persisted, and
+    stable across subsequent loads (migrate-on-first-read)."""
+    state.save_queue([{'proposal_type': 'update', 'entity_name': 'Alice'}])
+    result = state.load_queue()
+    pid = result['proposals'][0]['proposal_id']
+    assert isinstance(pid, str) and len(pid) == 32
+    # Persisted: a second load returns the same ID (no regeneration).
+    result2 = state.load_queue()
+    assert result2['proposals'][0]['proposal_id'] == pid
+    # Existing IDs are never overwritten.
+    state.save_queue([{'proposal_id': 'keep-me', 'entity_name': 'Bob'}])
+    assert state.load_queue()['proposals'][0]['proposal_id'] == 'keep-me'
 
 
 def test_save_queue_wraps_plain_list_preserving_tree_state(state_db):
@@ -67,20 +82,20 @@ def test_save_queue_wraps_plain_list_preserving_tree_state(state_db):
     state.save_queue(wrapped)
 
     # Now write a plain list — tree_state should be preserved
-    state.save_queue([{'id': 2}])
+    state.save_queue([{'id': 2, 'proposal_id': 'p2'}])
     result = state.load_queue()
-    assert result['proposals'] == [{'id': 2}]
+    assert result['proposals'] == [{'id': 2, 'proposal_id': 'p2'}]
     assert 'per_tab' in result['_tree_state']
 
 
 def test_save_queue_accepts_wrapped_format(state_db):
     wrapped = {
-        'proposals': [{'a': 1}],
+        'proposals': [{'a': 1, 'proposal_id': 'p1'}],
         '_tree_state': {'per_tab': {'new': {'expanded': [], 'selected_id': None}, 'reviewed': {}, 'sync': {}}},
     }
     state.save_queue(wrapped)
     result = state.load_queue()
-    assert result['proposals'] == [{'a': 1}]
+    assert result['proposals'] == [{'a': 1, 'proposal_id': 'p1'}]
 
 
 # ── append_to_queue ────────────────────────────────────────────────────────
@@ -130,7 +145,9 @@ def test_update_queue_empty_initial(state_db):
 
     state.update_queue(_add_one)
     result = state.load_queue()
-    assert result['proposals'] == [{'new': True}]
+    # load_queue backfills proposal_id, so compare the seeded keys only.
+    assert len(result['proposals']) == 1
+    assert result['proposals'][0]['new'] is True
 
 
 # ── Default tree-state isolation ───────────────────────────────────────

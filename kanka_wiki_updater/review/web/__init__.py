@@ -240,11 +240,12 @@ def create_app():
 
         return jsonify(queue)
 
-    @app.route('/api/proposals/<int:index>/status', methods=['POST'])
-    def update_status(index):
+    @app.route('/api/proposals/<proposal_id>/status', methods=['POST'])
+    def update_status(proposal_id):
         data = queue_manager.load_queue()
         queue = data['proposals']
-        if index >= len(queue):
+        proposal = queue_manager.find_proposal(queue, proposal_id)
+        if proposal is None:
             return jsonify({'error': 'Proposal not found'}), 404
 
         body = request.get_json()
@@ -260,23 +261,27 @@ def create_app():
                 index_cache = _shared_entity_index(client)
                 sync_result = sync_engine.apply_proposal(
                     client,
-                    queue[index],
+                    proposal,
                     index_cache,
                     apply_relations=(status_value == 'approved_all'),
                 )
                 # Created entities must resolve as relation targets for later
                 # proposals in the batch — register them in the shared index
                 # (even on partial failure: the entity exists in Kanka).
-                if queue[index].get('created_entity_id'):
-                    _register_created_entity(queue[index], index_cache)
+                if proposal.get('created_entity_id'):
+                    _register_created_entity(proposal, index_cache)
             # apply_proposal mutated this dict in place (created_local_id,
             # relation_results, ...). The reload below fetches a fresh copy
             # from SQLite, so carry those mutations over — otherwise the
             # revert tooling loses the very data it needs to undo the apply.
-            applied = queue[index]
+            applied = proposal
             data = queue_manager.load_queue()
             queue = data['proposals']
-            proposal = queue[index]
+            proposal = queue_manager.find_proposal(queue, proposal_id)
+            if proposal is None:
+                # Removed concurrently (e.g. journal revert) — keep the
+                # applied dict so the batch log still records what happened.
+                proposal = applied
             for key in ('created_local_id', 'created_kind', 'created_entity_id', 'relation_results'):
                 if key in applied:
                     proposal[key] = applied[key]
@@ -294,40 +299,41 @@ def create_app():
                     }
                 ), 409
 
-        queue_manager.update_status(queue, index, status_value)
+        queue_manager.update_status(proposal, status_value)
         if sync_result and sync_result.get('ok'):
-            _state.log_applied_batch([queue[index]])
+            _state.log_applied_batch([proposal])
         _state.save_queue(data)
-        result = {'proposal': queue[index], 'ok': True}
+        result = {'proposal': proposal, 'ok': True}
         if sync_result:
             result['sync'] = sync_result
         return jsonify(result)
 
-    @app.route('/api/proposals/<int:index>/edit', methods=['POST'])
-    def edit_proposal(index):
+    @app.route('/api/proposals/<proposal_id>/edit', methods=['POST'])
+    def edit_proposal(proposal_id):
         data = queue_manager.load_queue()
         queue = data['proposals']
-        if index >= len(queue):
+        proposal = queue_manager.find_proposal(queue, proposal_id)
+        if proposal is None:
             return jsonify({'error': 'Proposal not found'}), 404
 
         body = request.get_json()
         entry_text = body.get('entry', '')
-        proposal = queue[index]
 
-        queue_manager.edit_proposal_text(queue, index, entry_text, proposal['proposal_type'])
+        queue_manager.edit_proposal_text(proposal, entry_text)
         # Non-empty hand-entered text means the proposal now has content, so
         # any stale ``_llm_error`` flag (LLM-failure stubs) is cleared — the
         # apply guard would otherwise keep rejecting it.
         if entry_text.strip():
             proposal.pop('_llm_error', None)
         _state.save_queue(data)
-        return jsonify({'proposal': queue[index], 'ok': True})
+        return jsonify({'proposal': proposal, 'ok': True})
 
-    @app.route('/api/proposals/<int:index>/relation', methods=['POST'])
-    def update_relation(index):
+    @app.route('/api/proposals/<proposal_id>/relation', methods=['POST'])
+    def update_relation(proposal_id):
         data = queue_manager.load_queue()
         queue = data['proposals']
-        if index >= len(queue):
+        proposal = queue_manager.find_proposal(queue, proposal_id)
+        if proposal is None:
             return jsonify({'error': 'Proposal not found'}), 404
 
         body = request.get_json()
@@ -336,8 +342,7 @@ def create_app():
 
         if action == 'create':
             queue_manager.add_relation_change(
-                queue,
-                index,
+                proposal,
                 action,
                 target_name,
                 relation=body.get('relation', ''),
@@ -347,7 +352,7 @@ def create_app():
             )
 
         elif action == 'delete':
-            if not queue_manager.delete_relation_change(queue, index, target_name):
+            if not queue_manager.delete_relation_change(proposal, target_name):
                 return jsonify({'error': f"No relation to '{target_name}' found"}), 404
 
         elif action == 'update':
@@ -363,40 +368,41 @@ def create_app():
             if new_entity_id is not None:
                 update_fields['target_entity_id'] = new_entity_id
 
-            if queue_manager.update_relation_change(queue, index, target_name, **update_fields) is None:
+            if queue_manager.update_relation_change(proposal, target_name, **update_fields) is None:
                 return jsonify({'error': f"No relation to '{target_name}' found"}), 404
 
         else:
             return jsonify({'error': f'Invalid action: {action}'}), 400
 
         _state.save_queue(data)
-        return jsonify({'proposal': queue[index], 'ok': True})
+        return jsonify({'proposal': proposal, 'ok': True})
 
-    @app.route('/api/proposals/<int:index>/sync', methods=['POST'])
-    def sync_proposal(index):
+    @app.route('/api/proposals/<proposal_id>/sync', methods=['POST'])
+    def sync_proposal(proposal_id):
         """Sync a single proposal to Kanka.io. Used before marking as applied."""
         data = queue_manager.load_queue()
         queue = data['proposals']
-        if index >= len(queue):
+        proposal = queue_manager.find_proposal(queue, proposal_id)
+        if proposal is None:
             return jsonify({'error': 'Proposal not found'}), 404
 
         with _sync_lock:
             client = KankaClient()
             index_cache = _shared_entity_index(client)
-            sync_result = sync_engine.apply_proposal(client, queue[index], index_cache)
-            if queue[index].get('created_entity_id'):
-                _register_created_entity(queue[index], index_cache)
+            sync_result = sync_engine.apply_proposal(client, proposal, index_cache)
+            if proposal.get('created_entity_id'):
+                _register_created_entity(proposal, index_cache)
 
         result = {
             'ok': sync_result['ok'],
             'message': sync_result['message'],
             'warnings': sync_result.get('warnings', []),
-            'proposal': queue[index],
+            'proposal': proposal,
         }
         if sync_result.get('ok'):
             # Record the batch so the change is revertable (this route used
             # to apply changes without logging a batch at all).
-            _state.log_applied_batch([queue[index]])
+            _state.log_applied_batch([proposal])
         # Mark as applied after successful sync; caller should also update local state via /status
         _state.save_queue(data)
         return jsonify(result)
@@ -519,8 +525,8 @@ def create_app():
         queue_manager.add_known_relation_type(label)
         return jsonify({'ok': True, 'type': label})
 
-    @app.route('/api/proposals/<int:index>/regenerate', methods=['POST'])
-    def regenerate_proposal_route(index):
+    @app.route('/api/proposals/<proposal_id>/regenerate', methods=['POST'])
+    def regenerate_proposal_route(proposal_id):
         """Re-run a truncated update or new-entity proposal through the LLM with higher token limits."""
         try:
             data = queue_manager.load_queue()
@@ -531,14 +537,14 @@ def create_app():
             traceback.print_exc(file=sys.stderr)
             return jsonify({'error': str(e)}), 500
         queue = data['proposals']
-        if index >= len(queue):
+        proposal = queue_manager.find_proposal(queue, proposal_id)
+        if proposal is None:
             return jsonify({'error': 'Proposal not found'}), 404
 
-        proposal = queue[index]
         ptype = proposal.get('proposal_type', PROPOSAL_TYPE_UPDATE)
         _debug(
-            'regenerate #{} type={} truncated={} entity_id={} journal_id={} source_journal={}'.format(
-                index,
+            'regenerate {} type={} truncated={} entity_id={} journal_id={} source_journal={}'.format(
+                proposal_id,
                 ptype,
                 proposal.get('truncated'),
                 proposal.get('entity_id'),
@@ -580,21 +586,21 @@ def create_app():
         # flag (LLM-failure stubs carry one) is cleared — otherwise the apply
         # guard would block the regenerated proposal and the UI would keep
         # showing the error banner.
-        queue[index].pop('_llm_error', None)
+        proposal.pop('_llm_error', None)
         if ptype == PROPOSAL_TYPE_NEW_ENTITY:
-            queue[index]['draft_entry'] = result['proposed_entry']
-            queue[index]['reason'] = result.get('change_summary', '')
-            queue[index]['uncertain'] = result.get('uncertain', [])
-            queue[index]['truncated'] = result.get('truncated', False)
+            proposal['draft_entry'] = result['proposed_entry']
+            proposal['reason'] = result.get('change_summary', '')
+            proposal['uncertain'] = result.get('uncertain', [])
+            proposal['truncated'] = result.get('truncated', False)
         else:
-            queue[index]['proposed_entry'] = result['proposed_entry']
-            queue[index]['change_summary'] = result.get('change_summary', '')
-            queue[index]['relation_changes'] = result.get('relation_changes', [])
-            queue[index]['uncertain'] = result.get('uncertain', [])
-            queue[index]['truncated'] = False
+            proposal['proposed_entry'] = result['proposed_entry']
+            proposal['change_summary'] = result.get('change_summary', '')
+            proposal['relation_changes'] = result.get('relation_changes', [])
+            proposal['uncertain'] = result.get('uncertain', [])
+            proposal['truncated'] = False
 
         _state.save_queue(data)
-        return jsonify({'ok': True, 'proposal': queue[index]})
+        return jsonify({'ok': True, 'proposal': proposal})
 
     # ── Tree state API ───────────────────────────────────────
 

@@ -40,10 +40,10 @@ class TestSharedEntityIndexCache:
             ),
         ):
             # Proposal 0: new_entity 'Vexara the Veiled'
-            r0 = app_with_queue.post('/api/proposals/0/status', json={'status': 'approved_all'})
+            r0 = app_with_queue.post('/api/proposals/pid-0/status', json={'status': 'approved_all'})
             assert r0.status_code == 200
             # Proposal 1: update 'Kael Ironfist' with relation -> Vexara
-            r1 = app_with_queue.post('/api/proposals/1/status', json={'status': 'approved_all'})
+            r1 = app_with_queue.post('/api/proposals/pid-1/status', json={'status': 'approved_all'})
             assert r1.status_code == 200
 
         # The expensive paginated index build happened exactly once.

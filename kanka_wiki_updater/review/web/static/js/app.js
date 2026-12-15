@@ -256,7 +256,7 @@ function renderSidebar() {
 
         html += '<li class="proposal-item' + isActive + placeholderClass + '" onclick="selectProposal(' + cIdx + ')">' +
           '<div class="name"><span class="badge ' + badgeClass + '">' + kind + '</span>' + escapeJsHtml(p.entity_name) + statusBadge + '</div>' +
-          '<div class="meta">' + (p.proposal_type === 'new_entity' ? p.suggested_type : p.entity_kind || '') + '</div></li>';
+          '<div class="meta">' + escapeJsHtml(p.proposal_type === 'new_entity' ? p.suggested_type : p.entity_kind || '') + '</div></li>';
       }
       html += '</ul>';
     }
@@ -345,14 +345,14 @@ function renderContent() {
   // ── Header ────────────────────────────────────────────────
   if (p.proposal_type === 'new_entity') {
     html += '<div class="proposal-header"><h2>New <span style="font-weight:400;color:var(--text-dim);font-size:16px">' + escapeJsHtml(p.suggested_type) + '</span>: <span id="entityNameDisplay">' + escapeJsHtml(p.entity_name) + '</span></h2>';
-    var sourceLink = p._source_journal_url ? '<a href="' + p._source_journal_url + '" target="_blank" rel="noopener noreferrer">' : '';
-    var sourceClose = p._source_journal_url ? '</a>' : '';
+    var sourceLink = sourceJournalLink(p._source_journal_url);
+    var sourceClose = sourceLink ? '</a>' : '';
     html += '<div class="source">&#8592; ' + sourceLink + escapeJsHtml(p.source_journal) + sourceClose + '</div></div>';
   } else {
     var statusIcon = {'pending':'&#9675;', 'applied':'<span style="color:var(--green);font-weight:700;">&#10003;</span>', 'rejected':'<span style="color:var(--red);font-weight:700;">&#10007;</span>'}[p.status] || '&#9675;';
-    html += '<div class="proposal-header"><h2>' + statusIcon + ' ' + escapeJsHtml(p.entity_name) + ' <span style="font-weight:400;color:var(--text-dim);font-size:16px">(' + p.entity_kind + ')</span></h2>';
-    var sourceLink = p._source_journal_url ? '<a href="' + p._source_journal_url + '" target="_blank" rel="noopener noreferrer">' : '';
-    var sourceClose = p._source_journal_url ? '</a>' : '';
+    html += '<div class="proposal-header"><h2>' + statusIcon + ' ' + escapeJsHtml(p.entity_name) + ' <span style="font-weight:400;color:var(--text-dim);font-size:16px">(' + escapeJsHtml(p.entity_kind) + ')</span></h2>';
+    var sourceLink = sourceJournalLink(p._source_journal_url);
+    var sourceClose = sourceLink ? '</a>' : '';
     html += '<div class="source">&#8592; ' + sourceLink + escapeJsHtml(p.source_journal) + sourceClose + '</div>';
     if (p.change_summary) { html += '<div class="summary">' + escapeJsHtml(p.change_summary) + '</div>'; }
     html += '</div>';
@@ -953,6 +953,12 @@ function escapeJsHtml(str) {
     .replace(/\\n/g, '\\n').replace(/\\r/g, '\\r');
 }
 
+// Attribute-value escaping for href/src (R-N2): escapeHtml covers & < >, so
+// quotes get explicit entity treatment.
+function escapeAttr(str) {
+  return escapeHtml(str || '').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
 function escapeHtmlForTextarea(str) {
   return escapeHtml(str || '');
 }
@@ -970,6 +976,13 @@ function stripHtml(html) {
 
 function renderJournalLinks(text) {
   return escapeJsHtml(text);
+}
+
+// Source-journal link builder (R-N2): only real https:// URLs become anchors
+// (blocks javascript:/data: URLs); the attribute value is escaped.
+function sourceJournalLink(url) {
+  if (!url || url.indexOf('https://') !== 0) return '';
+  return '<a href="' + escapeAttr(url) + '" target="_blank" rel="noopener noreferrer">';
 }
 
 // ── Diff helpers (LCS-based line diff) ───────────────────
@@ -1142,12 +1155,23 @@ async function apiCall(url, method, body) {
 
 // ── Actions ───────────────────────────────────────────────
 
+// Stable server-side ID of the currently selected proposal (R-N1). Every
+// proposal route is addressed by proposal_id, never by positional index —
+// returns null when nothing is selected or the proposal has no ID.
+function currentProposalId() {
+  if (selectedIndex === null || selectedIndex < 0 || selectedIndex >= proposals.length) return null;
+  var qp = proposals[selectedIndex];
+  return (qp && qp.proposal_id) ? qp.proposal_id : null;
+}
+
 async function approveAll() {
   if (selectedIndex === null) return;
+  var pid = currentProposalId();
+  if (!pid) { showToast('No proposal selected.', 'error'); return; }
   if (editingField) await saveEdit();
   var oldIndex = selectedIndex;
   showLoading('Approving proposal...', 'This may take a moment while changes are synced to Kanka.');
-  apiCall('/api/proposals/' + selectedIndex + '/status', 'POST', {status: 'approved_all'})
+  apiCall('/api/proposals/' + pid + '/status', 'POST', {status: 'approved_all'})
     .then(async function(data) {
       hideLoading();
       if (!data) return;
@@ -1206,13 +1230,14 @@ async function batchApproveJournal(journalName) {
 
   // Targets resolve against the server queue by (entity_name, source_journal),
   // never by local array index (placeholders and reloads shift indices).
+  // Each target carries the stable proposal_id used by the apply loop below.
   var targets = [];
   for (var i = 0; i < fresh.length; i++) {
     var p = fresh[i];
     if (p._sync_placeholder) continue;
     if (p.source_journal !== journalName) continue;
     if (p.status !== 'pending') continue;
-    targets.push({ name: p.entity_name, type: p.proposal_type });
+    targets.push({ name: p.entity_name, type: p.proposal_type, id: p.proposal_id });
   }
   if (targets.length === 0) {
     showToast('No pending proposals for this journal.', 'warning');
@@ -1238,8 +1263,9 @@ async function batchApproveJournal(journalName) {
       var tgt = targets[t];
       if (textEl) textEl.textContent = 'Approving ' + (t + 1) + '/' + total;
       if (detailEl) detailEl.textContent = tgt.name;
-      // Re-resolve the server index each iteration: queue reloads between
-      // applies can shift indices, and this stays correct after partial failures.
+      // Re-resolve each iteration: the queue can change between applies
+      // (partial failures, concurrent edits). Proposal IDs are stable, so we
+      // match by ID and re-check that the proposal is still pending.
       var queueNow;
       try {
         queueNow = await (await fetch('/api/proposals')).json();
@@ -1247,22 +1273,20 @@ async function batchApproveJournal(journalName) {
         failed.push(tgt.name + ' (queue unreadable)');
         continue;
       }
-      var idx = -1;
+      var qp = null;
       for (var qi = 0; qi < queueNow.length; qi++) {
-        var qp = queueNow[qi];
-        if (qp._sync_placeholder) continue;
-        if (qp.entity_name === tgt.name && qp.source_journal === journalName && qp.status === 'pending') {
-          idx = qi;
+        if (queueNow[qi].proposal_id === tgt.id) {
+          qp = queueNow[qi];
           break;
         }
       }
-      if (idx === -1) {
+      if (!qp || qp.status !== 'pending') {
         failed.push(tgt.name + ' (no longer pending)');
         continue;
       }
       var res;
       try {
-        res = await fetch('/api/proposals/' + idx + '/status', {
+        res = await fetch('/api/proposals/' + qp.proposal_id + '/status', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({status: 'approved_all'})
@@ -1298,10 +1322,12 @@ async function batchApproveJournal(journalName) {
 
 async function approveSynopsisOnly() {
   if (selectedIndex === null) return;
+  var pid = currentProposalId();
+  if (!pid) { showToast('No proposal selected.', 'error'); return; }
   if (editingField) await saveEdit();
   var oldIndex = selectedIndex;
   showLoading('Syncing synopsis to Kanka...', 'Updating the wiki entry.');
-  apiCall('/api/proposals/' + selectedIndex + '/status', 'POST', {status: 'approved_synopsis_only'})
+  apiCall('/api/proposals/' + pid + '/status', 'POST', {status: 'approved_synopsis_only'})
     .then(async function(data) {
       hideLoading();
       if (!data) return;
@@ -1335,9 +1361,11 @@ async function approveSynopsisOnly() {
 
 async function rejectCurrent() {
   if (selectedIndex === null) return;
+  var pid = currentProposalId();
+  if (!pid) { showToast('No proposal selected.', 'error'); return; }
   var oldIndex = selectedIndex;
   if (editingField) await saveEdit();
-  apiCall('/api/proposals/' + selectedIndex + '/status', 'POST', {status: 'rejected'})
+  apiCall('/api/proposals/' + pid + '/status', 'POST', {status: 'rejected'})
     .then(async function(data) {
       hideLoading();
       if (!data) return;
@@ -1394,12 +1422,14 @@ function startEdit(field) {
 
 async function saveEdit() {
   if (selectedIndex === null || !editingField) return;
+  var pid = currentProposalId();
+  if (!pid) return;  // no server ID to save against (e.g. sync placeholder)
   var editor = document.getElementById('synopsisEditor');
   var text = editor.value;
   var fieldKey = editingField === 'synopsis' ? (proposals[selectedIndex].proposal_type === 'new_entity' ? 'draft_entry' : 'proposed_entry') : null;
 
   if (fieldKey) {
-    var result = await apiCall('/api/proposals/' + selectedIndex + '/edit', 'POST', {entry: text});
+    var result = await apiCall('/api/proposals/' + pid + '/edit', 'POST', {entry: text});
     if (result && result.proposal) {
       proposals[selectedIndex] = result.proposal;
       editingField = null;
@@ -1420,6 +1450,8 @@ function cancelEdit() {
 
 async function saveRelationEdit(idx) {
   if (selectedIndex === null) return;
+  var pid = currentProposalId();
+  if (!pid) { showToast('No proposal selected.', 'error'); return; }
   var p = proposals[selectedIndex];
   var rc = p.relation_changes[idx];
 
@@ -1460,7 +1492,7 @@ async function saveRelationEdit(idx) {
   }
 
   // Send update to backend (action='update' overwrites relation field)
-  var result = await apiCall('/api/proposals/' + selectedIndex + '/relation', 'POST', {
+  var result = await apiCall('/api/proposals/' + pid + '/relation', 'POST', {
     action: 'update',
     target_name: newTargetName,
     target_entity_id: entityId,
@@ -1481,6 +1513,8 @@ async function saveRelationEdit(idx) {
 
 async function addRelation() {
   if (selectedIndex === null) return;
+  var pid = currentProposalId();
+  if (!pid) { showToast('No proposal selected.', 'error'); return; }
   var target = document.getElementById('newRelTarget').value.trim();
   var action = document.getElementById('newRelAction').value;
   var relation = document.getElementById('newRelRelation').value.trim();
@@ -1513,7 +1547,7 @@ async function addRelation() {
     }
   }
 
-  var result = await apiCall('/api/proposals/' + selectedIndex + '/relation', 'POST', {
+  var result = await apiCall('/api/proposals/' + pid + '/relation', 'POST', {
     action: action, target_name: target, target_entity_id: entityId,
     relation: relation, attitude: attitude, reason: '', owner_name: ''
   });
@@ -1532,9 +1566,11 @@ async function addRelation() {
 
 async function deleteRelation(idx) {
   if (selectedIndex === null) return;
+  var pid = currentProposalId();
+  if (!pid) { showToast('No proposal selected.', 'error'); return; }
   var p = proposals[selectedIndex];
   var rel = p.relation_changes[idx];
-  var result = await apiCall('/api/proposals/' + selectedIndex + '/relation', 'POST', {
+  var result = await apiCall('/api/proposals/' + pid + '/relation', 'POST', {
     action: 'delete', target_name: rel.target_name
   });
   if (result && result.proposal) {
@@ -1555,10 +1591,12 @@ async function regenerateProposal() {
   var p = proposals[selectedIndex];
   if (!p) { showToast('No proposal selected', 'error'); return; }
   if (p.proposal_type !== 'update' && p.proposal_type !== 'new_entity') { showToast('Only update and new-entity proposals can be regenerated', 'error'); return; }
+  var pid = currentProposalId();
+  if (!pid) { showToast('No proposal selected.', 'error'); return; }
 
   showLoading('Regenerating proposal...', 'Contacting LLM for fresh output — this may take a moment.');
 
-  var result = await apiCall('/api/proposals/' + selectedIndex + '/regenerate', 'POST');
+  var result = await apiCall('/api/proposals/' + pid + '/regenerate', 'POST');
   hideLoading();
   if (!result) return;
 
