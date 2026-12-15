@@ -514,7 +514,7 @@ def test_ensure_seeded_skips_existing_data(tmp_path, monkeypatch):
     # Pre-seed one type directly in the DB
     with db.transaction() as conn:
         conn.execute('INSERT INTO known_relation_types (label, count) VALUES (?, ?)', ('Custom', 1))
-    # close before ensure_seeded (it closes connections too)
+    # close the write connection before ensure_seeded reads
     db.close_all()
 
     result = ensure_seeded(data_dir=str(tmp_path))
@@ -552,3 +552,69 @@ def test_attitude_guidance_text_format():
     assert len(text) > 50
     # Should contain at least one baseline entry
     assert '+15' in text or '-80' in text
+
+
+# ---------------------------------------------------------------------------
+# S-N1: explicit paths — no global DATA_DIR mutation, isolation, logged errors
+# ---------------------------------------------------------------------------
+
+
+def test_tracker_never_mutates_config_data_dir(tmp_path, monkeypatch):
+    """load/save/ensure_seeded with an explicit data_dir leave config.DATA_DIR untouched."""
+    import kanka_wiki_updater.core.config as config
+    from kanka_wiki_updater.core import db
+
+    sentinel = str(tmp_path / 'default_db_dir')
+    monkeypatch.setattr(config, 'DATA_DIR', sentinel)
+    db.close_all()
+
+    custom = tmp_path / 'custom'
+    t = RelationTypeTracker(data_dir=str(custom))
+    t.add_type('Ally')
+    t.save()
+    t.load()
+    ensure_seeded(data_dir=str(custom))
+
+    assert sentinel == config.DATA_DIR
+    # The custom DB file exists, the default dir was never created by the tracker.
+    assert (custom / 'kanka_wiki_updater.db').is_file()
+    assert not (custom / 'default_db_dir').exists()
+    db.close_all()
+
+
+def test_two_trackers_are_isolated(tmp_path):
+    """Two trackers on different data_dirs never see each other's types."""
+    db_a = tmp_path / 'a'
+    db_b = tmp_path / 'b'
+    ta = RelationTypeTracker(data_dir=str(db_a))
+    tb = RelationTypeTracker(data_dir=str(db_b))
+
+    ta.add_type('Ally')
+    ta.add_type('Ally')
+    ta.save()
+
+    tb.load()
+    assert tb.known_types == {}
+
+    tb.add_type('Rival')
+    tb.save()
+
+    fresh_a = RelationTypeTracker(data_dir=str(db_a))
+    fresh_a.load()
+    assert fresh_a.known_types == {'Ally': 2}
+
+
+def test_load_logs_warning_on_corrupt_db(tmp_path, caplog):
+    """A corrupt DB file makes load() fall back to empty AND log a warning."""
+    import logging
+
+    corrupt = tmp_path / 'corrupt'
+    corrupt.mkdir()
+    (corrupt / 'kanka_wiki_updater.db').write_bytes(b'this is not a sqlite database at all\x00\xff\xfe')
+
+    t = RelationTypeTracker(data_dir=str(corrupt))
+    with caplog.at_level(logging.WARNING, logger='kanka_wiki_updater.sync.relation_types'):
+        t.load()
+
+    assert t.known_types == {}
+    assert any('load failed' in rec.message for rec in caplog.records)

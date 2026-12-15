@@ -134,3 +134,66 @@ class TestGuardDoesNotOverBlock:
 
         assert result['ok'] is True
         client.update_entity_entry.assert_called_once_with('characters', 1, '<p>Regenerated synopsis.</p>')
+
+
+class TestSchemaValidationGuard:
+    """apply_proposal rejects schema-invalid proposals before any API call."""
+
+    def test_update_missing_required_key_is_rejected(self):
+        from kanka_wiki_updater.sync.sync_engine import apply_proposal
+
+        client = make_client()
+        proposal = update_proposal()
+        del proposal['entity_id']
+
+        result = apply_proposal(client, proposal, {})
+
+        assert result['ok'] is False
+        assert 'invalid proposal schema' in result['message']
+        assert any('entity_id' in d for d in result['details'])
+        client.update_entity_entry.assert_not_called()
+        client.get_characters.assert_not_called()
+
+    def test_unknown_proposal_type_is_rejected(self):
+        from kanka_wiki_updater.sync.sync_engine import apply_proposal
+
+        client = make_client()
+        proposal = update_proposal(proposal_type='rebuilt')
+
+        result = apply_proposal(client, proposal, {})
+
+        assert result['ok'] is False
+        assert 'invalid proposal schema' in result['message']
+        client.update_entity_entry.assert_not_called()
+        client.get_characters.assert_not_called()
+
+    def test_new_entity_missing_draft_entry_is_rejected(self):
+        from kanka_wiki_updater.sync.sync_engine import apply_proposal
+
+        client = make_client()
+        proposal = {
+            'proposal_type': 'new_entity',
+            'entity_name': 'New Guild',
+            'suggested_type': 'organization',
+            # draft_entry missing
+        }
+
+        result = apply_proposal(client, proposal, {})
+
+        assert result['ok'] is False
+        assert 'invalid proposal schema' in result['message']
+        assert any('draft_entry' in d for d in result['details'])
+        client.create_entity.assert_not_called()
+        client.get_characters.assert_not_called()
+
+    def test_bare_llm_error_stub_is_rejected(self):
+        """A bare ``{'_llm_error': ...}`` stub (no proposal_type) never applies."""
+        from kanka_wiki_updater.sync.sync_engine import apply_proposal
+
+        client = make_client()
+        result = apply_proposal(client, {'_llm_error': 'boom'}, {})
+
+        assert result['ok'] is False
+        assert 'invalid proposal schema' in result['message']
+        client.update_entity_entry.assert_not_called()
+        client.get_characters.assert_not_called()

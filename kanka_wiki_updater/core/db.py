@@ -60,10 +60,15 @@ CREATE TABLE IF NOT EXISTS sync_entity_results (
 """
 
 
-def db_path():
-    """Return the absolute path to the SQLite database file."""
-    os.makedirs(config.DATA_DIR, exist_ok=True)
-    return os.path.join(config.DATA_DIR, 'kanka_wiki_updater.db')
+def db_path(data_dir: str | None = None) -> str:
+    """Return the absolute path to the SQLite database file.
+
+    *data_dir* defaults to ``config.DATA_DIR``.  The directory is created
+    if it does not exist yet.
+    """
+    base = data_dir if data_dir is not None else config.DATA_DIR
+    os.makedirs(base, exist_ok=True)
+    return os.path.join(base, 'kanka_wiki_updater.db')
 
 
 # ---------------------------------------------------------------------------
@@ -73,8 +78,15 @@ def db_path():
 _local = threading.local()
 
 
-def connect():
+def connect(path: str | None = None):
     """Return a cached *sqlite3.Connection* for the current thread.
+
+    *path* is a full database-file path; ``None`` (the default) resolves to
+    :func:`db_path` (``{config.DATA_DIR}/kanka_wiki_updater.db``).  The
+    thread-local pool is keyed by resolved path, so one thread may hold
+    connections to several databases at once.  An explicit *path* is used
+    as-is — the parent directory must already exist (call :func:`init_db`
+    first, which creates it).
 
     First call creates and configures the connection; subsequent calls in the
     same thread return the cached instance.  Use as a context manager::
@@ -88,7 +100,8 @@ def connect():
     read-modify-write cycles should prefer :func:`transaction`, which starts
     an explicit ``BEGIN IMMEDIATE`` and serializes against other writers.
     """
-    path = db_path()
+    if path is None:
+        path = db_path()
     if not hasattr(_local, 'connections'):
         _local.connections = {}
     if path in _local.connections:
@@ -112,12 +125,13 @@ class _connection_manager:
     ``append_to_queue`` calls).
     """
 
-    def __init__(self):
+    def __init__(self, path: str | None = None):
         self._conn = None
+        self._path = path
 
     # pylint: disable=invalid-name
     def __enter__(self):
-        self._conn = connect()
+        self._conn = connect(self._path)
         self._conn.execute('BEGIN IMMEDIATE')
         return self._conn
 
@@ -129,10 +143,18 @@ class _connection_manager:
         return False
 
 
-def init_db():
-    """Create all tables and seed the schema_version meta row."""
-    os.makedirs(config.DATA_DIR, exist_ok=True)
-    with transaction() as conn:
+def init_db(path: str | None = None):
+    """Create all tables and seed the schema_version meta row.
+
+    *path* is a full database-file path; ``None`` (the default) resolves to
+    :func:`db_path`.  The parent directory of an explicit *path* is created
+    if missing.
+    """
+    if path is not None:
+        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    else:
+        os.makedirs(config.DATA_DIR, exist_ok=True)
+    with transaction(path) as conn:
         conn.executescript(SCHEMA)
         conn.execute(
             'INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)',
@@ -173,6 +195,10 @@ def close_all():
 # ---------------------------------------------------------------------------
 
 
-def transaction():
-    """Return a context manager that commits on success, rolls back on error."""
-    return _connection_manager()
+def transaction(path: str | None = None):
+    """Return a context manager that commits on success, rolls back on error.
+
+    *path* is a full database-file path; ``None`` (the default) targets the
+    database resolved by :func:`db_path`.
+    """
+    return _connection_manager(path)

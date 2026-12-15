@@ -29,6 +29,7 @@ from kanka_wiki_updater.core.entity_match import (
     resolve_entity_name,
 )
 from kanka_wiki_updater.core.kanka_client import KankaClient, KankaError, endpoint_for_kind
+from kanka_wiki_updater.sync.proposals import APPLY_RESULT_KEYS, Proposal, validate_proposal
 from kanka_wiki_updater.sync.sync_events import PROPOSAL_TYPE_NEW_ENTITY, PROPOSAL_TYPE_UPDATE
 
 _debug = make_debug('SYNC')
@@ -473,7 +474,7 @@ def _apply_relation_change(client, proposal, rc, apply_entity_id, existing_relat
 # ---------------------------------------------------------------------------
 
 
-def apply_proposal(client, proposal, entity_index_cache, apply_relations=True):
+def apply_proposal(client, proposal: Proposal, entity_index_cache, apply_relations=True):
     """Apply a single proposal to Kanka.io.
 
     Thin assembler over two phases — :func:`_apply_synopsis` (new-entity
@@ -493,8 +494,9 @@ def apply_proposal(client, proposal, entity_index_cache, apply_relations=True):
     ----------
     client : KankaClient
         An authenticated API client.
-    proposal : dict
-        A queue proposal entry.  **Mutated in place** — see contract below.
+    proposal : Proposal
+        A queue proposal entry (schema: :mod:`sync.proposals`).  **Mutated
+        in place** — see contract below.
     entity_index_cache : dict | tuple
         Entity resolution cache — see :func:`resolve_entity_name`.  Must be an empty
         dict to trigger a fresh index build, or a ``(index, name_map)`` tuple.
@@ -511,22 +513,41 @@ def apply_proposal(client, proposal, entity_index_cache, apply_relations=True):
 
     Mutation contract (load-bearing — do not remove without updating callers)
     ------------------------------------------------------------------------
-    This function writes back onto *proposal* in place:
+    This function writes back onto *proposal* in place.  The mutated keys are
+    exactly :data:`proposals.APPLY_RESULT_KEYS`:
     - ``created_local_id`` / ``created_kind`` / ``created_entity_id`` — set on
       successful new-entity creation; read by the retry guard and by
       ``cli/revert.py`` (``revert_new_entity_entry``).
     - ``relation_results`` — appended per successfully applied relation
       change (see :func:`_record_relation_result`); read by ``cli/revert.py``.
 
-    The web routes (``review/web/__init__.py``) reload the queue from SQLite
-    after applying and therefore must carry these mutated keys over to the
-    reloaded copy — otherwise the revert tooling loses the very data it needs
-    to undo the apply.
+    The web routes (``review/web/routes_review.py``) reload the queue from
+    SQLite after applying and therefore must carry these mutated keys over to
+    the reloaded copy — they iterate ``APPLY_RESULT_KEYS`` for exactly this —
+    otherwise the revert tooling loses the very data it needs to undo the
+    apply.
     """
     ptype_label = proposal.get('proposal_type', '?')
     ename = proposal.get('entity_name', '?')
     _debug(f'=== SYNC apply_proposal: type={ptype_label}, entity={ename} ===')
     _debug(f'  raw proposal keys: {list(proposal.keys())}')
+
+    # --- Guard: never apply a proposal that isn't schema-complete ----------
+    # Schema validation first (missing required keys / unknown type), before
+    # any API call.  Never raises — folds errors into the structured result.
+    schema_errors = validate_proposal(proposal)
+    if schema_errors:
+        _debug(f'  GUARD: rejecting {ename!r}: invalid schema — {schema_errors}')
+        return {
+            'ok': False,
+            'message': (
+                f"Cannot apply proposal for '{ename}': invalid proposal schema — "
+                + '; '.join(schema_errors)
+                + '. Regenerate the proposal first (Retry button) or edit it manually.'
+            ),
+            'warnings': [],
+            'details': list(schema_errors),
+        }
 
     # --- Guard: never apply an update whose synopsis was never generated ----
     # LLM failures queue retryable stubs with an empty ``proposed_entry`` (and

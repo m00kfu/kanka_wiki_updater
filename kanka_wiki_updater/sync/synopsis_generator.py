@@ -49,6 +49,13 @@ from kanka_wiki_updater.core.prompts import (
 )
 from kanka_wiki_updater.core.text_utils import looks_truncated
 from kanka_wiki_updater.llm.client import LLMError, chat_json
+from kanka_wiki_updater.sync.proposals import (
+    LLMErrorStub,
+    Proposal,
+    RelationChange,
+    build_journal_url,
+    is_llm_error_stub,
+)
 from kanka_wiki_updater.sync.sync_events import (
     PROPOSAL_STATUS_PENDING,
     PROPOSAL_TYPE_NEW_ENTITY,
@@ -74,11 +81,6 @@ REGEN_TOKEN_MULTIPLIER = 2  # regeneration calls get 2x the normal token budget
 
 _JOURNAL_REF_OPEN = '[journal:'
 _JOURNAL_REF_CLOSE_RE = re.compile(r'\[/journal\]\s*$')
-
-
-def _build_journal_url(journal_id):
-    """Build a web URL to view the source journal entry in Kanka's UI."""
-    return f'https://app.kanka.io/campaigns/{config.KANKA_CAMPAIGN_ID}/journal/{journal_id}'
 
 
 def _annotate_journals(text, journal_id, display_name=None):
@@ -623,7 +625,7 @@ def _apply_attitude_deltas(relation_changes: list[dict], entity: dict, index: di
         rc['attitude'] = compute_new_attitude(current_score, delta)
 
 
-def _validate_relation_changes(raw_rels: list[dict], tracker, entity: dict, index: dict) -> list[dict]:
+def _validate_relation_changes(raw_rels: list[dict], tracker, entity: dict, index: dict) -> list[RelationChange]:
     """Full relation sub-pipeline for a proposal's raw LLM relation output.
 
     Steps: annotate each raw entry with ``_type_status`` → apply attitude
@@ -645,7 +647,9 @@ def _validate_relation_changes(raw_rels: list[dict], tracker, entity: dict, inde
     return validated
 
 
-def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, relation_tracker=None, force=False):
+def build_synopsis_proposal(
+    entity_id, entity, journal, index, max_tokens=None, relation_tracker=None, force=False
+) -> Proposal | LLMErrorStub | None:
     """Build a synopsis update proposal for an entity based on a single journal entry.
 
     This is the shared core used by both the sync ingest pipeline
@@ -676,9 +680,11 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, 
 
     Returns
     -------
-    dict or None
-        A proposal dict ready to be queued, or
-        ``None`` when no meaningful change was detected.
+    Proposal | LLMErrorStub | None
+        A proposal dict ready to be queued, an LLM-error stub
+        (``{'_llm_error': ...}`` — detect with
+        :func:`proposals.is_llm_error_stub`), or ``None`` when no meaningful
+        change was detected.
     """
     # Build known-types list for the prompt
     known_types_list = '\n'.join(f'  - {t}' for t in relation_tracker.get_sorted_labels()) if relation_tracker else ''
@@ -779,7 +785,7 @@ def build_synopsis_proposal(entity_id, entity, journal, index, max_tokens=None, 
         'entity_name': entity['name'],
         'source_journal': journal.get('name'),
         '_journal_id': journal['id'],
-        '_source_journal_url': _build_journal_url(journal['id']),
+        '_source_journal_url': build_journal_url(journal['id']),
         'previous_entry': previous_text,
         # Verbatim pre-sync Kanka text (citation tags included). The stripped
         # ``previous_entry`` above feeds the UI diff / info-loss detection;
@@ -1043,10 +1049,12 @@ def regenerate_skipped_entity(client, *, journal_name=None, journal_id=None, ent
     if prop is None:
         result['status'] = 'skipped'
         return result
+    if is_llm_error_stub(prop):
+        result['error'] = prop['_llm_error']
+        result['error_kind'] = 'llm'
+        return result
     if not isinstance(prop, dict) or 'proposal_type' not in prop:
-        result['error'] = (
-            prop.get('_llm_error', 'Unexpected LLM output') if isinstance(prop, dict) else 'Unexpected LLM output'
-        )
+        result['error'] = 'Unexpected LLM output'
         result['error_kind'] = 'llm'
         return result
 
@@ -1185,7 +1193,7 @@ def _regenerate_update(client, proposal, src_journal, regen_max, force=False, re
     )
 
     # LLM connection/call error — surface the real message
-    if isinstance(result_proposal, dict) and result_proposal.get('_llm_error'):
+    if is_llm_error_stub(result_proposal):
         return {'ok': False, 'error': f'LLM call failed: {result_proposal["_llm_error"]}'}
 
     # No meaningful change — either error or force through

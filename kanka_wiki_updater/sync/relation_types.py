@@ -15,8 +15,11 @@ Usage
 from __future__ import annotations
 
 import difflib
-import os
-import sys
+import logging
+
+from kanka_wiki_updater.sync.proposals import Proposal
+
+logger = logging.getLogger(__name__)
 
 # SequenceMatcher ratio floor for suggest_similar's fuzzy matching — labels
 # scoring below this are not offered as suggestions.
@@ -211,6 +214,17 @@ def _data_dir():
     return pkg_config.DATA_DIR
 
 
+def tracker_db_path(data_dir: str | None = None) -> str:
+    """Return the SQLite DB path for *data_dir* (default: ``config.DATA_DIR``).
+
+    Thin wrapper around :func:`core.db.db_path` so every tracker resolves its
+    database through one place — no global ``config.DATA_DIR`` swapping needed.
+    """
+    from kanka_wiki_updater.core import db as core_db
+
+    return core_db.db_path(data_dir)
+
+
 class RelationTypeTracker:
     """Tracks known relation types per campaign."""
 
@@ -231,65 +245,43 @@ class RelationTypeTracker:
 
     def _db_path(self) -> str:
         """Return the path to the SQLite DB for this tracker's data_dir."""
-        return os.path.join(self.data_dir, 'kanka_wiki_updater.db')
-
-    def _with_data_dir(self):
-        """Temporarily set config.DATA_DIR to self.data_dir and init/close helpers.
-
-        Returns a (core_db, saved_data_dir) tuple so the caller can restore it.
-        """
-        core_db = self._import_db()
-        from kanka_wiki_updater.core import config as pkg_config
-
-        saved_data_dir = pkg_config.DATA_DIR
-        pkg_config.DATA_DIR = self.data_dir
-        return core_db, pkg_config, saved_data_dir
-
-    def _restore_data_dir(self, config_module, saved_data_dir):
-        """Restore the original DATA_DIR after a DB operation."""
-        from kanka_wiki_updater.core import db as core_db
-
-        config_module.DATA_DIR = saved_data_dir
-        core_db.close_all()
+        return tracker_db_path(self.data_dir)
 
     def load(self) -> None:
-        """Load from SQLite. Falls back to empty set on errors."""
-        core_db, config_mod, saved_dd = self._with_data_dir()
+        """Load from SQLite. Falls back to empty set on errors (logged)."""
+        core_db = self._import_db()
+        path = self._db_path()
         try:
             # Ensure tables exist (creates DB if missing)
-            core_db.init_db()
-            conn = core_db.connect()
+            core_db.init_db(path)
+            conn = core_db.connect(path)
             for row in conn.execute('SELECT label, count FROM known_relation_types'):
                 self.known_types[row['label']] = row['count']
             meta_row = conn.execute('SELECT value FROM meta WHERE key = ?', ('last_scraped_at',)).fetchone()
             if meta_row:
                 self._last_scraped_at = float(meta_row['value'])
-        except Exception:  # sqlite3.DatabaseError, OSError, etc.
-            pass
-        finally:
-            self._restore_data_dir(config_mod, saved_dd)
+        except Exception as e:  # sqlite3.DatabaseError, OSError, etc.
+            logger.warning('relation_types: load failed (%s); starting with empty known_types', e)
 
     def save(self) -> None:
         """Persist known_types + metadata to SQLite."""
-        core_db, config_mod, saved_dd = self._with_data_dir()
-        try:
-            # Ensure tables exist (creates DB if missing)
-            core_db.init_db()
-            with core_db.transaction() as conn:
-                # Delete-and-insert is simplest for this small table
-                conn.execute('DELETE FROM known_relation_types')
-                for label, count in self.known_types.items():
-                    conn.execute(
-                        'INSERT INTO known_relation_types (label, count) VALUES (?, ?)',
-                        (label, count),
-                    )
-                if self._last_scraped_at is not None:
-                    conn.execute(
-                        'INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)',
-                        ('last_scraped_at', str(self._last_scraped_at)),
-                    )
-        finally:
-            self._restore_data_dir(config_mod, saved_dd)
+        core_db = self._import_db()
+        path = self._db_path()
+        # Ensure tables exist (creates DB if missing)
+        core_db.init_db(path)
+        with core_db.transaction(path) as conn:
+            # Delete-and-insert is simplest for this small table
+            conn.execute('DELETE FROM known_relation_types')
+            for label, count in self.known_types.items():
+                conn.execute(
+                    'INSERT INTO known_relation_types (label, count) VALUES (?, ?)',
+                    (label, count),
+                )
+            if self._last_scraped_at is not None:
+                conn.execute(
+                    'INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)',
+                    ('last_scraped_at', str(self._last_scraped_at)),
+                )
 
     # ------------------------------------------------------------------
     # Lookup & suggestion
@@ -364,7 +356,7 @@ class RelationTypeTracker:
     # Backward-compatible enrichment
     # ------------------------------------------------------------------
 
-    def enrich_proposals(self, proposals: list[dict]) -> list[dict]:
+    def enrich_proposals(self, proposals: list[Proposal]) -> list[Proposal]:
         """Enrich each proposal's relation_changes with _type_status + similar_types.
 
         Proposals that already have these fields are left unchanged (idempotent).
@@ -414,7 +406,7 @@ class RelationTypeTracker:
             try:
                 rows = get_fn()
             except Exception as e:
-                print(f'  [relation_types] load_from_client: {kind}: ERROR — {e}', file=sys.stderr)
+                logger.warning('relation_types: load_from_client %s: ERROR — %s', kind, e)
                 continue
             for row in rows or []:
                 rels = row.get('relations') or []
@@ -439,17 +431,16 @@ def ensure_seeded(data_dir: str | None = None) -> bool:
     Returns True if seeding was performed, False otherwise.
     Safe to call multiple times — idempotent.
     """
+    from kanka_wiki_updater.core import db as core_db
+
     tracker = RelationTypeTracker(data_dir=data_dir)
-    core_db, config_mod, saved_dd = tracker._with_data_dir()
-    try:
-        # init_db creates the table; after that it always exists
-        core_db.init_db()
-        conn = core_db.connect()
-        count_row = conn.execute('SELECT COUNT(*) AS c FROM known_relation_types').fetchone()
-        if count_row['c'] == 0:
-            tracker.seed_defaults()
-            tracker.save()
-            return True
-        return False
-    finally:
-        tracker._restore_data_dir(config_mod, saved_dd)
+    path = tracker_db_path(data_dir)
+    # init_db creates the table; after that it always exists
+    core_db.init_db(path)
+    conn = core_db.connect(path)
+    count_row = conn.execute('SELECT COUNT(*) AS c FROM known_relation_types').fetchone()
+    if count_row['c'] == 0:
+        tracker.seed_defaults()
+        tracker.save()
+        return True
+    return False

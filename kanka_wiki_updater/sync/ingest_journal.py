@@ -41,19 +41,19 @@ from kanka_wiki_updater.core.mentions import (
     linked_entity_ids,
     strip_html,
 )
-from kanka_wiki_updater.core.text_utils import looks_truncated
+from kanka_wiki_updater.sync.proposals import (
+    is_llm_error_stub,
+    make_error_proposal,
+    make_new_entity_proposal,
+)
 from kanka_wiki_updater.sync.relation_types import RelationTypeTracker
 from kanka_wiki_updater.sync.sync_events import (
-    PROPOSAL_STATUS_PENDING,
-    PROPOSAL_TYPE_NEW_ENTITY,
-    PROPOSAL_TYPE_UPDATE,
     default_callbacks,
     merge_callbacks,
 )
 from kanka_wiki_updater.sync.synopsis_generator import (
     NEW_ENTITY_SYSTEM_PROMPT,
     NEW_ENTITY_USER_PROMPT_TEMPLATE,
-    _build_journal_url,
     _is_known_entity,
     build_synopsis_proposal,
     chat_json,
@@ -158,22 +158,14 @@ def propose_new_entities(journal, known_names):
             logger.warning('      ! Skipping "%s" — LLM returned empty draft_entry', name)
             continue
 
-        is_truncated = looks_truncated(draft)
-
-        journal_id = getattr(journal, 'id', None) or (journal.get('id') if isinstance(journal, dict) else None)
         proposals.append(
-            {
-                'proposal_type': PROPOSAL_TYPE_NEW_ENTITY,
-                'entity_name': name,
-                'suggested_type': suggested_type,
-                'draft_entry': candidate.get('draft_entry', ''),
-                'reason': candidate.get('reason', ''),
-                'source_journal': journal.get('name'),
-                '_journal_id': journal_id,
-                '_source_journal_url': _build_journal_url(journal_id) if journal_id else None,
-                'truncated': is_truncated,
-                'status': PROPOSAL_STATUS_PENDING,
-            }
+            make_new_entity_proposal(
+                name=name,
+                suggested_type=suggested_type,
+                draft_entry=candidate.get('draft_entry', ''),
+                reason=candidate.get('reason', ''),
+                journal=journal,
+            )
         )
         known_lower.add(name.lower())
     return proposals
@@ -283,29 +275,19 @@ def _process_journal(journal, index, known_names, cbs, tracker, cancelled_event=
                 journal_entity_count += 1
                 entity_ok[eid] = True
                 cbs['proposal_queued'](proposal)
-            elif isinstance(proposal, dict) and '_llm_error' in proposal:
+            elif is_llm_error_stub(proposal):
                 # LLM call failed — still queue a minimal proposal so the user
                 # can retry it (regenerate) from the review UI instead of needing
                 # to re-run the entire sync pipeline.
-                error_proposal = {
-                    'proposal_type': PROPOSAL_TYPE_UPDATE,
-                    'entity_id': eid,
-                    'entity_kind': entity['kind'],
-                    'entity_local_id': entity['local_id'],
-                    'entity_name': entity['name'],
-                    'source_journal': journal.get('name'),
-                    '_journal_id': journal['id'],
-                    '_source_journal_url': _build_journal_url(journal['id']),
-                    'previous_entry': entity['entry'] or '',
-                    'previous_entry_full': entity['entry'] or '',
-                    'proposed_entry': '',
-                    'change_summary': '',
-                    'relation_changes': [],
-                    'uncertain': [],
-                    'truncated': False,
-                    '_llm_error': proposal['_llm_error'],
-                    'status': PROPOSAL_STATUS_PENDING,
-                }
+                error_proposal = make_error_proposal(
+                    entity_id=eid,
+                    entity_kind=entity['kind'],
+                    entity_local_id=entity['local_id'],
+                    entity_name=entity['name'],
+                    journal=journal,
+                    error=proposal['_llm_error'],
+                    previous_entry=entity['entry'] or '',
+                )
                 state.append_to_queue([error_proposal])
                 journal_entity_count += 1
                 entity_ok[eid] = False

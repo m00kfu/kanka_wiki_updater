@@ -11,6 +11,7 @@ from kanka_wiki_updater.review import queue_manager
 from kanka_wiki_updater.review.web.deps import _sync_lock, make_client
 from kanka_wiki_updater.review.web.entity_index import _register_created_entity, _shared_entity_index
 from kanka_wiki_updater.sync import sync_engine, synopsis_generator
+from kanka_wiki_updater.sync.proposals import APPLY_RESULT_KEYS
 from kanka_wiki_updater.sync.sync_events import PROPOSAL_TYPE_NEW_ENTITY, PROPOSAL_TYPE_UPDATE
 
 _debug = make_debug('WEB')
@@ -81,7 +82,7 @@ def update_status(proposal_id):
             # Removed concurrently (e.g. journal revert) — keep the
             # applied dict so the batch log still records what happened.
             proposal = applied
-        for key in ('created_local_id', 'created_kind', 'created_entity_id', 'relation_results'):
+        for key in APPLY_RESULT_KEYS:
             if key in applied:
                 proposal[key] = applied[key]
         if not sync_result['ok']:

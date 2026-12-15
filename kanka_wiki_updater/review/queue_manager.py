@@ -11,6 +11,8 @@ Usage
 All functions are pure (load/save excepted) and operate on individual
 proposal dicts as returned by :func:`load_queue`; proposals are addressed by
 their stable ``proposal_id`` (see :func:`find_proposal`), never by position.
+Proposal dicts follow the named schema in :mod:`kanka_wiki_updater.sync.proposals`
+(:class:`~kanka_wiki_updater.sync.proposals.Proposal`).
 """
 
 from kanka_wiki_updater.core import state
