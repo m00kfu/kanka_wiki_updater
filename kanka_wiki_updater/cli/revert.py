@@ -25,10 +25,10 @@ Usage:
     python -m kanka_wiki_updater.cli revert --journal "2026-07-25 - Too Many Cooks"
 """
 
+import argparse
 import contextlib
 import io
 import re
-import sys
 
 from kanka_wiki_updater.core import colors, state
 from kanka_wiki_updater.core.entity_match import rel_id, rel_target
@@ -439,5 +439,13 @@ def _main_journal(journal_key):
 
 
 if __name__ == '__main__':
-    _journal = sys.argv[2] if len(sys.argv) > 2 and sys.argv[1] == '--journal' else None
-    main(journal=_journal)
+    parser = argparse.ArgumentParser(
+        description='Revert applied Kanka wiki changes.',
+    )
+    parser.add_argument(
+        '--journal',
+        metavar='ID-OR-TITLE',
+        help='revert every unreverted change from this journal '
+        '(by journal id or title) instead of just the most recent batch',
+    )
+    main(journal=parser.parse_args().journal)

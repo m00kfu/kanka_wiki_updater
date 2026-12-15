@@ -43,7 +43,7 @@ pytest --cov=kanka_wiki_updater           # coverage report
 ```
 
 Tests live in `tests/` mirroring the package structure:
-- `test_core/` — config, kanka_client, mentions, progress, state, colors (pure functions tested first)
+- `test_core/` — config, kanka_client, mentions, state, colors (pure functions tested first)
 - `test_llm/` — provider implementations
 - `test_sync/` — ingest callbacks, sync orchestrator, sync pipeline, relation conflicts, sync events, attitude helpers, relation types & parsing, reciprocals
 - `test_review/` — queue manager, review web routes
@@ -67,7 +67,6 @@ kanka_wiki_updater/
 │   ├── entity_match.py     # Shared entity-name resolution (tiered resolver + strict matcher) & relation accessors
 │   ├── kanka_client.py     # HTTP wrapper around Kanka API v1 (throttled ~1 req/2.1s)
 │   ├── mentions.py         # Entity resolution: [entity:N] links + fuzzy name matching
-│   ├── progress.py         # In-memory progress tracker with Unicode bar
 │   ├── prompts.py          # System/user prompt templates for LLM calls
 │   ├── relation_vocabulary.py # Single source of truth for relation labels: attitudes, symmetric/inverse maps, seed set (all tables derive from here)
 │   ├── state.py            # SQLite state API: sync cursor, pending queue, applied-log, processed journals

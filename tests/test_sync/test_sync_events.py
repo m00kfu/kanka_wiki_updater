@@ -1,7 +1,7 @@
 """Tests for review_web SSE event schema, helpers, and entity progress state.
 
 Covers:
-- ``_emit_sse()`` produces valid SSE frames (U1)
+- ``_SSECallbackEmitter`` produces valid SSE frames (U1)
 - Entity progress state creation/updates are thread-safe (U1)
 - Event type constants are defined correctly (U1)
 - ``get_entity_progress`` / ``set_entity_status`` handle edge cases (U1)
@@ -69,46 +69,55 @@ class TestEntityStatuses:
         assert len(rw.ENTITY_STATUSES) == len(set(rw.ENTITY_STATUSES))
 
 
-# ── _emit_sse() tests (U1) ────────────────────────────────────────────────
+# ── SSE frame serialization tests (U1) ─────────────────────────────────────
 
 
 class TestEmitSSE:
-    """Unit tests for the SSE serialization helper."""
+    """Unit tests for SSE frame serialization via _SSECallbackEmitter."""
+
+    def _emit_frame(self, event_type, data, job_id='emit-test'):
+        """Emit one event through the emitter; return the single buffered frame."""
+        from kanka_wiki_updater.review.web.sse import _SSECallbackEmitter, _sync_buffers
+
+        _SSECallbackEmitter(job_id).emit(event_type, data)
+        frames = list(_sync_buffers[job_id])
+        assert len(frames) == 1
+        return frames[0]
 
     def test_emits_correct_format(self, rw):
-        frame = rw._emit_sse('entity_progress', {'name': 'Kael'})
+        frame = self._emit_frame('entity_progress', {'name': 'Kael'})
         lines = frame.split('\n')
         assert lines[0] == 'event: entity_progress'
         assert lines[1].startswith('data: ')
 
     def test_json_escaped_data(self, rw):
         data = {'text': 'line with "quotes" and \\backslash'}
-        frame = rw._emit_sse('status_change', data)
+        frame = self._emit_frame('status_change', data)
         parsed = json.loads(frame.split('\n')[1][6:])  # strip 'data: '
         assert parsed['text'] == data['text']
 
     def test_empty_dict_payload(self, rw):
-        frame = rw._emit_sse('sync_start', {})
+        frame = self._emit_frame('sync_start', {})
         parts = frame.strip().split('\n')
         assert len(parts) == 2
         assert json.loads(parts[1][6:]) == {}
 
     def test_list_payload(self, rw):
         data = [{'status': 'running'}, {'count': 3}]
-        frame = rw._emit_sse('sync_complete', data)
+        frame = self._emit_frame('sync_complete', data)
         parsed = json.loads(frame.split('\n')[1][6:])
         assert parsed == data
 
     def test_ensures_ascii_false_preserves_unicode(self, rw):
         """ensure_ascii=False means unicode chars pass through."""
         data = {'name': 'Ñoño'}
-        frame = rw._emit_sse('entity_progress', data)
+        frame = self._emit_frame('entity_progress', data)
         # Should contain the raw unicode character, not \\u00d1
         assert 'Ñoño' in frame
 
     def test_trailing_double_newline(self, rw):
         """Each SSE frame must end with an empty line (\\n\\n)."""
-        frame = rw._emit_sse('entity_progress', {})
+        frame = self._emit_frame('entity_progress', {})
         assert frame.endswith('\n\n')
 
 

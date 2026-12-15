@@ -234,40 +234,6 @@ class RelationTypeTracker:
 
         return proposals
 
-    # ------------------------------------------------------------------
-    # Full Kanka scrape (Phase 3 — called later, not on by default)
-    # ------------------------------------------------------------------
-
-    def load_from_client(self, client) -> None:
-        """Scrape ALL relations from every entity in the campaign.
-
-        Fetches all entities (characters, locations, organizations, creatures),
-        collects every unique ``relation`` label, and stores counts for ranking.
-        """
-        self.known_types = {}
-        for kind, get_fn in (
-            ('character', client.get_characters),
-            ('location', client.get_locations),
-            ('organization', client.get_organizations),
-            ('creature', client.get_creatures),
-        ):
-            try:
-                rows = get_fn()
-            except Exception as e:
-                logger.warning('relation_types: load_from_client %s: ERROR — %s', kind, e)
-                continue
-            for row in rows or []:
-                rels = row.get('relations') or []
-                for rel in rels:
-                    label = (rel.get('relation') or '').strip()
-                    if label:
-                        self.known_types[label] = self.known_types.get(label, 0) + 1
-
-        import time as _time
-
-        self._last_scraped_at = _time.time()
-        self.save()
-
 
 def ensure_seeded(data_dir: str | None = None) -> bool:
     """Seed default relation types only when the DB table is empty.

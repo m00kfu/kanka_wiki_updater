@@ -35,14 +35,15 @@ Usage
     cancel_sync(job_id)              # ingest stops at the next checkpoint
 """
 
-import sys
+import logging
 import threading
 import time
-import traceback
 
 from kanka_wiki_updater.core import config as pkg_config
 from kanka_wiki_updater.core.kanka_client import KankaClient
 from kanka_wiki_updater.sync.ingest_journal import run_ingest
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Job state (protected by _lock)
@@ -228,8 +229,7 @@ def _job_runner(job_id, body, cancel_event):
     try:
         body(cancel_event)
     except Exception as e:
-        print(f'[SYNC ERROR] {e}', file=sys.stderr, flush=True)
-        traceback.print_exc(file=sys.stderr)
+        logger.exception('[SYNC ERROR] %s', e)
         with _lock:
             job = _jobs.get(job_id)
             if job and job['status'] != 'cancelled':

@@ -39,14 +39,6 @@ def _prune_sync_buffers():
             del _sync_buffers[jid]
 
 
-def _emit_sse(event_type, data):
-    """Serialize a typed event to SSE format.
-
-    Returns ``event: <type>\ndata: <json>\n\n``.
-    """
-    return f'event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n'
-
-
 class _SSECallbackEmitter:
     """Wraps per-job SSE infrastructure for structured callback emission.
 

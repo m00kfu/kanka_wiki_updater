@@ -82,9 +82,9 @@ def cancel_sync():
     """
     job_id = request.args.get('job_id')
     if not job_id:
-        return jsonify({'ok': False, 'error': 'Job not found'}), 404
+        return jsonify({'error': 'Job not found'}), 404
     if not sync_orchestrator.cancel_sync(job_id):
-        return jsonify({'ok': False, 'error': 'Job not found'}), 404
+        return jsonify({'error': 'Job not found'}), 404
     return jsonify({'ok': True, 'job_id': job_id})
 
 

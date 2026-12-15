@@ -180,37 +180,6 @@ def update_relation(proposal_id):
     return jsonify({'proposal': proposal, 'ok': True})
 
 
-@bp.route('/api/proposals/<proposal_id>/sync', methods=['POST'])
-def sync_proposal(proposal_id):
-    """Sync a single proposal to Kanka.io. Used before marking as applied."""
-    data = queue_manager.load_queue()
-    queue = data['proposals']
-    proposal = queue_manager.find_proposal(queue, proposal_id)
-    if proposal is None:
-        return jsonify({'error': 'Proposal not found'}), 404
-
-    with _sync_lock:
-        client = make_client()
-        index_cache = _shared_entity_index(client)
-        sync_result = sync_engine.apply_proposal(client, proposal, index_cache)
-        if proposal.get('created_entity_id'):
-            _register_created_entity(proposal, index_cache)
-
-    result = {
-        'ok': sync_result['ok'],
-        'message': sync_result['message'],
-        'warnings': sync_result.get('warnings', []),
-        'proposal': proposal,
-    }
-    if sync_result.get('ok'):
-        # Record the batch so the change is revertable (this route used
-        # to apply changes without logging a batch at all).
-        _state.log_applied_batch([proposal])
-    # Mark as applied after successful sync; caller should also update local state via /status
-    _state.save_queue(data)
-    return jsonify(result)
-
-
 @bp.route('/api/proposals/<proposal_id>/regenerate', methods=['POST'])
 def regenerate_proposal_route(proposal_id):
     """Re-run a truncated update or new-entity proposal through the LLM with higher token limits."""
@@ -244,7 +213,7 @@ def regenerate_proposal_route(proposal_id):
     try:
         client = make_client()
     except Exception as e:
-        return jsonify({'ok': False, 'error': f'Failed to initialize API client: {e}'}), 500
+        return jsonify({'error': f'Failed to initialize API client: {e}'}), 500
 
     tracker = queue_manager.get_tracker()
     result = synopsis_generator.regenerate_proposal(
@@ -265,7 +234,7 @@ def regenerate_proposal_route(proposal_id):
             code = 404
         else:
             code = 500
-        return jsonify({'ok': False, 'error': result['error']}), code
+        return jsonify({'error': result['error']}), code
 
     # Merge the new proposal into the existing queue entry.  A successful
     # regeneration means content now exists, so any stale ``_llm_error``

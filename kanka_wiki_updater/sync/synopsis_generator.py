@@ -23,8 +23,8 @@ Public API
 """
 
 import difflib
+import logging
 import re
-import sys
 import unicodedata
 
 from kanka_wiki_updater.core import config
@@ -62,6 +62,8 @@ from kanka_wiki_updater.sync.sync_events import (
     PROPOSAL_TYPE_UPDATE,
     PROPOSAL_TYPES,
 )
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Tunable thresholds (audit L3).  Deliberately NOT unified with the fuzzy
@@ -710,11 +712,11 @@ def build_synopsis_proposal(
     try:
         synopsis_result = chat_json(SYSTEM_PROMPT, user_prompt, max_tokens=max_tokens)
     except LLMError as e:
-        print(f'  ! LLM error for {entity["name"]}: {e}', file=sys.stderr)
+        logger.warning('LLM error for %s: %s', entity['name'], e)
         return {'_llm_error': str(e)}
     except Exception as e:
         # Catch broadly — a bad response from the model, network hiccup, etc.
-        print(f'  ! Error calling LLM for {entity["name"]}: {e}', file=sys.stderr)
+        logger.exception('Error calling LLM for %s: %s', entity['name'], e)
         return {'_llm_error': str(e)}
 
     # ── Call 2: Relation extraction (independent of synopsis result) ─
@@ -722,11 +724,11 @@ def build_synopsis_proposal(
         try:
             relation_result = chat_json(RELATION_SYSTEM_PROMPT, user_prompt, max_tokens=max_tokens)
         except LLMError as e:
-            print(f'  ! LLM error for {entity["name"]} (relations): {e}', file=sys.stderr)
+            logger.warning('LLM error for %s (relations): %s', entity['name'], e)
             # Don't fail the whole proposal — relations are optional.
             relation_result = {}
         except Exception as e:
-            print(f'  ! Error calling LLM for {entity["name"]} (relations): {e}', file=sys.stderr)
+            logger.exception('Error calling LLM for %s (relations): %s', entity['name'], e)
             relation_result = {}
 
     raw_proposed = synopsis_result.get('updated_entry', '') or entity['entry']
@@ -750,12 +752,10 @@ def build_synopsis_proposal(
     if no_text_change:
         if force:
             # Diagnostic: forced regenerations should not fail silently.
+            # (warning level so the note stays visible without log config.)
             _summary = (synopsis_result.get('change_summary') or '').strip()
             _detail = f' — LLM said: "{_summary}"' if _summary else ''
-            print(
-                f'  · Force-regen for {entity["name"]}: LLM returned no change{_detail}',
-                file=sys.stderr,
-            )
+            logger.warning('Force-regen for %s: LLM returned no change%s', entity['name'], _detail)
         return None  # model decided nothing meaningfully changed
 
     # ── Step: truncation / info-loss flags ─────────────────────────

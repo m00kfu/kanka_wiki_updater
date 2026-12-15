@@ -57,7 +57,7 @@ function populateTypeDatalist(types, allSimilar) {
 
 function makeOption(value) {
   var opt = document.createElement('option');
-  opt.value = value.replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  opt.value = value;  // DOM property assignment — no HTML escaping needed
   return opt;
 }
 
@@ -78,7 +78,7 @@ function populateEntityDatalists(entities) {
   dl.innerHTML = '';
   entities.forEach(function(e) {
     var opt = document.createElement('option');
-    opt.value = e.name.replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    opt.value = e.name;  // DOM property assignment — no HTML escaping needed
     opt.setAttribute('data-entity-id', e.id);
     dl.appendChild(opt);
   });
@@ -412,7 +412,7 @@ function renderContent() {
   html += '<div class="diff-section"><h3>' + synopsisHeading + ' ' + toggleBtn + '</h3><div class="diff-container">';
   if (editingField === 'synopsis') {
     var currentText = p.proposal_type === 'new_entity' ? p.draft_entry : p.proposed_entry;
-    html += '<textarea class="synopsis-editor" id="synopsisEditor">' + escapeHtmlForTextarea(stripHtml(currentText || '')) + '</textarea>';
+    html += '<textarea class="synopsis-editor" id="synopsisEditor">' + escapeHtml(stripHtml(currentText || '')) + '</textarea>';
   } else {
     if (p.proposal_type === 'new_entity') {
       var hasDraft = !!(p.draft_entry && p.draft_entry.trim());
@@ -435,8 +435,8 @@ function renderContent() {
     for (var rcIdx = 0; rcIdx < p.relation_changes.length; rcIdx++) {
       var rc = p.relation_changes[rcIdx];
       var actionClass = rc.action === 'create' ? 'rel-create' : rc.action === 'update' ? 'rel-update' : 'rel-delete';
-      var relAttrEsc = (rc.relation || '').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-      var targetAttrEsc = (rc.target_name || '').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+      var relAttrEsc = escapeAttr(rc.relation);
+      var targetAttrEsc = escapeAttr(rc.target_name);
       var badgeHtml = '';
       if (rc._type_status === 'new_suggested') {
         badgeHtml = '<span class="badge-new-type" style="margin-left:4px;">NEW</span>';
@@ -631,7 +631,7 @@ function renderSyncContent(content) {
         errorHtml = '<span class="error-indicator" data-error-id="' + errId + '" onclick="toggleErrorDetail(event)">&#9888;</span>' +
             '<div class="error-detail" id="' + errId + '" style="display:none;">' +
               escapeJsHtml(ent.error_message) +
-              ' <span class="error-close" onclick="closeErrorDetail(\'' + errId.replace(/'/g, "\\'") + '\')" style="cursor:pointer;margin-left:8px;color:var(--text-dim);">&#10007;</span>' +
+              ' <span class="error-close" onclick="closeErrorDetail(\'' + escapeJs(errId) + '\')" style="cursor:pointer;margin-left:8px;color:var(--text-dim);">&#10007;</span>' +
             '</div>';
       }
 
@@ -948,19 +948,17 @@ function escapeHtml(text) {
 }
 
 function escapeJsHtml(str) {
-  var escaped = (escapeHtml(str || '')).replace(/\\/g, '\\').replace(/'/g, "\\'");
-  return escaped.replace(/\r\n/g, '<br>').replace(/\r/g, '<br>').replace(/\n/g, '<br>')
-    .replace(/\\n/g, '\\n').replace(/\\r/g, '\\r');
+  // escapeHtml covers & < >; the quote escape keeps the result safe when a
+  // consumer embeds it in a JS string literal. (Trailing backslash/newline
+  // replacements that used to live here were verified no-ops — removed.)
+  var escaped = (escapeHtml(str || '')).replace(/'/g, "\\'");
+  return escaped.replace(/\r\n/g, '<br>').replace(/\r/g, '<br>').replace(/\n/g, '<br>');
 }
 
 // Attribute-value escaping for href/src (R-N2): escapeHtml covers & < >, so
 // quotes get explicit entity treatment.
 function escapeAttr(str) {
   return escapeHtml(str || '').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
-function escapeHtmlForTextarea(str) {
-  return escapeHtml(str || '');
 }
 
 function escapeJs(str) {
@@ -1541,7 +1539,7 @@ async function addRelation() {
       var dl = document.getElementById('relationTypeDatalist');
       if (dl) {
         var opt = document.createElement('option');
-        opt.value = relation.replace(/"/g, '&quot;').replace(/</g, '&lt;');
+        opt.value = relation;  // DOM property assignment — no HTML escaping needed
         dl.appendChild(opt);
       }
     }

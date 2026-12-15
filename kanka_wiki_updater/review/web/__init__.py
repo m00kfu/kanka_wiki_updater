@@ -23,7 +23,6 @@ from kanka_wiki_updater.review.web.routes_meta import bp as meta_bp
 from kanka_wiki_updater.review.web.routes_revert import bp as revert_bp
 from kanka_wiki_updater.review.web.routes_review import bp as review_bp
 from kanka_wiki_updater.review.web.routes_sync import bp as sync_bp
-from kanka_wiki_updater.review.web.sse import _emit_sse as _emit_sse
 from kanka_wiki_updater.review.web.sse import _SSECallbackEmitter as _SSECallbackEmitter
 from kanka_wiki_updater.sync.sync_events import ENTITY_STATUSES as ENTITY_STATUSES
 from kanka_wiki_updater.sync.sync_events import EVENT_ENTITY_PROGRESS as EVENT_ENTITY_PROGRESS

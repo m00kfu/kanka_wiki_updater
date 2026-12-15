@@ -3,7 +3,6 @@
 import os
 import sys
 from pathlib import Path
-from unittest import mock
 
 import pytest
 
@@ -340,89 +339,6 @@ def test_load_preserves_last_scraped(rt_db):
     t2 = RelationTypeTracker(data_dir=str(rt_db))
     t2.load()
     assert t2._last_scraped_at == 12345.0
-
-
-# ---------------------------------------------------------------------------
-# load_from_client (mock-based)
-# ---------------------------------------------------------------------------
-
-
-def test_load_from_client_populated(rt_db):
-    """Entities with various relation labels → correct counts."""
-    import kanka_wiki_updater.core.config as config
-    from kanka_wiki_updater.core import db
-
-    config.DATA_DIR = str(rt_db)
-    db.close_all()
-    db.init_db()
-
-    t = RelationTypeTracker(data_dir=str(rt_db))
-
-    mock_client = mock.MagicMock()
-    mock_client.get_characters.return_value = [
-        {
-            'relations': [
-                {'relation': 'Ally', 'target_id': 1},
-                {'relation': 'Enemy', 'target_id': 2},
-            ],
-        },
-        {
-            'relations': [
-                {'relation': 'Ally', 'target_id': 3},
-            ],
-        },
-    ]
-    mock_client.get_locations.return_value = []
-    mock_client.get_organizations.return_value = []
-    mock_client.get_creatures.return_value = []
-
-    t.load_from_client(mock_client)
-
-    assert t.known_types == {'Ally': 2, 'Enemy': 1}
-
-
-def test_load_from_client_empty_campaign(rt_db):
-    """No relations on any entity → empty known set."""
-    import kanka_wiki_updater.core.config as config
-    from kanka_wiki_updater.core import db
-
-    config.DATA_DIR = str(rt_db)
-    db.close_all()
-    db.init_db()
-
-    t = RelationTypeTracker(data_dir=str(rt_db))
-
-    mock_client = mock.MagicMock()
-    for fn in ('get_characters', 'get_locations', 'get_organizations', 'get_creatures'):
-        getattr(mock_client, fn).return_value = []
-
-    t.load_from_client(mock_client)
-
-    assert t.known_types == {}
-
-
-def test_load_from_client_api_error_is_tolerated(rt_db):
-    """API error for one kind doesn't prevent others from being scraped."""
-    import kanka_wiki_updater.core.config as config
-    from kanka_wiki_updater.core import db
-
-    config.DATA_DIR = str(rt_db)
-    db.close_all()
-    db.init_db()
-
-    t = RelationTypeTracker(data_dir=str(rt_db))
-
-    mock_client = mock.MagicMock()
-    mock_client.get_characters.side_effect = Exception('Network error')
-    mock_client.get_locations.return_value = [
-        {'relations': [{'relation': 'Sacred Site', 'target_id': 1}]},
-    ]
-    mock_client.get_organizations.return_value = []
-    mock_client.get_creatures.return_value = []
-
-    t.load_from_client(mock_client)
-
-    assert t.known_types == {'Sacred Site': 1}
 
 
 # ---------------------------------------------------------------------------
