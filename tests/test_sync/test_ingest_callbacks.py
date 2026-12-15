@@ -1,7 +1,7 @@
 """Comprehensive tests for the ingest callback system and SSE integration (U4).
 
 Covers:
-- U4a: Unit tests for _default_callbacks() and callback override behavior
+- U4a: Unit tests for default_callbacks() and callback override behavior
 - U4b: Integration test for /api/sync/run → SSE stream with mocked KankaClient
 - U4c: Cancellation edge case tests (cancel mid-sync, cancel after completion)
 """
@@ -41,7 +41,7 @@ def _seed_job(job_id, status, buffer=None, progress=None, error=None):
 
 
 # ============================================================================
-# U4a: Unit tests for _default_callbacks() and callback override
+# U4a: Unit tests for default_callbacks() and callback override
 # ============================================================================
 
 
@@ -49,9 +49,9 @@ class TestDefaultCallbacks:
     """Verify all 8 event type keys exist and are callable no-ops."""
 
     def test_all_event_keys_present(self):
-        from kanka_wiki_updater.sync.ingest_journal import _default_callbacks
+        from kanka_wiki_updater.sync.sync_events import default_callbacks
 
-        cbs = _default_callbacks()
+        cbs = default_callbacks()
         expected_keys = {
             'entity_started',
             'llm_result',
@@ -65,17 +65,17 @@ class TestDefaultCallbacks:
         assert set(cbs.keys()) == expected_keys
 
     def test_all_callbacks_are_callables(self):
-        from kanka_wiki_updater.sync.ingest_journal import _default_callbacks
+        from kanka_wiki_updater.sync.sync_events import default_callbacks
 
-        cbs = _default_callbacks()
+        cbs = default_callbacks()
         for key, cb in cbs.items():
             assert callable(cb), f'Callback {key!r} is not callable: {type(cb)}'
 
     def test_default_callbacks_return_none(self):
         """Default callbacks should be no-ops that return None."""
-        from kanka_wiki_updater.sync.ingest_journal import _default_callbacks
+        from kanka_wiki_updater.sync.sync_events import default_callbacks
 
-        cbs = _default_callbacks()
+        cbs = default_callbacks()
 
         # entity_started(entity_name, journal_name)
         assert cbs['entity_started']('Kael', 'Session 1') is None
@@ -102,14 +102,14 @@ class TestDefaultCallbacks:
 
     def test_custom_callbacks_override_specified_keys(self):
         """Provided callbacks should override defaults for specified keys only."""
-        from kanka_wiki_updater.sync.ingest_journal import _default_callbacks
+        from kanka_wiki_updater.sync.sync_events import default_callbacks
 
         call_log = []
 
         def custom_entity_started(entity_name, journal_name):
             call_log.append(('entity_started', entity_name, journal_name))
 
-        cbs = _default_callbacks()
+        cbs = default_callbacks()
         cbs.update({'entity_started': custom_entity_started})
 
         # Custom callback was called
@@ -383,7 +383,8 @@ class TestCancellationEdgeCases:
         """Cancelled ingest should not process any more journals."""
         from threading import Event
 
-        from kanka_wiki_updater.sync.ingest_journal import _default_callbacks, run_ingest
+        from kanka_wiki_updater.sync.ingest_journal import run_ingest
+        from kanka_wiki_updater.sync.sync_events import default_callbacks
 
         cancelled = Event()
         # Pre-set the cancellation flag before starting
@@ -408,7 +409,7 @@ class TestCancellationEdgeCases:
         ]
 
         calls = []
-        cbs = _default_callbacks()
+        cbs = default_callbacks()
         cbs['sync_started'] = lambda *a: calls.append('started')
         cbs['journal_completed'] = lambda *a: calls.append('completed')
         cbs['sync_completed'] = lambda *a: calls.append('done')
@@ -436,7 +437,8 @@ class TestCancellationEdgeCases:
         no sleep-based racing (the old sleep-then-cancel version was flaky
         under load: trivial mock journals could all finish before the cancel).
         """
-        from kanka_wiki_updater.sync.ingest_journal import _default_callbacks, run_ingest
+        from kanka_wiki_updater.sync.ingest_journal import run_ingest
+        from kanka_wiki_updater.sync.sync_events import default_callbacks
 
         cancelled = threading.Event()
         in_llm = threading.Event()  # set once journal 1 reaches the LLM call
@@ -461,7 +463,7 @@ class TestCancellationEdgeCases:
             release_llm.wait(timeout=10)
             return {'new_entities': []}
 
-        cbs = _default_callbacks()
+        cbs = default_callbacks()
         cbs['entity_started'] = lambda *a: None
         cbs['llm_result'] = lambda *a: None
         cbs['journal_completed'] = lambda journal_name, _, __: None
@@ -846,16 +848,6 @@ class TestMergeCallbacks:
         assert set(merged) == VALID_CALLBACK_KEYS
         # Untouched keys remain no-op defaults and stay callable
         merged['sync_completed'](1, 2)  # does not raise
-
-
-class TestIngestJournalAlias:
-    """ingest_journal._default_callbacks stays a thin alias of the contract."""
-
-    def test_alias_matches_sync_events_defaults(self):
-        from kanka_wiki_updater.sync import ingest_journal
-        from kanka_wiki_updater.sync.sync_events import default_callbacks
-
-        assert ingest_journal._default_callbacks is default_callbacks
 
 
 # ============================================================================

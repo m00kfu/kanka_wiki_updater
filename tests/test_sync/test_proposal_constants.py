@@ -95,6 +95,8 @@ class TestThresholdConstants:
         assert entity_match.SUBSTRING_MIN_LENGTH == 5
         assert entity_match.FUZZY_MATCH_CUTOFF == 0.8
         assert entity_match.FUZZY_MAX_CANDIDATES == 5
+        assert entity_match.KNOWN_NAME_SHORT_THRESHOLD == 4
+        assert entity_match.KNOWN_NAME_FUZZY_RATIO == 0.65
 
     def test_relation_types_suggest_ratio(self):
         assert relation_types.SUGGEST_FUZZY_RATIO == 0.6
@@ -102,16 +104,16 @@ class TestThresholdConstants:
     def test_synopsis_generator_thresholds(self):
         assert synopsis_generator.JOURNAL_NAME_MAX_LENGTH == 120
         assert synopsis_generator.INFO_LOSS_THRESHOLD == 0.65
-        assert synopsis_generator.KNOWN_NAME_SHORT_THRESHOLD == 4
-        assert synopsis_generator.KNOWN_NAME_FUZZY_RATIO == 0.65
         assert synopsis_generator.REGEN_TOKEN_MULTIPLIER == 2
 
     def test_info_loss_and_fuzzy_ratio_stay_separate(self):
         # Both happen to be 0.65 but serve different purposes — deliberately
         # not merged into one constant; each is referenced independently at
         # its own use-site, so changing one must not change the other.
+        from kanka_wiki_updater.core import entity_match
+
         assert synopsis_generator.INFO_LOSS_THRESHOLD == 0.65
-        assert synopsis_generator.KNOWN_NAME_FUZZY_RATIO == 0.65
+        assert entity_match.KNOWN_NAME_FUZZY_RATIO == 0.65
 
 
 if __name__ == '__main__':

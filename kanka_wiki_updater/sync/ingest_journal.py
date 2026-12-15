@@ -33,7 +33,7 @@ import time
 
 from kanka_wiki_updater.core import config, state
 from kanka_wiki_updater.core.debug import make_debug
-from kanka_wiki_updater.core.entity_match import build_entity_index
+from kanka_wiki_updater.core.entity_match import build_entity_index, is_known_entity
 from kanka_wiki_updater.core.kanka_client import KankaClient
 from kanka_wiki_updater.core.mentions import (
     MENTION_DISPLAY_RE,
@@ -47,14 +47,10 @@ from kanka_wiki_updater.sync.proposals import (
     make_new_entity_proposal,
 )
 from kanka_wiki_updater.sync.relation_types import RelationTypeTracker
-from kanka_wiki_updater.sync.sync_events import (
-    default_callbacks,
-    merge_callbacks,
-)
+from kanka_wiki_updater.sync.sync_events import merge_callbacks
 from kanka_wiki_updater.sync.synopsis_generator import (
     NEW_ENTITY_SYSTEM_PROMPT,
     NEW_ENTITY_USER_PROMPT_TEMPLATE,
-    _is_known_entity,
     build_synopsis_proposal,
     chat_json,
 )
@@ -62,15 +58,6 @@ from kanka_wiki_updater.sync.synopsis_generator import (
 logger = logging.getLogger(__name__)
 
 _debug = make_debug('INGEST')
-
-
-# ---------------------------------------------------------------------------
-# Callback contract — declared in sync_events; re-exported here for back-compat
-# ---------------------------------------------------------------------------
-
-# Back-compat alias: the contract home is sync_events.default_callbacks()
-# (tests and any external callers may import either name).
-_default_callbacks = default_callbacks
 
 
 # ---------------------------------------------------------------------------
@@ -144,7 +131,7 @@ def propose_new_entities(journal, known_names):
         if not name or name.lower() in known_lower:
             continue
 
-        if _is_known_entity(name, known_names):
+        if is_known_entity(name, known_names):
             logger.warning('      ! Skipping "%s" -- matches existing entity (substring/fuzzy)', name)
             continue
 

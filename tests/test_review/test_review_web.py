@@ -2023,8 +2023,8 @@ class TestSyncEntityResults:
         with (
             umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
             umock.patch(
-                'kanka_wiki_updater.sync.synopsis_generator.build_entity_index',
-                return_value=index if index is not None else {},
+                'kanka_wiki_updater.review.web.routes_sync._shared_entity_index',
+                return_value=(index if index is not None else {}, {}),
             ),
             umock.patch(
                 'kanka_wiki_updater.sync.ingest_journal.find_mentioned_entities',

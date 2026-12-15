@@ -16,18 +16,25 @@ Two resolution entry points, on purpose:
 - :func:`exact_entity_match` — strict, case-insensitive exact match only.
   Used where silently binding to a near-miss entity would be wrong
   (attitude-delta lookup, regenerate route).
+
+One dedup-filter matcher, also on purpose:
+- :func:`is_known_entity` — "is this suggested name ALREADY a known entity?"
+  (substring both directions + first-word fuzzy + accent-insensitive). Used
+  to filter false-positive new-entity suggestions during ingest; distinct
+  from resolution (name → id) and strict lookup.
 """
 
 import difflib
 import re
 import sys
+import unicodedata
 
 from kanka_wiki_updater.core.debug import make_debug
 from kanka_wiki_updater.core.mentions import KINDS_ALT
 
 # Name-matching tunables for resolve_entity_name's tiered strategy.
 # Deliberately NOT shared with mentions.py's fuzzy thresholds (0.84/0.7) or
-# the relation-type/known-name ratios — different domains, tuned separately.
+# the relation-type ratios — different domains, tuned separately.
 SUBSTRING_MIN_LENGTH = 5  # min needle length for the substring fallback (avoids matching short words like "orders")
 FUZZY_MATCH_CUTOFF = 0.8  # difflib.get_close_matches ratio floor for the fuzzy fallback
 FUZZY_MAX_CANDIDATES = 5  # n passed to difflib.get_close_matches
@@ -275,3 +282,65 @@ def exact_entity_match(name, index):
         if (data.get('name') or '').strip().lower() == needle:
             return eid
     return None
+
+
+# Dedup-filter tunables for is_known_entity.  Deliberately separate from the
+# resolution tunables above — the dedup filter trades precision for recall
+# (a false positive only costs a re-proposed name, a false negative silently
+# drops a real entity), so its thresholds are tuned independently.
+KNOWN_NAME_SHORT_THRESHOLD = 4  # skip substring/fuzzy known-name checks for shorter names
+KNOWN_NAME_FUZZY_RATIO = 0.65  # first-word fuzzy-match ratio for known-name dedup
+
+
+def is_known_entity(name: str, known_names: list[str]) -> bool:
+    """Return True if *name* is already an existing entity (exact/substring/fuzzy).
+
+    Used to filter false-positive new-entity suggestions from the LLM.  Short
+    names (< 4 characters) skip substring and fuzzy checks to avoid matching
+    common words against many candidate names.
+
+    Uses unicodedata.NFKD decompose + ASCII ignore for accent-insensitive
+    comparison so "Jose" matches "José".
+    """
+    if not name:
+        return False
+
+    # --- exact, case-insensitive match -----------------------------------
+    lower_known = {n.lower().strip() for n in known_names}
+    if name.lower().strip() in lower_known:
+        return True
+
+    def _accent_strip(text: str) -> str:
+        return unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode()
+
+    suggestion_normalized = _accent_strip(name.strip())
+    suggestion_lower = suggestion_normalized.lower()
+
+    for raw_known in known_names:
+        known_stripped = raw_known.strip()
+        known_normalized = _accent_strip(known_stripped)
+        known_lower = known_normalized.lower()
+
+        if not known_lower:
+            continue
+
+        # --- substring checks --------------------------------------------
+        if len(name) >= KNOWN_NAME_SHORT_THRESHOLD and known_lower.find(suggestion_lower) != -1:
+            return True  # suggestion is a substring of a known name
+
+        if len(known_stripped) >= KNOWN_NAME_SHORT_THRESHOLD and suggestion_lower.find(known_lower) != -1:
+            return True  # known name is a substring of the suggestion
+
+        # --- fuzzy first-word match --------------------------------------
+        if len(name) < KNOWN_NAME_SHORT_THRESHOLD:
+            continue  # skip for short names to avoid false positives
+
+        sugg_first = suggestion_normalized.split()[0] if suggestion_normalized.split() else ''
+        know_first = known_normalized.split()[0] if known_normalized.split() else ''
+
+        if sugg_first and know_first:
+            ratio = difflib.SequenceMatcher(None, sugg_first, know_first).ratio()
+            if ratio > KNOWN_NAME_FUZZY_RATIO:
+                return True
+
+    return False

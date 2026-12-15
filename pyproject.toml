@@ -32,8 +32,6 @@ select = ["E", "F", "I", "W", "UP", "B", "C4", "SIM", "RUF"]
 ignore = []
 
 [tool.ruff.lint.per-file-ignores]
-# Side-effect imports for test mocking (same pattern as review_web.py)
-"kanka_wiki_updater/sync/sync_engine.py" = ["F401"]
 # LLM prompt templates: long single-line rules and exact whitespace are part of
 # the prompt content — wrapping lines would alter what the model receives.
 "kanka_wiki_updater/core/prompts.py" = ["E501", "W291", "W293"]

@@ -42,6 +42,7 @@ import time
 from kanka_wiki_updater.core import config as pkg_config
 from kanka_wiki_updater.core.kanka_client import KankaClient
 from kanka_wiki_updater.sync.ingest_journal import run_ingest
+from kanka_wiki_updater.sync.sync_events import ENTITY_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -104,15 +105,29 @@ def _evict_locked():
 # ── Progress helpers (thread-safe) ──────────────────────────────────────────
 
 
+def _live_progress(job):
+    """Return the job's live (mutable) progress dict, creating it if needed.
+
+    Caller must hold ``_lock``. Unlike :func:`get_entity_progress`, this returns
+    the actual stored dict so the ingest thread can mutate it in place.
+    """
+    if 'progress' not in job:
+        job['progress'] = {}
+    return job['progress']
+
+
 def get_entity_progress(job_id):
-    """Return the entity progress dict for *job_id*, creating it if needed."""
+    """Return a shallow copy of the entity progress dict for *job_id*.
+
+    Returns ``None`` if the job is unknown. The copy is a read-only snapshot:
+    external callers can inspect it without racing the ingest thread's
+    mutations to the live dict.
+    """
     job = _jobs.get(job_id)
     if job is None:
         return None
     with _lock:
-        if 'progress' not in job:
-            job['progress'] = {}
-        return job['progress']
+        return dict(_live_progress(job))
 
 
 def set_entity_status(job_id, key, status, **extra):
@@ -128,15 +143,13 @@ def set_entity_status(job_id, key, status, **extra):
     **extra
         Additional fields (e.g. ``error_message``, ``source_journal_url``).
     """
-    # Import here to avoid circular imports at module load time
-    from kanka_wiki_updater.sync.sync_events import ENTITY_STATUSES
-
     if status not in ENTITY_STATUSES:
         raise ValueError(f'Invalid entity status {status!r}; must be one of {ENTITY_STATUSES}')
-    progress = get_entity_progress(job_id)
-    if progress is None:
+    job = _jobs.get(job_id)
+    if job is None:
         return
     with _lock:
+        progress = _live_progress(job)
         entry = progress.get(key, {})
         entry['name'] = key[1]
         entry['journal_name'] = key[0]

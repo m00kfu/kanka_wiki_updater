@@ -1,14 +1,11 @@
 """Tests for sync pipeline pure functions."""
 
-from kanka_wiki_updater.core.entity_match import build_entity_index
+from kanka_wiki_updater.core.entity_match import build_entity_index, is_known_entity
 from kanka_wiki_updater.sync.ingest_journal import (
     find_mentioned_entities,
     journal_sort_key,
 )
-from kanka_wiki_updater.sync.synopsis_generator import (
-    _is_known_entity,
-    relation_summary,
-)
+from kanka_wiki_updater.sync.synopsis_generator import relation_summary
 
 # --- build_entity_index tests (Task 9) ---
 
@@ -266,75 +263,75 @@ def test_journal_sort_key_no_date_or_created():
     assert result[4] == ''
 
 
-# --- _is_known_entity tests (Task 15: filter false-positive new entities) ---
+# --- is_known_entity tests (Task 15: filter false-positive new entities) ---
 
 
 def test_is_known_entity_exact_match():
-    assert _is_known_entity('Alice', ['alice', 'Bob', 'Castle']) is True
-    assert _is_known_entity('ALICE', ['alice', 'Bob', 'Castle']) is True
+    assert is_known_entity('Alice', ['alice', 'Bob', 'Castle']) is True
+    assert is_known_entity('ALICE', ['alice', 'Bob', 'Castle']) is True
 
 
 def test_is_known_entity_substring_in_known_name():
     # Suggestion "Aerendyl" matches known entity "Aerendyl Stonehand"
-    assert _is_known_entity('Aerendyl', ['Aerendyl Stonehand', 'Bob']) is True
+    assert is_known_entity('Aerendyl', ['Aerendyl Stonehand', 'Bob']) is True
 
 
 def test_is_known_entity_known_name_is_substring_of_suggestion():
     # Suggestion "Aerendyl Stonehand the Great" contains known name "Aerendyl Stonehand"
-    assert _is_known_entity('Aerendyl Stonehand the Great', ['Aerendyl Stonehand']) is True
+    assert is_known_entity('Aerendyl Stonehand the Great', ['Aerendyl Stonehand']) is True
 
 
 def test_is_known_entity_fuzzy_first_word_match():
     # First-word fuzzy match: "Aerendel" vs "Aerendyl" are very close
-    assert _is_known_entity('Aerendel', ['Aerendyl', 'Bob the Bard']) is True
+    assert is_known_entity('Aerendel', ['Aerendyl', 'Bob the Bard']) is True
 
 
 def test_is_known_entity_no_match():
-    assert _is_known_entity('Zephyr Stormwind', ['Alice', 'Waterdeep', 'Bob']) is False
+    assert is_known_entity('Zephyr Stormwind', ['Alice', 'Waterdeep', 'Bob']) is False
 
 
 def test_is_known_entity_empty_name():
-    assert _is_known_entity('', ['Alice']) is False
+    assert is_known_entity('', ['Alice']) is False
 
 
 def test_is_known_entity_short_suggestion_skipped_for_substring_and_fuzzy():
     # Short suggestions skip fuzzy matching to avoid false positives, but
     # exact match still works. Substring checks are also skipped for very
     # short names (< 4 chars) since they'd be substrings of many names.
-    assert _is_known_entity('A', ['Alice', 'Bob']) is False  # single char -- too short even for substring
-    assert _is_known_entity('Of', ['Officer', 'Waterdeep']) is False  # too short for fuzzy
+    assert is_known_entity('A', ['Alice', 'Bob']) is False  # single char -- too short even for substring
+    assert is_known_entity('Of', ['Officer', 'Waterdeep']) is False  # too short for fuzzy
 
 
 def test_is_known_entity_case_insensitive():
-    assert _is_known_entity('WATERDEEP', ['waterdeep']) is True
-    assert _is_known_entity('waterdeep', ['Waterdeep']) is True
+    assert is_known_entity('WATERDEEP', ['waterdeep']) is True
+    assert is_known_entity('waterdeep', ['Waterdeep']) is True
 
 
 def test_is_known_entity_full_name_fuzzy_match():
     # Full-name fuzzy matching catches near-misses where neither name is a
     # substring of the other but they share significant overlap.
     # "Aerendel Stoneclaw" vs "Lord Aerendyl" differ in second word, ratio ~0.45
-    assert _is_known_entity('Aerendel Stoneclaw', ['Lord Aerendyl']) is False
+    assert is_known_entity('Aerendel Stoneclaw', ['Lord Aerendyl']) is False
     # But "Aerendel Stormwind" vs "Aerendyl Stormwind" share most chars (ratio ~0.89)
-    assert _is_known_entity('Aerendel Stormwind', ['Aerendyl Stormwind']) is True
+    assert is_known_entity('Aerendel Stormwind', ['Aerendyl Stormwind']) is True
 
 
 def test_is_known_entity_unicode_accent_normalization():
     # Accented names should match their unaccented equivalents.
-    assert _is_known_entity('Jose', ['Jos\u00e9']) is True
-    assert _is_known_entity('Jos\u00e9', ['Jose']) is True
+    assert is_known_entity('Jose', ['Jos\u00e9']) is True
+    assert is_known_entity('Jos\u00e9', ['Jose']) is True
 
 
 def test_is_known_entity_trailing_space_in_known_name():
     # Trailing/leading whitespace in known names should not prevent matching.
-    assert _is_known_entity('Aerendyl', [' Aerendyl ']) is True
-    assert _is_known_entity('  Aerendyl  ', ['Aerendyl']) is True
+    assert is_known_entity('Aerendyl', [' Aerendyl ']) is True
+    assert is_known_entity('  Aerendyl  ', ['Aerendyl']) is True
 
 
 def test_is_known_entity_partial_name_is_substring():
     # A suggestion that is a substring of an existing entity name should match.
-    assert _is_known_entity('Stonehand', ['Aerendyl Stonehand']) is True
-    assert _is_known_entity('Aerendel', ['Lord Aerendyl']) is False  # not a substring, fuzzy < threshold
+    assert is_known_entity('Stonehand', ['Aerendyl Stonehand']) is True
+    assert is_known_entity('Aerendel', ['Lord Aerendyl']) is False  # not a substring, fuzzy < threshold
 
 
 # --- build_synopsis_proposal truncation flag tests (Task 16: truncated output detection) ---

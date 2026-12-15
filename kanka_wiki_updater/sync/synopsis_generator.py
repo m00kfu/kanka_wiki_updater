@@ -22,10 +22,8 @@ Public API
 * ``relation_summary(relations, index)`` — human-readable summary for prompts.
 """
 
-import difflib
 import logging
 import re
-import unicodedata
 
 from kanka_wiki_updater.core import config
 from kanka_wiki_updater.core.entity_match import (
@@ -56,6 +54,7 @@ from kanka_wiki_updater.sync.proposals import (
     build_journal_url,
     is_llm_error_stub,
 )
+from kanka_wiki_updater.sync.relation_types import RelationTypeTracker, get_inverse_label
 from kanka_wiki_updater.sync.sync_events import (
     PROPOSAL_STATUS_PENDING,
     PROPOSAL_TYPE_NEW_ENTITY,
@@ -73,8 +72,6 @@ logger = logging.getLogger(__name__)
 
 JOURNAL_NAME_MAX_LENGTH = 120  # journal "names" longer than this are entry-body pastes, not names
 INFO_LOSS_THRESHOLD = 0.65  # new text < 65% of previous length → flag as potentially truncated
-KNOWN_NAME_SHORT_THRESHOLD = 4  # skip substring/fuzzy known-name checks for shorter names
-KNOWN_NAME_FUZZY_RATIO = 0.65  # first-word fuzzy-match ratio for known-name dedup
 REGEN_TOKEN_MULTIPLIER = 2  # regeneration calls get 2x the normal token budget
 
 # ---------------------------------------------------------------------------
@@ -472,8 +469,6 @@ def _generate_reciprocals(relation_changes: list[dict], owner_name: str) -> list
 
     Returns a new list with original entries first, then their reciprocals appended.
     """
-    from .relation_types import get_inverse_label  # avoid circular at module load
-
     result = []
     for rc in relation_changes:
         action = (rc.get('action') or '').strip().lower()
@@ -801,66 +796,12 @@ def build_synopsis_proposal(
     }
 
 
-def _is_known_entity(name: str, known_names: list[str]) -> bool:
-    """Return True if *name* is already an existing entity (exact/substring/fuzzy).
-
-    Used to filter false-positive new-entity suggestions from the LLM.  Short
-    names (< 4 characters) skip substring and fuzzy checks to avoid matching
-    common words against many candidate names.
-
-    Uses unicodedata.NFKD decompose + ASCII ignore for accent-insensitive
-    comparison so "Jose" matches "José".
-    """
-    if not name:
-        return False
-
-    # --- exact, case-insensitive match -----------------------------------
-    lower_known = {n.lower().strip() for n in known_names}
-    if name.lower().strip() in lower_known:
-        return True
-
-    def _accent_strip(text: str) -> str:
-        return unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode()
-
-    suggestion_normalized = _accent_strip(name.strip())
-    suggestion_lower = suggestion_normalized.lower()
-
-    for raw_known in known_names:
-        known_stripped = raw_known.strip()
-        known_normalized = _accent_strip(known_stripped)
-        known_lower = known_normalized.lower()
-
-        if not known_lower:
-            continue
-
-        # --- substring checks --------------------------------------------
-        if len(name) >= KNOWN_NAME_SHORT_THRESHOLD and known_lower.find(suggestion_lower) != -1:
-            return True  # suggestion is a substring of a known name
-
-        if len(known_stripped) >= KNOWN_NAME_SHORT_THRESHOLD and suggestion_lower.find(known_lower) != -1:
-            return True  # known name is a substring of the suggestion
-
-        # --- fuzzy first-word match --------------------------------------
-        if len(name) < KNOWN_NAME_SHORT_THRESHOLD:
-            continue  # skip for short names to avoid false positives
-
-        sugg_first = suggestion_normalized.split()[0] if suggestion_normalized.split() else ''
-        know_first = known_normalized.split()[0] if known_normalized.split() else ''
-
-        if sugg_first and know_first:
-            ratio = difflib.SequenceMatcher(None, sugg_first, know_first).ratio()
-            if ratio > KNOWN_NAME_FUZZY_RATIO:
-                return True
-
-    return False
-
-
 # ---------------------------------------------------------------------------
 # Regeneration (used by review_web and future TUI)
 # ---------------------------------------------------------------------------
 
 
-def regenerate_proposal(client, proposal, force=False, relation_tracker=None):
+def regenerate_proposal(client, proposal, force=False, relation_tracker=None, index=None):
     """Re-run a truncated update or new-entity proposal through the LLM with higher token limits.
 
     For **update** proposals: fetches fresh data from Kanka (source journal + current entity
@@ -880,6 +821,12 @@ def regenerate_proposal(client, proposal, force=False, relation_tracker=None):
     relation_tracker : RelationTypeTracker | None, optional
         If provided, known relation types are injected into prompts and proposed
         relation labels are validated against them.
+    index : dict | None, optional
+        Pre-built entity index (``{entity_id: {...}}``).  When supplied, the
+        paginated per-kind index build is skipped entirely; callers that already
+        hold a cached index (e.g. the review web's TTL-cached shared index) pass
+        it here to avoid re-fetching the whole wiki on every regeneration.
+        ``None`` (default) builds a fresh index from *client*.
 
     Returns
     -------
@@ -922,6 +869,7 @@ def regenerate_proposal(client, proposal, force=False, relation_tracker=None):
             src_journal,
             regen_max,
             force=force,
+            index=index,
         )
     else:
         return _regenerate_update(
@@ -931,10 +879,11 @@ def regenerate_proposal(client, proposal, force=False, relation_tracker=None):
             regen_max,
             force=force,
             relation_tracker=relation_tracker,
+            index=index,
         )
 
 
-def regenerate_skipped_entity(client, *, journal_name=None, journal_id=None, entity_name=''):
+def regenerate_skipped_entity(client, *, journal_name=None, journal_id=None, entity_name='', index=None):
     """Regenerate a proposal for an entity the LLM skipped during sync.
 
     Locates the source journal (by id, else by exact-name scan — no cursor
@@ -954,6 +903,9 @@ def regenerate_skipped_entity(client, *, journal_name=None, journal_id=None, ent
         Journal id (preferred identifier when present).
     entity_name : str
         Entity name to regenerate (matched case-insensitively).
+    index : dict | None, optional
+        Pre-built entity index.  When supplied, the paginated per-kind index
+        build is skipped; ``None`` (default) builds a fresh index from *client*.
 
     Returns
     -------
@@ -972,10 +924,10 @@ def regenerate_skipped_entity(client, *, journal_name=None, journal_id=None, ent
     State-free by design: the caller persists outcomes (entity-result log /
     proposal queue) — the same division of labour as :func:`regenerate_proposal`.
     """
-    # Function-level imports: ingest_journal imports this module, so a
-    # module-level import there would be circular.
+    # find_mentioned_entities stays function-level on purpose: ingest_journal
+    # imports this module at module level, so importing it back here would be
+    # circular. RelationTypeTracker has no such cycle (imported at module level).
     from kanka_wiki_updater.sync.ingest_journal import find_mentioned_entities
-    from kanka_wiki_updater.sync.relation_types import RelationTypeTracker
 
     result = {
         'status': 'error',
@@ -1013,12 +965,13 @@ def regenerate_skipped_entity(client, *, journal_name=None, journal_id=None, ent
     result['journal'] = jname
 
     # --- Resolve the entity by name (mentioned-in-journal first) ----------
-    try:
-        index = build_entity_index(client)
-    except Exception as exc:
-        result['error'] = f'Cannot build entity index: {exc}'
-        result['error_kind'] = 'upstream'
-        return result
+    if index is None:
+        try:
+            index = build_entity_index(client)
+        except Exception as exc:
+            result['error'] = f'Cannot build entity index: {exc}'
+            result['error_kind'] = 'upstream'
+            return result
 
     target = None
     try:
@@ -1063,7 +1016,7 @@ def regenerate_skipped_entity(client, *, journal_name=None, journal_id=None, ent
     return result
 
 
-def _regenerate_new_entity(client, proposal, src_journal, regen_max, force=False):
+def _regenerate_new_entity(client, proposal, src_journal, regen_max, force=False, index=None):
     """Regenerate a new-entity suggestion by re-running the LLM prompt."""
     entity_name = proposal.get('entity_name', '')
     if not entity_name:
@@ -1079,8 +1032,10 @@ def _regenerate_new_entity(client, proposal, src_journal, regen_max, force=False
 
     # Build known-names list (all entities currently in the wiki). Uses the
     # shared index builder so organizations/creatures are covered and
-    # per-kind API failures are reported instead of silently skipped.
-    index = build_entity_index(client)
+    # per-kind API failures are reported instead of silently skipped.  A
+    # caller-supplied *index* short-circuits the paginated build.
+    if index is None:
+        index = build_entity_index(client)
     known_names = [e['name'] for e in index.values() if e.get('name')]
 
     user_prompt = NEW_ENTITY_USER_PROMPT_TEMPLATE.format(
@@ -1142,7 +1097,7 @@ def _regenerate_new_entity(client, proposal, src_journal, regen_max, force=False
     }
 
 
-def _regenerate_update(client, proposal, src_journal, regen_max, force=False, relation_tracker=None):
+def _regenerate_update(client, proposal, src_journal, regen_max, force=False, relation_tracker=None, index=None):
     """Regenerate an update proposal by fetching fresh entity data and re-running the LLM."""
     entity_id = proposal.get('entity_id')
     local_id = proposal.get('entity_local_id')
@@ -1177,7 +1132,7 @@ def _regenerate_update(client, proposal, src_journal, regen_max, force=False, re
     }
 
     # --- Build entity index for relation resolution ------------------------
-    idx = build_entity_index(client)
+    idx = index if index is not None else build_entity_index(client)
 
     # --- Call the synopsis generator --------------------------------------
     result_proposal = build_synopsis_proposal(

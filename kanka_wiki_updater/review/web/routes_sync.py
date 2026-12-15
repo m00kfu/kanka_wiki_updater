@@ -7,6 +7,7 @@ from flask import Blueprint, Response, jsonify, request
 from kanka_wiki_updater.core import config as pkg_config
 from kanka_wiki_updater.core import state as _state
 from kanka_wiki_updater.review.web.deps import _sync_lock, make_client
+from kanka_wiki_updater.review.web.entity_index import _shared_entity_index
 from kanka_wiki_updater.review.web.sse import _prune_sync_buffers, _sync_buffers, stream_job_frames
 from kanka_wiki_updater.review.web.sync_jobs import _start_ingest_job
 from kanka_wiki_updater.sync import sync_orchestrator
@@ -179,8 +180,23 @@ def regenerate_entity():
     # as the retry-journal endpoint above).
     from kanka_wiki_updater.sync.synopsis_generator import regenerate_skipped_entity
 
+    client = make_client()
+
+    # Reuse the TTL-cached shared entity index (same as the apply/regenerate
+    # paths) instead of rebuilding the whole wiki on every skipped-entity
+    # retry. Lock held only for the cache fetch/rebuild, never across the LLM.
+    try:
+        with _sync_lock:
+            index_cache = _shared_entity_index(client)
+    except Exception as e:
+        return jsonify({'ok': False, 'error': f'Cannot build entity index: {e}'}), 502
+
     result = regenerate_skipped_entity(
-        make_client(), journal_name=journal_name, journal_id=journal_id, entity_name=entity_name
+        client,
+        journal_name=journal_name,
+        journal_id=journal_id,
+        entity_name=entity_name,
+        index=index_cache[0],
     )
 
     # HTTP mapping + state persistence stay here — the generator is state-free.

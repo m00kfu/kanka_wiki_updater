@@ -78,6 +78,9 @@ class RelationTypeTracker:
 
     def __init__(self, data_dir: str | None = None):
         self.known_types: dict[str, int] = {}  # label -> count
+        # Derived lowercase mirror of the known_types keys, kept in sync by
+        # _rebuild_known_lower() so is_known() is O(1) instead of O(n).
+        self._known_lower: set[str] = set()
         self.data_dir = data_dir or _data_dir()
         self._last_scraped_at: float | None = None
 
@@ -110,6 +113,7 @@ class RelationTypeTracker:
                 self._last_scraped_at = float(meta_row['value'])
         except Exception as e:  # sqlite3.DatabaseError, OSError, etc.
             logger.warning('relation_types: load failed (%s); starting with empty known_types', e)
+        self._rebuild_known_lower()
 
     def save(self) -> None:
         """Persist known_types + metadata to SQLite."""
@@ -135,12 +139,15 @@ class RelationTypeTracker:
     # Lookup & suggestion
     # ------------------------------------------------------------------
 
+    def _rebuild_known_lower(self) -> None:
+        """Rebuild the derived lowercase set from the known_types keys."""
+        self._known_lower = {k.lower() for k in self.known_types}
+
     def is_known(self, label: str) -> bool:
         """Case-insensitive check if *label* matches any known type."""
         if not label:
             return False
-        lower = label.strip().lower()
-        return any(k.lower() == lower for k in self.known_types)
+        return label.strip().lower() in self._known_lower
 
     def suggest_similar(self, label: str, n: int = 3) -> list[str]:
         """Fuzzy match against known types. Returns top-N by SequenceMatcher ratio > SUGGEST_FUZZY_RATIO."""
@@ -180,6 +187,7 @@ class RelationTypeTracker:
             return
         key = label.strip()
         self.known_types[key] = self.known_types.get(key, 0) + 1
+        self._rebuild_known_lower()
 
     def merge_new_types(self, labels: list[str]) -> None:
         """Merge a batch of new relation type labels. Increments counts."""
@@ -187,6 +195,7 @@ class RelationTypeTracker:
             key = label.strip()
             if key:
                 self.known_types[key] = self.known_types.get(key, 0) + 1
+        self._rebuild_known_lower()
 
     def seed_defaults(self) -> bool:
         """Seed known_types with DEFAULT_RELATION_TYPES if currently empty.

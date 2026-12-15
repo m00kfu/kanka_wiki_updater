@@ -215,12 +215,23 @@ def regenerate_proposal_route(proposal_id):
     except Exception as e:
         return jsonify({'error': f'Failed to initialize API client: {e}'}), 500
 
+    # Fetch the TTL-cached shared entity index under the sync lock so the
+    # regenerate path reuses the apply path's cache instead of rebuilding the
+    # whole wiki (paginated, throttled) on every regeneration. The lock is
+    # held only for the cache fetch/rebuild, never across the LLM call.
+    try:
+        with _sync_lock:
+            index_cache = _shared_entity_index(client)
+    except Exception as e:
+        return jsonify({'error': f'Cannot build entity index: {e}'}), 502
+
     tracker = queue_manager.get_tracker()
     result = synopsis_generator.regenerate_proposal(
         client,
         proposal,
         force=force,
         relation_tracker=tracker,
+        index=index_cache[0],
     )
 
     if not result['ok']:

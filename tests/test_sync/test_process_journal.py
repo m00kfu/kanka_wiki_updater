@@ -3,7 +3,7 @@ as ``known_names`` to ``propose_new_entities``.
 
 ``build_entity_index`` is keyed by entity ID (int). The retry thread used to
 compute ``known_names = set(index.keys())``, so new-entity dedup
-(``_is_known_entity`` plus the prompt's known-names list) was silently
+(``is_known_entity`` plus the prompt's known-names list) was silently
 disabled on that path. The retry path now delegates to
 ``ingest_journal.run_single_journal`` with entity *names* — the same set
 ``run_ingest`` uses.

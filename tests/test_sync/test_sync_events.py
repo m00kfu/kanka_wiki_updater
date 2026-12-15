@@ -137,8 +137,11 @@ class TestGetEntityProgress:
             so._jobs[job_id] = {'status': 'running'}
         progress = so.get_entity_progress(job_id)
         assert isinstance(progress, dict)
-        # Verify it's stored on the job
-        assert so._jobs[job_id].get('progress') is progress
+        # The job now owns a progress dict; the accessor returns a snapshot copy
+        # rather than the live stored object, so external reads can't race
+        # mutations made by the ingest thread.
+        assert so._jobs[job_id].get('progress') == progress
+        assert so._jobs[job_id].get('progress') is not progress
 
     def test_returns_existing_progress(self, so):
         job_id = 'sync-2'
