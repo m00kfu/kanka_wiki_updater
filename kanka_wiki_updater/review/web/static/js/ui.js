@@ -1,6 +1,7 @@
 // ui.js — toasts, loading overlay, shortcuts dropdown, completion banner,
 // sync header indicator.
 import { state } from './state.js';
+import { makeEl } from './util.js';
 
 // ── Toast notifications ───────────────────────────────────
 
@@ -81,19 +82,18 @@ export function showCompletionSummary(total, done, skipped, errors, proposals) {
   if (skipped > 0) parts.push(skipped + ' skipped');
   if (errors > 0) parts.push(errors + ' error' + (errors !== 1 ? '' : 's'));
 
-  var html =
-    '<div class="sync-summary-banner">' +
-    '<span class="sync-summary-text">&#10003; Sync complete \u2014 ' +
-    parts.join(', ') +
-    '</span>' +
-    '<button class="btn btn-primary" data-action="review-new" style="margin-left:12px;">Review New Proposals \u2192</button>' +
-    '</div>';
+  var banner = makeEl('div', 'sync-summary-banner');
+  banner.appendChild(makeEl('span', 'sync-summary-text', '\u2713 Sync complete \u2014 ' + parts.join(', ')));
+  var reviewBtn = makeEl('button', 'btn btn-primary', 'Review New Proposals \u2192');
+  reviewBtn.dataset.action = 'review-new';
+  reviewBtn.style.cssText = 'margin-left:12px;';
+  banner.appendChild(reviewBtn);
 
   var container = content.querySelector('.sync-progress-container');
   if (container) {
-    container.insertAdjacentHTML('afterbegin', html);
+    container.insertBefore(banner, container.firstChild);
   } else {
-    content.innerHTML = html + content.innerHTML;
+    content.insertBefore(banner, content.firstChild);
   }
 }
 

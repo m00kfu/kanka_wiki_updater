@@ -2,8 +2,6 @@
 
 from unittest import mock as umock
 
-import pytest
-
 
 # Reusable helper: load queue from temp file (avoids importing _load_queue which was extracted)
 def _load_queue_from_file():
@@ -667,36 +665,34 @@ class TestSyncJobRegistry:
         assert 'Journal not found' in (st['error'] or '')
 
 
-@pytest.mark.skip(reason='Frontend HTML/JS removed during refactor')
 class TestSyncTabHtml:
     def test_index_contains_sync_tab_button(self, app_with_queue):
         """GET / returns HTML referencing the JS that renders the Sync tab button."""
         resp = app_with_queue.get('/')
         assert resp.status_code == 200
         html = resp.data.decode()
-        # The sync tab button is rendered by JavaScript in app.js
-        assert '<script src="/static/js/app.js">' in html or "src='/static/js/app.js'" in html
-        # Also verify the JS file contains the Sync tab rendering logic
-        js_resp = app_with_queue.get('/static/js/app.js')
+        # The sync tab button is rendered by JavaScript (ES modules since audit item 17)
+        assert '<script type="module" src="/static/js/main.js">' in html
+        # Also verify the JS contains the Sync tab rendering logic
+        js_resp = app_with_queue.get('/static/js/tree.js')
         assert 'Sync' in js_resp.data.decode()
 
     def test_index_contains_sync_output_area(self, app_with_queue):
         """GET / returns HTML referencing the JS that renders entity progress cards."""
         resp = app_with_queue.get('/')
         html = resp.data.decode()
-        # The sync UI is created by JavaScript in app.js
-        assert '<script src="/static/js/app.js">' in html or "src='/static/js/app.js'" in html
-        js_resp = app_with_queue.get('/static/js/app.js')
+        # The sync UI is created by JavaScript (sync.js after the module split)
+        assert '<script type="module" src="/static/js/main.js">' in html
+        js_resp = app_with_queue.get('/static/js/sync.js')
         js = js_resp.data.decode()
         # Entity cards are rendered with these CSS classes for the structured sync UI
         assert 'entity-card' in js and 'journal-group' in js
 
 
-@pytest.mark.skip(reason='Frontend HTML/JS removed during refactor')
 class TestSyncJavaScript:
     def _get_js(self, app_with_queue):
-        """Helper to fetch the external JS file content."""
-        resp = app_with_queue.get('/static/js/app.js')
+        """Helper to fetch the sync module content."""
+        resp = app_with_queue.get('/static/js/sync.js')
         return resp.data.decode()
 
     def test_index_contains_run_sync_function(self, app_with_queue):
@@ -716,11 +712,10 @@ class TestSyncJavaScript:
         assert 'syncEntities' in js and 'syncJournalOrder' in js
 
 
-@pytest.mark.skip(reason='Frontend HTML/JS removed during refactor')
 class TestSwitchTabCancelEdit:
     def _get_js(self, app_with_queue):
-        """Helper to fetch the external JS file content."""
-        resp = app_with_queue.get('/static/js/app.js')
+        """Helper to fetch the main module content (switchTab lives there)."""
+        resp = app_with_queue.get('/static/js/main.js')
         return resp.data.decode()
 
     def test_switch_tab_calls_cancel_edit(self, app_with_queue):
@@ -755,9 +750,9 @@ class TestNewlineEscaping:
     """Frontend newline-safety guards.
 
     The original assertions here protected the escapeJs/escapeJsHtml string
-    contexts that the delegation refactor removed: newline-bearing proposal
-    data now flows through escapeAttr/escapeJsHtml templates and data-*
-    attributes instead of JS string literals inside onclick=. What remains to
+    contexts that the delegation refactor removed, and the DOM-render refactor
+    (C3) removed the rest: newline-bearing proposal data now flows through
+    textContent/text nodes instead of HTML string templates. What remains to
     guard: no inline handlers come back, the dispatcher is wired, and
     newline-bearing proposals still render.
     """
@@ -775,7 +770,9 @@ class TestNewlineEscaping:
         """Frontend JS renders data-action attributes instead of onclick= handlers."""
         js = self._get_js(app_with_queue)
         assert 'onclick=' not in js
-        assert 'data-action=' in js
+        # DOM rendering (C3) wires actions via dataset.action; static template
+        # handlers use literal data-action= attributes.
+        assert 'dataset.action' in js or 'data-action=' in js
 
     def test_escape_js_removed(self, app_with_queue):
         """escapeJs existed only for onclick string contexts; it must stay gone."""

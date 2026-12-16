@@ -4,8 +4,13 @@ import { apiCall } from './api.js';
 import { renderContent } from './review.js';
 import { renderSidebar, updateStats } from './tree.js';
 import { hideLoading, showCompletionSummary, showLoading, showToast } from './ui.js';
-import { escapeAttr, escapeJsHtml } from './util.js';
+import { appendTextWithBreaks, makeEl } from './util.js';
 import { hooks, proposals, state } from './state.js';
+
+// Sync status badge: dot + uppercase status text (DOM, no innerHTML).
+function setBadgeContent(badge, statusText) {
+  badge.replaceChildren(makeEl('span', 'badge-dot'), document.createTextNode(' ' + statusText));
+}
 
 function renderSyncContent(content) {
   if (state.currentTab !== 'sync') return;
@@ -27,32 +32,34 @@ function renderSyncContent(content) {
     btnClass = 'btn-primary';
   }
 
-  var html =
-    '<div class="sync-progress-container">' +
-    '<div class="sync-header">' +
-    '<span class="sync-status-badge ' +
-    jobStatus +
-    '">' +
-    '<span class="badge-dot"></span> ' +
-    (jobStatus || 'idle').toUpperCase() +
-    '</span>' +
-    '<span class="sync-elapsed" id="syncElapsed"></span>' +
-    '<span class="sync-count-summary" id="syncCountSummary"></span>' +
-    '<button class="btn ' +
-    btnClass +
-    '" data-action="run-sync">' +
-    btnText +
-    '</button>' +
-    '</div>';
+  var container = makeEl('div', 'sync-progress-container');
+
+  var header = makeEl('div', 'sync-header');
+  var badge = makeEl('span', 'sync-status-badge ' + jobStatus);
+  setBadgeContent(badge, jobStatus || 'idle');
+  header.appendChild(badge);
+  var elapsedSpan = makeEl('span', 'sync-elapsed');
+  elapsedSpan.id = 'syncElapsed';
+  header.appendChild(elapsedSpan);
+  var countSpan = makeEl('span', 'sync-count-summary');
+  countSpan.id = 'syncCountSummary';
+  header.appendChild(countSpan);
+  var runBtn = makeEl('button', 'btn ' + btnClass, btnText);
+  runBtn.dataset.action = 'run-sync';
+  header.appendChild(runBtn);
+  container.appendChild(header);
 
   if (jobStatus === 'idle') {
-    html +=
-      '<div style="padding:40px 20px;text-align:center;color:var(--text-dim);font-size:13px;">' +
-      '<p>Run the sync pipeline to scan journal entries and extract entity updates.</p>' +
-      '<p style="margin-top:8px;font-size:12px;">Entities will appear here in real-time as they are processed.</p></div>';
-    html += skippedEntitiesSectionHtml();
-    html += appliedChangesSectionHtml();
-    content.innerHTML = html;
+    var idleHint = makeEl('div');
+    idleHint.style.cssText = 'padding:40px 20px;text-align:center;color:var(--text-dim);font-size:13px;';
+    idleHint.appendChild(makeEl('p', '', 'Run the sync pipeline to scan journal entries and extract entity updates.'));
+    var idleHint2 = makeEl('p', '', 'Entities will appear here in real-time as they are processed.');
+    idleHint2.style.cssText = 'margin-top:8px;font-size:12px;';
+    idleHint.appendChild(idleHint2);
+    container.appendChild(idleHint);
+    container.appendChild(skippedEntitiesSection());
+    container.appendChild(appliedChangesSection());
+    content.replaceChildren(container);
     return;
   }
 
@@ -93,83 +100,79 @@ function renderSyncContent(content) {
       }
     }
 
-    html +=
-      '<div class="journal-group">' +
-      '<div class="journal-group-header">&#128203; ' +
-      escapeJsHtml(journalName) +
-      '<span class="group-progress">(' +
-      entities.length +
-      ' entity' +
-      (entities.length !== 1 ? 'ies' : '') +
-      ', ' +
-      doneCount +
-      '/' +
-      entities.length +
-      ' done)</span>';
+    var journalGroup = makeEl('div', 'journal-group');
+    var groupHeader = makeEl('div', 'journal-group-header');
+    groupHeader.appendChild(document.createTextNode('\ud83d\udccb '));
+    appendTextWithBreaks(groupHeader, journalName);
+    groupHeader.appendChild(
+      makeEl(
+        'span',
+        'group-progress',
+        '(' + entities.length + ' entity' + (entities.length !== 1 ? 'ies' : '') + ', ' + doneCount + '/' + entities.length + ' done)',
+      ),
+    );
     if (hasError) {
-      html +=
-        ' <button class="btn btn-retry-journal" data-action="retry-journal" data-journal="' +
-        escapeAttr(journalName) +
-        '" title="Re-run sync for this journal">&#8635; Re-sync</button>';
+      groupHeader.appendChild(document.createTextNode(' '));
+      var retryBtn = makeEl('button', 'btn btn-retry-journal', '\u21bb Re-sync');
+      retryBtn.dataset.action = 'retry-journal';
+      retryBtn.dataset.journal = journalName;
+      retryBtn.title = 'Re-run sync for this journal';
+      groupHeader.appendChild(retryBtn);
     }
-    html += '</div>' + '<div class="entity-cards">';
+    journalGroup.appendChild(groupHeader);
 
+    var cards = makeEl('div', 'entity-cards');
     for (var e = 0; e < entities.length; e++) {
       var ent = entities[e];
-      var iconMap = { pending: '&#9675;', processing: '&#8635;', done: '&#10003;', skipped: '&#8617;', error: '&#10007;' };
-      var icon = iconMap[ent.status] || '&#9675;';
+      var iconMap = { pending: '\u25cb', processing: '\u21bb', done: '\u2713', skipped: '\u21b6', error: '\u2717' };
+      var card = makeEl('div', 'entity-card status-' + ent.status);
+      card.appendChild(makeEl('span', 'entity-icon', iconMap[ent.status] || '\u25cb'));
+      appendTextWithBreaks(card, ent.name);
 
-      var errorHtml = '';
       if (ent.error_message) {
         var errId = 'err-' + Math.random().toString(36).substr(2, 8);
-        errorHtml =
-          '<span class="error-indicator" data-error-id="' +
-          errId +
-          '" data-action="toggle-error">&#9888;</span>' +
-          '<div class="error-detail" id="' +
-          errId +
-          '" style="display:none;">' +
-          escapeJsHtml(ent.error_message) +
-          ' <span class="error-close" data-action="close-error" data-err="' +
-          escapeAttr(errId) +
-          '" style="cursor:pointer;margin-left:8px;color:var(--text-dim);">&#10007;</span>' +
-          '</div>';
+        var indicator = makeEl('span', 'error-indicator', '\u26a0');
+        indicator.dataset.errorId = errId;
+        indicator.dataset.action = 'toggle-error';
+        card.appendChild(indicator);
+        var detail = makeEl('div', 'error-detail');
+        detail.id = errId;
+        detail.style.display = 'none';
+        appendTextWithBreaks(detail, ent.error_message);
+        detail.appendChild(document.createTextNode(' '));
+        var closeBtn = makeEl('span', 'error-close', '\u2717');
+        closeBtn.dataset.action = 'close-error';
+        closeBtn.dataset.err = errId;
+        closeBtn.style.cssText = 'cursor:pointer;margin-left:8px;color:var(--text-dim);';
+        detail.appendChild(closeBtn);
+        card.appendChild(detail);
       }
-
-      html +=
-        '<div class="entity-card status-' +
-        ent.status +
-        '">' +
-        '<span class="entity-icon">' +
-        icon +
-        '</span>' +
-        escapeJsHtml(ent.name) +
-        errorHtml;
 
       // Show re-sync button for entities with errors
       if (ent.error_message && ent.status === 'error') {
-        html +=
-          ' <button class="btn btn-retry-entity" data-action="retry-journal" data-journal="' +
-          escapeAttr(journalName) +
-          '" title="Re-run sync for this journal">&#8635;</button>';
+        card.appendChild(document.createTextNode(' '));
+        var entRetryBtn = makeEl('button', 'btn btn-retry-entity', '\u21bb');
+        entRetryBtn.dataset.action = 'retry-journal';
+        entRetryBtn.dataset.journal = journalName;
+        entRetryBtn.title = 'Re-run sync for this journal';
+        card.appendChild(entRetryBtn);
       }
 
-      html += '</div>';
+      cards.appendChild(card);
     }
-
-    html += '</div></div>'; // close entity-cards, journal-group
+    journalGroup.appendChild(cards);
+    container.appendChild(journalGroup);
   }
 
   // If there are no entities yet but sync is running, show a loading hint
   if (order.length === 0) {
-    html += '<div class="sync-empty-hint">Waiting for first entities...</div>';
+    container.appendChild(makeEl('div', 'sync-empty-hint', 'Waiting for first entities...'));
   }
 
-  html += skippedEntitiesSectionHtml();
-  html += appliedChangesSectionHtml();
+  container.appendChild(skippedEntitiesSection());
+  container.appendChild(appliedChangesSection());
 
-  html += '</div>'; // close sync-progress-container
-  content.innerHTML = html;
+  content.replaceChildren(container);
 
   // Update count summary
   var totalCount = 0,
@@ -197,16 +200,17 @@ function formatAppliedTimestamp(ts) {
   return (ts || '').replace('T', ' ').slice(0, 16);
 }
 
-function appliedChangesSectionHtml() {
-  var html = '<div class="applied-changes">' + '<div class="applied-changes-header">&#128220; Applied changes</div>';
+function appliedChangesSection() {
+  var section = makeEl('div', 'applied-changes');
+  section.appendChild(makeEl('div', 'applied-changes-header', '\ud83d\udcdc Applied changes'));
 
   if (!state.appliedJournals) {
-    html += '<div class="applied-changes-empty">Loading&hellip;</div></div>';
-    return html;
+    section.appendChild(makeEl('div', 'applied-changes-empty', 'Loading\u2026'));
+    return section;
   }
   if (state.appliedJournals.length === 0) {
-    html += '<div class="applied-changes-empty">No unreverted changes from any journal.</div></div>';
-    return html;
+    section.appendChild(makeEl('div', 'applied-changes-empty', 'No unreverted changes from any journal.'));
+    return section;
   }
 
   for (var i = 0; i < state.appliedJournals.length; i++) {
@@ -215,41 +219,39 @@ function appliedChangesSectionHtml() {
     metaParts.push(j.batch_count + ' batch' + (j.batch_count !== 1 ? 'es' : ''));
     if (j.last_applied) metaParts.push('last applied ' + formatAppliedTimestamp(j.last_applied));
 
-    var conflictHtml = '';
+    var row = makeEl('div', 'applied-journal-row');
+    var info = makeEl('div', 'applied-journal-info');
+    var titleDiv = makeEl('div', 'applied-journal-title');
+    appendTextWithBreaks(titleDiv, j.title || j.journal_key);
     if (j.conflicts && j.conflicts.length > 0) {
       var conflictNames = j.conflicts
         .map(function (c) {
           return c.name;
         })
         .join(', ');
-      conflictHtml =
-        '<span class="applied-conflict-flag" title="Changed again by a NEWER unreverted journal batch: ' +
-        escapeJsHtml(conflictNames) +
-        '">&#9888; conflicts</span>';
+      var flag = makeEl('span', 'applied-conflict-flag', '\u26a0 conflicts');
+      flag.title = 'Changed again by a NEWER unreverted journal batch: ' + conflictNames;
+      titleDiv.appendChild(flag);
     }
+    info.appendChild(titleDiv);
+    info.appendChild(makeEl('div', 'applied-journal-meta', metaParts.join(' \u00b7 ')));
 
     var entityPreview = (j.entity_names || []).slice(0, 3).join(', ');
     if ((j.entity_names || []).length > 3) entityPreview += ' \u2026';
+    if (entityPreview) {
+      var entitiesDiv = makeEl('div', 'applied-journal-entities');
+      appendTextWithBreaks(entitiesDiv, entityPreview);
+      info.appendChild(entitiesDiv);
+    }
+    row.appendChild(info);
 
-    html +=
-      '<div class="applied-journal-row">' +
-      '<div class="applied-journal-info">' +
-      '<div class="applied-journal-title">' +
-      escapeJsHtml(j.title || j.journal_key) +
-      conflictHtml +
-      '</div>' +
-      '<div class="applied-journal-meta">' +
-      escapeJsHtml(metaParts.join(' \u00b7 ')) +
-      '</div>' +
-      (entityPreview ? '<div class="applied-journal-entities">' + escapeJsHtml(entityPreview) + '</div>' : '') +
-      '</div>' +
-      '<button class="btn btn-danger btn-revert-journal" data-action="revert-journal" data-key="' +
-      escapeAttr(j.journal_key) +
-      '">Revert</button>' +
-      '</div>';
+    var revertBtn = makeEl('button', 'btn btn-danger btn-revert-journal', 'Revert');
+    revertBtn.dataset.action = 'revert-journal';
+    revertBtn.dataset.key = j.journal_key;
+    row.appendChild(revertBtn);
+    section.appendChild(row);
   }
-  html += '</div>';
-  return html;
+  return section;
 }
 
 export function loadAppliedJournals() {
@@ -270,16 +272,17 @@ export function loadSkippedEntities() {
   });
 }
 
-function skippedEntitiesSectionHtml() {
-  var html = '<div class="skipped-entities">' + '<div class="skipped-entities-header">&#9193; Skipped entities</div>';
+function skippedEntitiesSection() {
+  var section = makeEl('div', 'skipped-entities');
+  section.appendChild(makeEl('div', 'skipped-entities-header', '\u23e9 Skipped entities'));
 
   if (!state.skippedEntities) {
-    html += '<div class="skipped-entities-empty">Loading&hellip;</div></div>';
-    return html;
+    section.appendChild(makeEl('div', 'skipped-entities-empty', 'Loading\u2026'));
+    return section;
   }
   if (state.skippedEntities.length === 0) {
-    html += '<div class="skipped-entities-empty">No entities were skipped by the latest syncs.</div></div>';
-    return html;
+    section.appendChild(makeEl('div', 'skipped-entities-empty', 'No entities were skipped by the latest syncs.'));
+    return section;
   }
 
   // Group by journal (results come newest-first; keep insertion order)
@@ -296,37 +299,35 @@ function skippedEntitiesSectionHtml() {
 
   for (var g = 0; g < order.length; g++) {
     var jn = order[g];
-    html +=
-      '<div class="skipped-journal-group">' + '<div class="skipped-journal-title">' + escapeJsHtml(jn) + '</div>';
+    var jGroup = makeEl('div', 'skipped-journal-group');
+    var jTitle = makeEl('div', 'skipped-journal-title');
+    appendTextWithBreaks(jTitle, jn);
+    jGroup.appendChild(jTitle);
     var rows = groups[jn];
     for (var k = 0; k < rows.length; k++) {
-      html +=
-        '<div class="skipped-entity-row">' +
-        '<div class="skipped-entity-info">' +
-        '<div class="skipped-entity-name">' +
-        escapeJsHtml(rows[k].entity_name) +
-        '</div>' +
-        '<div class="skipped-entity-meta">skipped ' +
-        formatAppliedTimestamp(rows[k].updated_at) +
-        '</div>' +
-        '</div>' +
-        '<button class="btn btn-secondary btn-regen-entity" data-action="regen-skipped" data-journal="' +
-        escapeAttr(jn) +
-        '" data-entity="' +
-        escapeAttr(rows[k].entity_name) +
-        '">Regenerate</button>' +
-        '</div>';
+      var row = makeEl('div', 'skipped-entity-row');
+      var info = makeEl('div', 'skipped-entity-info');
+      var nameDiv = makeEl('div', 'skipped-entity-name');
+      appendTextWithBreaks(nameDiv, rows[k].entity_name);
+      info.appendChild(nameDiv);
+      info.appendChild(makeEl('div', 'skipped-entity-meta', 'skipped ' + formatAppliedTimestamp(rows[k].updated_at)));
+      row.appendChild(info);
+      var regenBtn = makeEl('button', 'btn btn-secondary btn-regen-entity', 'Regenerate');
+      regenBtn.dataset.action = 'regen-skipped';
+      regenBtn.dataset.journal = jn;
+      regenBtn.dataset.entity = rows[k].entity_name;
+      row.appendChild(regenBtn);
+      jGroup.appendChild(row);
     }
-    html += '</div>';
+    section.appendChild(jGroup);
   }
-  html += '</div>';
-  return html;
+  return section;
 }
 
 export async function regenerateSkippedEntity(journalName, entityName, btn) {
   if (btn) {
     btn.disabled = true;
-    btn.innerHTML = '<span class="btn-spinner"></span>Regenerating\u2026';
+    btn.replaceChildren(makeEl('span', 'btn-spinner'), document.createTextNode('Regenerating\u2026'));
   }
   var result = await apiCall('/api/sync/regenerate-entity', 'POST', { journal: journalName, entity: entityName });
   if (!result) {
@@ -532,7 +533,7 @@ function _connectRetryStream(jobId) {
         var badge = header.querySelector('.sync-status-badge');
         if (badge) {
           badge.className = 'sync-status-badge running';
-          badge.innerHTML = '<span class="badge-dot"></span> RUNNING';
+          setBadgeContent(badge, 'RUNNING');
         }
       }
     } else if (data.status === 'completed' || data.status === 'error') {
@@ -542,7 +543,7 @@ function _connectRetryStream(jobId) {
         var badge = header.querySelector('.sync-status-badge');
         if (badge) {
           badge.className = 'sync-status-badge ' + data.status;
-          badge.innerHTML = '<span class="badge-dot"></span> ' + data.status.toUpperCase();
+          setBadgeContent(badge, data.status.toUpperCase());
         }
       }
     }
@@ -874,7 +875,7 @@ function _connectSyncStream(jobId) {
           var badge = header.querySelector('.sync-status-badge');
           if (badge) {
             badge.className = 'sync-status-badge ' + data.status;
-            badge.innerHTML = '<span class="badge-dot"></span> ' + data.status.toUpperCase();
+            setBadgeContent(badge, data.status.toUpperCase());
           }
         }
       } else {

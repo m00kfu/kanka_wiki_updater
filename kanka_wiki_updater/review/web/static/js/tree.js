@@ -1,7 +1,9 @@
 // tree.js — sidebar rendering (journal tree) + tree expand/selection persistence.
+// renderSidebar builds DOM nodes (createElement/textContent) — no HTML string
+// templates, so there is no escaping surface (audit item 17 C3).
 import { apiCall } from './api.js';
 import { getCurrentExpanded, getCurrentSelectedId, getJournalGroups, getPending, proposals, state } from './state.js';
-import { escapeAttr, escapeJsHtml } from './util.js';
+import { appendTextWithBreaks, makeEl } from './util.js';
 
 var saveTreeTimeout = null;
 
@@ -43,19 +45,22 @@ export function updateStats() {
 
 export function renderSidebar() {
   var sidebar = document.getElementById('sidebar');
-  var html =
-    '<div class="tab-bar" id="tabBar">' +
-    '<button class="tab-btn ' +
-    (state.currentTab === 'new' ? 'active' : 'inactive') +
-    '" data-tab="new" data-action="switch-tab">New</button>' +
-    '<button class="tab-btn ' +
-    (state.currentTab === 'reviewed' ? 'active' : 'inactive') +
-    '" data-tab="reviewed" data-action="switch-tab">Reviewed</button>' +
-    '<button class="tab-btn ' +
-    (state.currentTab === 'sync' ? 'active' : 'inactive') +
-    '" data-tab="sync" data-action="switch-tab">Sync</button>' +
-    '</div>';
-  html += '<div class="sidebar-list">';
+
+  var tabBar = makeEl('div', 'tab-bar');
+  tabBar.id = 'tabBar';
+  var tabs = [
+    ['new', 'New'],
+    ['reviewed', 'Reviewed'],
+    ['sync', 'Sync'],
+  ];
+  for (var t = 0; t < tabs.length; t++) {
+    var tabBtn = makeEl('button', 'tab-btn ' + (state.currentTab === tabs[t][0] ? 'active' : 'inactive'), tabs[t][1]);
+    tabBtn.dataset.tab = tabs[t][0];
+    tabBtn.dataset.action = 'switch-tab';
+    tabBar.appendChild(tabBtn);
+  }
+
+  var list = makeEl('div', 'sidebar-list');
 
   var pending = proposals.filter(function (p) {
     return p.status === 'pending';
@@ -90,7 +95,6 @@ export function renderSidebar() {
     var jName = grouped.order[gi];
     var childIndices = grouped.groups[jName];
     var isExpanded = currentExpanded.indexOf(jName) !== -1;
-    var collapseClass = isExpanded ? '' : ' collapsed';
 
     var pendingCount = 0;
     for (var bpi = 0; bpi < childIndices.length; bpi++) {
@@ -98,67 +102,66 @@ export function renderSidebar() {
       if (bp && bp.status === 'pending' && !bp._sync_placeholder) pendingCount++;
     }
 
-    html += '<div class="tree-journal-group' + collapseClass + '">';
-    html += '<div class="tree-journal-header" data-action="toggle-journal" data-journal="' + escapeAttr(jName) + '">';
-    html += '<span class="group-toggle">' + (isExpanded ? '&#9660;' : '&#9654;') + '</span>';
-    html += '<span class="group-name">' + escapeJsHtml(jName) + '</span>';
+    var group = makeEl('div', 'tree-journal-group' + (isExpanded ? '' : ' collapsed'));
+
+    var header = makeEl('div', 'tree-journal-header');
+    header.dataset.action = 'toggle-journal';
+    header.dataset.journal = jName;
+    header.appendChild(makeEl('span', 'group-toggle', isExpanded ? '\u25bc' : '\u25b6'));
+    var nameSpan = makeEl('span', 'group-name');
+    appendTextWithBreaks(nameSpan, jName);
+    header.appendChild(nameSpan);
     if (state.currentTab === 'new' && pendingCount > 0) {
-      html +=
-        '<button class="btn btn-batch-approve" data-action="batch-approve" data-journal="' +
-        escapeAttr(jName) +
-        '" title="Approve all pending proposals for this journal">&#10003; Approve all (' +
-        pendingCount +
-        ')</button>';
+      var batchBtn = makeEl('button', 'btn btn-batch-approve', '\u2713 Approve all (' + pendingCount + ')');
+      batchBtn.dataset.action = 'batch-approve';
+      batchBtn.dataset.journal = jName;
+      batchBtn.title = 'Approve all pending proposals for this journal';
+      header.appendChild(batchBtn);
     }
-    html += '<span class="group-count">(' + childIndices.length + ')</span>';
-    html += '</div>';
+    header.appendChild(makeEl('span', 'group-count', '(' + childIndices.length + ')'));
+    group.appendChild(header);
 
     // Child proposals — only rendered when expanded
     if (isExpanded) {
-      html += '<ul class="journal-children">';
+      var ul = makeEl('ul', 'journal-children');
       for (var ci = 0; ci < childIndices.length; ci++) {
         var cIdx = childIndices[ci];
         var p = proposals[cIdx];
-        var isActive = cIdx === state.selectedIndex ? ' active' : '';
-        var kind = p.proposal_type === 'new_entity' ? 'NEW' : 'UPD';
-        var badgeClass = p.proposal_type === 'new_entity' ? 'badge-new' : 'badge-upd';
-        var statusBadge = '';
-        if (p.status === 'applied') {
-          statusBadge = '<span style="color:var(--green);font-weight:700;">&#10003;</span>';
-        } else if (p.status === 'rejected') {
-          statusBadge = '<span style="color:var(--red);font-weight:700;">&#10007;</span>';
-        }
-        var placeholderClass = p._sync_placeholder ? ' sync-placeholder' : '';
+        var isNew = p.proposal_type === 'new_entity';
+        var li = makeEl('li', 'proposal-item' + (cIdx === state.selectedIndex ? ' active' : '') + (p._sync_placeholder ? ' sync-placeholder' : ''));
+        li.dataset.action = 'select-proposal';
+        li.dataset.index = String(cIdx);
 
-        html +=
-          '<li class="proposal-item' +
-          isActive +
-          placeholderClass +
-          '" data-action="select-proposal" data-index="' +
-          cIdx +
-          '">' +
-          '<div class="name"><span class="badge ' +
-          badgeClass +
-          '">' +
-          kind +
-          '</span>' +
-          escapeJsHtml(p.entity_name) +
-          statusBadge +
-          '</div>' +
-          '<div class="meta">' +
-          escapeJsHtml(p.proposal_type === 'new_entity' ? p.suggested_type : p.entity_kind || '') +
-          '</div></li>';
+        var nameDiv = makeEl('div', 'name');
+        nameDiv.appendChild(makeEl('span', 'badge ' + (isNew ? 'badge-new' : 'badge-upd'), isNew ? 'NEW' : 'UPD'));
+        appendTextWithBreaks(nameDiv, p.entity_name);
+        if (p.status === 'applied') {
+          var okBadge = makeEl('span', '', '\u2713');
+          okBadge.style.cssText = 'color:var(--green);font-weight:700;';
+          nameDiv.appendChild(okBadge);
+        } else if (p.status === 'rejected') {
+          var noBadge = makeEl('span', '', '\u2717');
+          noBadge.style.cssText = 'color:var(--red);font-weight:700;';
+          nameDiv.appendChild(noBadge);
+        }
+        li.appendChild(nameDiv);
+
+        var metaDiv = makeEl('div', 'meta');
+        appendTextWithBreaks(metaDiv, isNew ? p.suggested_type : p.entity_kind || '');
+        li.appendChild(metaDiv);
+        ul.appendChild(li);
       }
-      html += '</ul>';
+      group.appendChild(ul);
     }
 
-    html += '</div>'; // close tree-journal-group
+    list.appendChild(group);
   }
 
   if (visibleIndices.length === 0) {
-    html += '<div class="empty-state" style="padding:40px 16px;text-align:center;color:var(--text-dim);">No proposals in this tab.</div>';
+    var empty = makeEl('div', 'empty-state', 'No proposals in this tab.');
+    empty.style.cssText = 'padding:40px 16px;text-align:center;color:var(--text-dim);';
+    list.appendChild(empty);
   }
 
-  html += '</div>'; // close sidebar-list
-  sidebar.innerHTML = html;
+  sidebar.replaceChildren(tabBar, list);
 }

@@ -1,26 +1,50 @@
 // review.js — proposal detail pane (renderContent), relation-editor UI,
 // diff-view toggle. Placeholder resolution matches by name + resolved journal
 // (see tests/test_sync/test_placeholder_bug_fix.py).
+// renderContent builds DOM nodes (C3 of the ES-module refactor) — no HTML
+// string templates, so there is no escaping surface.
 import { apiCall } from './api.js';
 import { loadKnownTypes } from './datalists.js';
 import { renderSideBySideDiff, renderUnifiedDiff } from './diff.js';
 import { hideLoading, showLoading, showToast } from './ui.js';
 import { currentProposalId, hooks, proposals, state } from './state.js';
-import { escapeAttr, escapeHtml, escapeJsHtml, isSafeJournalUrl, renderJournalLinks, stripHtml } from './util.js';
+import { appendTextWithBreaks, isSafeJournalUrl, makeEl, stripHtml } from './util.js';
 import { renderSidebar, saveTreeState } from './tree.js';
 
 // Source-journal link builder (R-N2): only real https:// URLs become anchors
-// (blocks javascript:/data: URLs); the attribute value is escaped.
-function sourceJournalLink(url) {
-  if (!isSafeJournalUrl(url)) return '';
-  return '<a href="' + escapeAttr(url) + '" target="_blank" rel="noopener noreferrer">';
+// (blocks javascript:/data: URLs). Returns an <a> element or null; href is
+// assigned as a property, so there is no attribute-escaping surface.
+function sourceJournalAnchor(url) {
+  if (!isSafeJournalUrl(url)) return null;
+  var a = makeEl('a');
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  return a;
+}
+
+// Source line: "← <journal name>" with the name wrapped in an anchor when safe.
+function sourceLineDiv(p) {
+  var div = makeEl('div', 'source');
+  div.appendChild(document.createTextNode('\u2190 '));
+  var anchor = sourceJournalAnchor(p._source_journal_url);
+  if (anchor) {
+    anchor.appendChild(document.createTextNode(p.source_journal));
+    div.appendChild(anchor);
+  } else {
+    div.appendChild(document.createTextNode(p.source_journal || ''));
+  }
+  return div;
 }
 
 export function renderContent() {
   var content = document.getElementById('content');
   if (state.selectedIndex === null || state.selectedIndex >= proposals.length) {
     if (state.currentTab !== 'sync') {
-      content.innerHTML = '<div class="empty-state"><h3>No proposal selected</h3>Select one from the sidebar.</div>';
+      var empty = makeEl('div', 'empty-state');
+      empty.appendChild(makeEl('h3', '', 'No proposal selected'));
+      empty.appendChild(document.createTextNode('Select one from the sidebar.'));
+      content.replaceChildren(empty);
     } else {
       hooks.renderSyncContent();
     }
@@ -72,41 +96,61 @@ export function renderContent() {
   }
 
   var p = proposals[state.selectedIndex];
-  var html = '';
+  var frag = document.createDocumentFragment();
 
   // ── Header ────────────────────────────────────────────────
+  var header = makeEl('div', 'proposal-header');
+  var h2 = makeEl('h2');
   if (p.proposal_type === 'new_entity') {
-    html +=
-      '<div class="proposal-header"><h2>New <span style="font-weight:400;color:var(--text-dim);font-size:16px">' +
-      escapeJsHtml(p.suggested_type) +
-      '</span>: <span id="entityNameDisplay">' +
-      escapeJsHtml(p.entity_name) +
-      '</span></h2>';
-    var sourceLink = sourceJournalLink(p._source_journal_url);
-    var sourceClose = sourceLink ? '</a>' : '';
-    html += '<div class="source">&#8592; ' + sourceLink + escapeJsHtml(p.source_journal) + sourceClose + '</div></div>';
+    h2.appendChild(document.createTextNode('New '));
+    var typeSpan = makeEl('span', '', p.suggested_type || '');
+    typeSpan.style.cssText = 'font-weight:400;color:var(--text-dim);font-size:16px';
+    h2.appendChild(typeSpan);
+    h2.appendChild(document.createTextNode(': '));
+    var nameSpan = makeEl('span');
+    nameSpan.id = 'entityNameDisplay';
+    appendTextWithBreaks(nameSpan, p.entity_name);
+    h2.appendChild(nameSpan);
   } else {
-    var statusIcon = { pending: '&#9675;', applied: '<span style="color:var(--green);font-weight:700;">&#10003;</span>', rejected: '<span style="color:var(--red);font-weight:700;">&#10007;</span>' }[p.status] || '&#9675;';
-    html +=
-      '<div class="proposal-header"><h2>' +
-      statusIcon +
-      ' ' +
-      escapeJsHtml(p.entity_name) +
-      ' <span style="font-weight:400;color:var(--text-dim);font-size:16px">(' +
-      escapeJsHtml(p.entity_kind) +
-      ')</span></h2>';
-    var sourceLink = sourceJournalLink(p._source_journal_url);
-    var sourceClose = sourceLink ? '</a>' : '';
-    html += '<div class="source">&#8592; ' + sourceLink + escapeJsHtml(p.source_journal) + sourceClose + '</div>';
-    if (p.change_summary) {
-      html += '<div class="summary">' + escapeJsHtml(p.change_summary) + '</div>';
+    if (p.status === 'applied') {
+      var okIcon = makeEl('span', '', '\u2713');
+      okIcon.style.cssText = 'color:var(--green);font-weight:700;';
+      h2.appendChild(okIcon);
+    } else if (p.status === 'rejected') {
+      var noIcon = makeEl('span', '', '\u2717');
+      noIcon.style.cssText = 'color:var(--red);font-weight:700;';
+      h2.appendChild(noIcon);
+    } else {
+      h2.appendChild(document.createTextNode('\u25cb'));
     }
-    html += '</div>';
+    h2.appendChild(document.createTextNode(' '));
+    appendTextWithBreaks(h2, p.entity_name);
+    h2.appendChild(document.createTextNode(' '));
+    var kindSpan = makeEl('span');
+    kindSpan.style.cssText = 'font-weight:400;color:var(--text-dim);font-size:16px';
+    appendTextWithBreaks(kindSpan, '(' + (p.entity_kind || '') + ')');
+    h2.appendChild(kindSpan);
+  }
+  header.appendChild(h2);
+  header.appendChild(sourceLineDiv(p));
 
-    // Regenerate link for update proposals
-    html +=
-      '<div style="padding:8px 0">' +
-      '<button class="btn" data-action="regenerate" style="font-size:12px;padding:4px 12px;">&#8635; Regenerate Proposal</button></div>';
+  if (p.proposal_type !== 'new_entity' && p.change_summary) {
+    var summary = makeEl('div', 'summary');
+    appendTextWithBreaks(summary, p.change_summary);
+    header.appendChild(summary);
+  }
+  frag.appendChild(header);
+
+  // Regenerate button for update proposals — sibling of the header div,
+  // matching the original layout.
+  if (p.proposal_type !== 'new_entity') {
+    var regenWrap = makeEl('div');
+    regenWrap.style.cssText = 'padding:8px 0';
+    var regenProposalBtn = makeEl('button', 'btn', '\u21bb Regenerate Proposal');
+    regenProposalBtn.dataset.action = 'regenerate';
+    regenProposalBtn.style.cssText = 'font-size:12px;padding:4px 12px;';
+    regenWrap.appendChild(regenProposalBtn);
+    frag.appendChild(regenWrap);
   }
 
   // ── Warnings ──────────────────────────────────────────────
@@ -123,156 +167,232 @@ export function renderContent() {
       return newIds.indexOf(x) === -1;
     });
     if (dropped.length > 0) {
-      html += '<div class="warning critical">!! ' + dropped.length + ' mention link(s) missing from new version!</div>';
+      frag.appendChild(makeEl('div', 'warning critical', '!! ' + dropped.length + ' mention link(s) missing from new version!'));
     }
   }
 
   // Truncation warning with regenerate button
   var isTruncated = p.truncated === true || (p.change_summary && p.change_summary.indexOf('[TRUNCATED:') !== -1);
   if (isTruncated && p.proposal_type === 'update') {
-    html +=
-      '<div class="warning" id="truncationWarning">' +
-      '&#9888; This proposal may be truncated — the LLM hit its token limit and output was cut off. ' +
-      '<button class="btn" data-action="regenerate" style="padding:4px 12px;font-size:12px;margin-left:12px;">Regenerate (higher max_tokens)</button>' +
-      '</div>';
+    var truncWarn = makeEl('div', 'warning');
+    truncWarn.id = 'truncationWarning';
+    truncWarn.appendChild(
+      document.createTextNode(
+        '\u26a0 This proposal may be truncated — the LLM hit its token limit and output was cut off. ',
+      ),
+    );
+    var truncBtn = makeEl('button', 'btn', 'Regenerate (higher max_tokens)');
+    truncBtn.dataset.action = 'regenerate';
+    truncBtn.style.cssText = 'padding:4px 12px;font-size:12px;margin-left:12px;';
+    truncWarn.appendChild(truncBtn);
+    frag.appendChild(truncWarn);
   } else if (isTruncated && p.proposal_type === 'new_entity') {
-    html += '<div class="warning">&#9888; This new-entity suggestion may be truncated — the LLM output was cut off. Edit manually to fix.</div>';
+    frag.appendChild(
+      makeEl(
+        'div',
+        'warning',
+        '\u26a0 This new-entity suggestion may be truncated — the LLM output was cut off. Edit manually to fix.',
+      ),
+    );
   }
 
   // Info loss warning: proposed synopsis is much shorter than previous
   var prevLen = (p.previous_entry || '').length;
   var newLen = (p.proposed_entry || '').length;
   if (prevLen > 200 && newLen < 0.65 * prevLen) {
-    html +=
-      '<div class="warning critical">&#9888; WARNING: The proposed synopsis (' +
-      newLen +
-      ' chars) is much shorter than the previous version (' +
-      prevLen +
-      ' chars). This likely means old content was summarized/condensed instead of preserved. Review carefully.</div>';
+    frag.appendChild(
+      makeEl(
+        'div',
+        'warning critical',
+        '\u26a0 WARNING: The proposed synopsis (' +
+          newLen +
+          ' chars) is much shorter than the previous version (' +
+          prevLen +
+          ' chars). This likely means old content was summarized/condensed instead of preserved. Review carefully.',
+      ),
+    );
   }
 
   // LLM error banner with regenerate button
   if (p._llm_error) {
-    html +=
-      '<div class="warning critical" id="llmErrorWarning">' +
-      '&#9888; LLM call failed for this entity. The proposal could not be generated. ' +
-      '<button class="btn" data-action="regenerate" style="padding:4px 12px;font-size:12px;margin-left:12px;">Retry (regenerate)</button>' +
-      '<div style="margin-top:8px;padding:8px;background:var(--bg);border-radius:4px;font-family:monospace;font-size:11px;white-space:pre-wrap;word-break:break-word;">' +
-      escapeJsHtml(p._llm_error) +
-      '</div>' +
-      '</div>';
+    var errWarn = makeEl('div', 'warning critical');
+    errWarn.id = 'llmErrorWarning';
+    errWarn.appendChild(
+      document.createTextNode('\u26a0 LLM call failed for this entity. The proposal could not be generated. '),
+    );
+    var retryBtn = makeEl('button', 'btn', 'Retry (regenerate)');
+    retryBtn.dataset.action = 'regenerate';
+    retryBtn.style.cssText = 'padding:4px 12px;font-size:12px;margin-left:12px;';
+    errWarn.appendChild(retryBtn);
+    var errDetail = makeEl('div');
+    errDetail.style.cssText =
+      'margin-top:8px;padding:8px;background:var(--bg);border-radius:4px;font-family:monospace;font-size:11px;white-space:pre-wrap;word-break:break-word;';
+    errDetail.textContent = p._llm_error;
+    errWarn.appendChild(errDetail);
+    frag.appendChild(errWarn);
   }
 
   // ── Synopsis / draft editing area ─────────────────────────
   var synopsisHeading = p.proposal_type === 'new_entity' ? 'Draft Synopsis' : 'Synopsis';
-  var toggleBtn = '';
+  var diffSection = makeEl('div', 'diff-section');
+  var h3 = makeEl('h3');
+  h3.appendChild(document.createTextNode(synopsisHeading + ' '));
   if (p.proposal_type !== 'new_entity') {
     var isSideBySide = state.diffViewMode === 'side-by-side';
-    toggleBtn =
-      '<button class="diff-view-toggle" data-action="toggle-diff" title="Switch to side-by-side view">' +
-      (isSideBySide ? '&#9775; Unified' : '&#9642; Side-by-Side') +
-      '</button>';
+    var toggleBtn = makeEl('button', 'diff-view-toggle', isSideBySide ? '\u262f Unified' : '\u25aa Side-by-Side');
+    toggleBtn.dataset.action = 'toggle-diff';
+    toggleBtn.title = 'Switch to side-by-side view';
+    h3.appendChild(toggleBtn);
   }
-  html += '<div class="diff-section"><h3>' + synopsisHeading + ' ' + toggleBtn + '</h3><div class="diff-container">';
+  diffSection.appendChild(h3);
+
+  var diffContainer = makeEl('div', 'diff-container');
   if (state.editingField === 'synopsis') {
     var currentText = p.proposal_type === 'new_entity' ? p.draft_entry : p.proposed_entry;
-    html += '<textarea class="synopsis-editor" id="synopsisEditor">' + escapeHtml(stripHtml(currentText || '')) + '</textarea>';
-  } else {
-    if (p.proposal_type === 'new_entity') {
-      var hasDraft = !!(p.draft_entry && p.draft_entry.trim());
-      html +=
-        '<div class="diff-line" style="cursor:pointer;padding:16px;min-height:60px;" data-action="edit" data-field="synopsis">' +
-        renderJournalLinks(hasDraft ? p.draft_entry : '(none)') +
-        '</div>';
-      if (!hasDraft) {
-        html += '<button class="btn" style="font-size:11px;padding:4px 12px;margin-top:8px;" data-action="regenerate">&#8635; Generate Synopsis</button>';
-      }
-      html += '<div style="padding:4px 14px;font-size:11px;color:var(--text-dim)">Click to edit</div>';
-    } else if (state.diffViewMode === 'side-by-side') {
-      html += renderSideBySideDiff(p.previous_entry, p.proposed_entry);
-    } else {
-      html += renderUnifiedDiff(p.previous_entry, p.proposed_entry);
+    var textarea = makeEl('textarea', 'synopsis-editor');
+    textarea.id = 'synopsisEditor';
+    textarea.value = stripHtml(currentText || '');
+    diffContainer.appendChild(textarea);
+  } else if (p.proposal_type === 'new_entity') {
+    var hasDraft = !!(p.draft_entry && p.draft_entry.trim());
+    var draftLine = makeEl('div', 'diff-line');
+    draftLine.style.cssText = 'cursor:pointer;padding:16px;min-height:60px;';
+    draftLine.dataset.action = 'edit';
+    draftLine.dataset.field = 'synopsis';
+    appendTextWithBreaks(draftLine, hasDraft ? p.draft_entry : '(none)');
+    diffContainer.appendChild(draftLine);
+    if (!hasDraft) {
+      var genBtn = makeEl('button', 'btn', '\u21bb Generate Synopsis');
+      genBtn.dataset.action = 'regenerate';
+      genBtn.style.cssText = 'font-size:11px;padding:4px 12px;margin-top:8px;';
+      diffContainer.appendChild(genBtn);
     }
+    var clickHint = makeEl('div', '', 'Click to edit');
+    clickHint.style.cssText = 'padding:4px 14px;font-size:11px;color:var(--text-dim)';
+    diffContainer.appendChild(clickHint);
+  } else if (state.diffViewMode === 'side-by-side') {
+    diffContainer.appendChild(renderSideBySideDiff(p.previous_entry, p.proposed_entry));
+  } else {
+    diffContainer.appendChild(renderUnifiedDiff(p.previous_entry, p.proposed_entry));
   }
-  html += '</div></div>';
+  diffSection.appendChild(diffContainer);
+  frag.appendChild(diffSection);
 
   // ── Relation changes (update proposals only) ──────────────
   if (p.relation_changes && p.relation_changes.length > 0) {
-    html += '<div class="diff-section"><h3>Relationship Changes</h3><div class="relations-list">';
+    var relSection = makeEl('div', 'diff-section');
+    relSection.appendChild(makeEl('h3', '', 'Relationship Changes'));
+    var relList = makeEl('div', 'relations-list');
+
     for (var rcIdx = 0; rcIdx < p.relation_changes.length; rcIdx++) {
       var rc = p.relation_changes[rcIdx];
       var actionClass = rc.action === 'create' ? 'rel-create' : rc.action === 'update' ? 'rel-update' : 'rel-delete';
-      var relAttrEsc = escapeAttr(rc.relation);
-      var targetAttrEsc = escapeAttr(rc.target_name);
-      var badgeHtml = '';
-      if (rc._type_status === 'new_suggested') {
-        badgeHtml = '<span class="badge-new-type" style="margin-left:4px;">NEW</span>';
-      }
 
       // Each relation change applies to its owner (entity being updated by default,
       // or a different entity for system-generated reciprocals).
       var displayOwner = rc.owner_name || p.entity_name;
-      html +=
-        '<div class="relation-card" id="rel-' +
-        rcIdx +
-        '">' +
-        '<div class="rel-header">' +
-        '<span class="rel-action ' +
-        actionClass +
-        '">' +
-        escapeJsHtml(rc.action) +
-        '</span>' +
-        '<span class="rel-target">' +
-        escapeJsHtml(displayOwner) +
-        ' --' +
-        '<input type="text" class="rel-type-input" data-index="' +
-        rcIdx +
-        '" value="' +
-        relAttrEsc +
-        '" list="relationTypeDatalist">' +
-        badgeHtml +
-        '--> <input type="text" class="rel-target-input" data-index="' +
-        rcIdx +
-        '" value="' +
-        targetAttrEsc +
-        '" list="allEntityDatalist">' +
-        '</span>' +
-        '<button class="btn rel-save-btn" data-index="' +
-        rcIdx +
-        '" style="display:none;padding:2px 8px;font-size:11px;">Save</button>' +
-        '<button class="btn" data-action="delete-relation" data-index="' +
-        rcIdx +
-        '" style="padding:2px 8px;font-size:11px;margin-left:auto;">Delete</button>' +
-        '</div>' +
-        '<div style="font-size:12px;color:var(--text-dim)">Attitude: ' +
-        escapeJsHtml(rc.attitude || 'N/A') +
-        '</div>' +
-        '<div class="rel-reason">Reason: ' +
-        escapeJsHtml(rc.reason) +
-        '</div></div>';
+      var card = makeEl('div', 'relation-card');
+      card.id = 'rel-' + rcIdx;
+
+      var relHeader = makeEl('div', 'rel-header');
+      var actionSpan = makeEl('span', 'rel-action ' + actionClass);
+      appendTextWithBreaks(actionSpan, rc.action);
+      relHeader.appendChild(actionSpan);
+
+      var targetSpan = makeEl('span', 'rel-target');
+      appendTextWithBreaks(targetSpan, displayOwner);
+      targetSpan.appendChild(document.createTextNode(' --'));
+      var typeInput = makeEl('input', 'rel-type-input');
+      typeInput.type = 'text';
+      typeInput.dataset.index = String(rcIdx);
+      typeInput.setAttribute('value', rc.relation || '');
+      typeInput.setAttribute('list', 'relationTypeDatalist');
+      targetSpan.appendChild(typeInput);
+      if (rc._type_status === 'new_suggested') {
+        var newBadge = makeEl('span', 'badge-new-type', 'NEW');
+        newBadge.style.cssText = 'margin-left:4px;';
+        targetSpan.appendChild(newBadge);
+      }
+      targetSpan.appendChild(document.createTextNode('--> '));
+      var targetInput = makeEl('input', 'rel-target-input');
+      targetInput.type = 'text';
+      targetInput.dataset.index = String(rcIdx);
+      targetInput.setAttribute('value', rc.target_name || '');
+      targetInput.setAttribute('list', 'allEntityDatalist');
+      targetSpan.appendChild(targetInput);
+      relHeader.appendChild(targetSpan);
+
+      var saveBtn = makeEl('button', 'btn rel-save-btn', 'Save');
+      saveBtn.dataset.index = String(rcIdx);
+      saveBtn.style.cssText = 'display:none;padding:2px 8px;font-size:11px;';
+      relHeader.appendChild(saveBtn);
+
+      var deleteBtn = makeEl('button', 'btn', 'Delete');
+      deleteBtn.dataset.action = 'delete-relation';
+      deleteBtn.dataset.index = String(rcIdx);
+      deleteBtn.style.cssText = 'padding:2px 8px;font-size:11px;margin-left:auto;';
+      relHeader.appendChild(deleteBtn);
+
+      card.appendChild(relHeader);
+
+      var attitudeDiv = makeEl('div');
+      attitudeDiv.style.cssText = 'font-size:12px;color:var(--text-dim)';
+      appendTextWithBreaks(attitudeDiv, 'Attitude: ' + (rc.attitude || 'N/A'));
+      card.appendChild(attitudeDiv);
+
+      var reasonDiv = makeEl('div', 'rel-reason');
+      appendTextWithBreaks(reasonDiv, 'Reason: ' + (rc.reason || ''));
+      card.appendChild(reasonDiv);
+
+      relList.appendChild(card);
     }
-    html += '</div>';
+    relSection.appendChild(relList);
 
     // Add new relation form
-    html +=
-      '<div class="add-relation-form">' +
-      '<input type="text" id="newRelTarget" list="allEntityDatalist" placeholder="Target name (select or type)">' +
-      '<select id="newRelAction"><option value="create">create</option><option value="update">update</option></select>' +
-      '<input type="text" id="newRelRelation" list="relationTypeDatalist" placeholder="Relation (e.g. ally)">' +
-      '<input type="text" id="newRelAttitude" placeholder="Attitude">' +
-      '<button data-action="add-relation">Add</button></div>';
-    html += '</div>';
+    var addForm = makeEl('div', 'add-relation-form');
+    var newTarget = makeEl('input');
+    newTarget.type = 'text';
+    newTarget.id = 'newRelTarget';
+    newTarget.setAttribute('list', 'allEntityDatalist');
+    newTarget.placeholder = 'Target name (select or type)';
+    addForm.appendChild(newTarget);
+    var newAction = makeEl('select');
+    newAction.id = 'newRelAction';
+    var optCreate = makeEl('option', '', 'create');
+    optCreate.value = 'create';
+    var optUpdate = makeEl('option', '', 'update');
+    optUpdate.value = 'update';
+    newAction.appendChild(optCreate);
+    newAction.appendChild(optUpdate);
+    addForm.appendChild(newAction);
+    var newRelation = makeEl('input');
+    newRelation.type = 'text';
+    newRelation.id = 'newRelRelation';
+    newRelation.setAttribute('list', 'relationTypeDatalist');
+    newRelation.placeholder = 'Relation (e.g. ally)';
+    addForm.appendChild(newRelation);
+    var newAttitude = makeEl('input');
+    newAttitude.type = 'text';
+    newAttitude.id = 'newRelAttitude';
+    newAttitude.placeholder = 'Attitude';
+    addForm.appendChild(newAttitude);
+    var addBtn = makeEl('button');
+    addBtn.dataset.action = 'add-relation';
+    addBtn.textContent = 'Add';
+    addForm.appendChild(addBtn);
+    relSection.appendChild(addForm);
+
+    frag.appendChild(relSection);
   }
 
   // ── Status indicator ──────────────────────────────────────
   if (p.status !== 'pending') {
     var statusColor = p.status === 'applied' ? 'var(--green)' : 'var(--red)';
-    html +=
-      '<div style="text-align:center;padding:16px;color:' +
-      statusColor +
-      ';font-weight:600;font-size:14px">Status: ' +
-      p.status.toUpperCase() +
-      '</div>';
+    var statusDiv = makeEl('div');
+    statusDiv.style.cssText =
+      'text-align:center;padding:16px;color:' + statusColor + ';font-weight:600;font-size:14px';
+    statusDiv.textContent = 'Status: ' + p.status.toUpperCase();
+    frag.appendChild(statusDiv);
   }
 
   // Show/hide regenerate button for update proposals
@@ -293,7 +413,7 @@ export function renderContent() {
     btn.title = isErrStub ? 'Synopsis was never generated \u2014 regenerate or edit it first' : '';
   });
 
-  content.innerHTML = html;
+  content.replaceChildren(frag);
 
   // ── Wire up relation type inputs (show Save on change) ───
   var relInputs = content.querySelectorAll('.rel-type-input');

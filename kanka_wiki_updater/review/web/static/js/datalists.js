@@ -29,7 +29,7 @@ export function populateTypeDatalist(types, allSimilar) {
   });
 
   var seen = {};
-  dl.innerHTML = '';
+  dl.replaceChildren();
   state.knownRelationTypes.forEach(function (t) {
     dl.appendChild(makeOption(t));
     seen[t] = true;
@@ -62,7 +62,7 @@ export async function loadKnownTypes() {
 export function populateEntityDatalists(entities) {
   var dl = document.getElementById('allEntityDatalist');
   if (!dl) return;
-  dl.innerHTML = '';
+  dl.replaceChildren();
   entities.forEach(function (e) {
     var opt = document.createElement('option');
     opt.value = e.name; // DOM property assignment — no HTML escaping needed

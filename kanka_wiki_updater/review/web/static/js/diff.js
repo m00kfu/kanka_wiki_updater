@@ -1,7 +1,7 @@
 // diff.js — LCS-based line diff + unified/side-by-side renderers.
-// The renderers still emit escaped HTML strings; C3 converts them to DOM
-// builders and deletes the escape helpers from util.js.
-import { escapeJsHtml, renderJournalLinks, stripHtml } from './util.js';
+// Renderers build DOM nodes (C3 of the ES-module refactor) — no HTML strings,
+// no escaping surface.
+import { appendTextWithBreaks, makeEl, stripHtml } from './util.js';
 
 export function normalizeDiffLines(text) {
   // Strip HTML and trim each line to avoid false diffs from whitespace
@@ -67,20 +67,24 @@ export function renderUnifiedDiff(prevText, newText) {
     }
   }
   if (!hasChanges) {
-    return '<div class="empty-diff">No changes</div>';
+    return makeEl('div', 'empty-diff', 'No changes');
   }
 
-  var html = '';
+  var frag = document.createDocumentFragment();
   for (var i = 0; i < ops.length; i++) {
+    var line;
     if (ops[i].type === 'keep') {
-      html += '<div class="diff-line" style="padding-left:20px;color:var(--text-dim)">' + escapeJsHtml(ops[i].line) + '</div>';
+      line = makeEl('div', 'diff-line');
+      line.style.cssText = 'padding-left:20px;color:var(--text-dim)';
     } else if (ops[i].type === 'del') {
-      html += '<div class="diff-line diff-del">' + escapeJsHtml(ops[i].line) + '</div>';
+      line = makeEl('div', 'diff-line diff-del');
     } else {
-      html += '<div class="diff-line diff-add">' + renderJournalLinks(ops[i].line) + '</div>';
+      line = makeEl('div', 'diff-line diff-add');
     }
+    appendTextWithBreaks(line, ops[i].line);
+    frag.appendChild(line);
   }
-  return html;
+  return frag;
 }
 
 export function renderSideBySideDiff(prevText, newText) {
@@ -97,7 +101,7 @@ export function renderSideBySideDiff(prevText, newText) {
     }
   }
   if (!hasChanges) {
-    return '<div class="empty-diff">No changes</div>';
+    return makeEl('div', 'empty-diff', 'No changes');
   }
 
   // Group operations into rows: each row has at most one old-line and one new-line
@@ -116,30 +120,37 @@ export function renderSideBySideDiff(prevText, newText) {
     }
   }
 
-  var html = '<div class="diff-columns">';
+  var wrap = makeEl('div', 'diff-columns');
+
   // Left column header + content
-  html += '<div class="diff-column diff-column-left"><div class="diff-col-header">Previous</div>';
+  var leftCol = makeEl('div', 'diff-column diff-column-left');
+  leftCol.appendChild(makeEl('div', 'diff-col-header', 'Previous'));
   for (var r = 0; r < rows.length; r++) {
     if (rows[r].left !== null) {
       var leftClass = rows[r].right === null || rows[r].left !== rows[r].right ? 'diff-del' : 'diff-keep';
-      html += '<div class="diff-line ' + leftClass + '">' + escapeJsHtml(rows[r].left) + '</div>';
+      var leftLine = makeEl('div', 'diff-line ' + leftClass);
+      appendTextWithBreaks(leftLine, rows[r].left);
+      leftCol.appendChild(leftLine);
     } else {
-      html += '<div class="diff-line diff-empty"></div>';
+      leftCol.appendChild(makeEl('div', 'diff-line diff-empty'));
     }
   }
-  html += '</div>';
+  wrap.appendChild(leftCol);
 
   // Right column header + content
-  html += '<div class="diff-column diff-column-right"><div class="diff-col-header">Proposed</div>';
+  var rightCol = makeEl('div', 'diff-column diff-column-right');
+  rightCol.appendChild(makeEl('div', 'diff-col-header', 'Proposed'));
   for (var r = 0; r < rows.length; r++) {
     if (rows[r].right !== null) {
       var rightClass = rows[r].left === null || rows[r].left !== rows[r].right ? 'diff-add' : 'diff-keep';
-      html += '<div class="diff-line ' + rightClass + '">' + renderJournalLinks(rows[r].right) + '</div>';
+      var rightLine = makeEl('div', 'diff-line ' + rightClass);
+      appendTextWithBreaks(rightLine, rows[r].right);
+      rightCol.appendChild(rightLine);
     } else {
-      html += '<div class="diff-line diff-empty"></div>';
+      rightCol.appendChild(makeEl('div', 'diff-line diff-empty'));
     }
   }
-  html += '</div></div>';
+  wrap.appendChild(rightCol);
 
-  return html;
+  return wrap;
 }
