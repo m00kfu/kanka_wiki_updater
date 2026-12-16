@@ -735,56 +735,38 @@ class TestSwitchTabCancelEdit:
 
 
 class TestNewlineEscaping:
+    """Frontend newline-safety guards.
+
+    The original assertions here protected the escapeJs/escapeJsHtml string
+    contexts that the delegation refactor removed: newline-bearing proposal
+    data now flows through escapeAttr/escapeJsHtml templates and data-*
+    attributes instead of JS string literals inside onclick=. What remains to
+    guard: no inline handlers come back, the dispatcher is wired, and
+    newline-bearing proposals still render.
+    """
+
     def _get_js(self, app_with_queue):
         """Helper to fetch the external JS file content."""
         resp = app_with_queue.get('/static/js/app.js')
         return resp.data.decode()
 
-    def test_strip_html_replaces_newlines_for_js_context(self, app_with_queue):
-        """Text with newlines is replaced before JS string concatenation."""
+    def test_no_inline_onclick_handlers(self, app_with_queue):
+        """app.js renders data-action attributes instead of onclick= handlers."""
         js = self._get_js(app_with_queue)
-        # stripHtml returns text with \n; these must be replaced for safe JS strings
-        assert ".replace(/\\n/g, ' ')" in js or 'escapeJs(' in js
+        assert 'onclick=' not in js
+        assert 'data-action=' in js
 
-    def test_escape_js_function_exists(self, app_with_queue):
-        """JS file contains escapeJs function for JS string literal safety."""
+    def test_escape_js_removed(self, app_with_queue):
+        """escapeJs existed only for onclick string contexts; it must stay gone."""
         js = self._get_js(app_with_queue)
-        assert 'function escapeJs' in js
+        assert 'function escapeJs(' not in js
+        assert 'escapeJs(' not in js
 
-    def test_escape_js_html_uses_br_for_newlines(self, app_with_queue):
-        """escapeJsHtml converts newlines to <br>, using JS escape sequences."""
+    def test_delegated_dispatcher_present(self, app_with_queue):
+        """The document-level dispatcher reads data-action via dataset."""
         js = self._get_js(app_with_queue)
-        # The function should use escaped \r and \n in regex literals (not raw control bytes)
-        assert '.replace(/\\r/g, ' in js  # CR check - escaped text sequence
-
-    def test_escape_js_html_escapes_backslashes(self, app_with_queue):
-        """escapeJsHtml doubles backslashes for JS string safety."""
-        js = self._get_js(app_with_queue)
-        # Must have a backslash-escaping step before newline replacement
-        assert '.replace(/\\\\/g' in js
-
-    def test_rendered_html_has_no_raw_newlines_in_js(self, app_with_queue):
-        """JS file must not contain raw 0x0A bytes inside escapeJsHtml function."""
-        js = self._get_js(app_with_queue)
-        func_start = js.find('function escapeJsHtml')
-        assert func_start >= 0, 'escapeJsHtml function not found in app.js'
-        # Find the end of the function (next function or end of relevant block)
-        brace_count = 0
-        i = js.find('{', func_start)
-        if i == -1:
-            return  # Can't find function body, skip check
-        for j in range(i, len(js)):
-            if js[j] == '{':
-                brace_count += 1
-            elif js[j] == '}':
-                brace_count -= 1
-                if brace_count == 0:
-                    func_body = js[i : j + 1]
-                    break
-        else:
-            func_body = js[i:]
-        # The function should use escaped \n and \r text sequences, not raw control bytes
-        assert '\n' not in func_body.replace('\\n', '').replace('\r\n', '') or '<br>' in func_body
+        assert "closest('[data-action]')" in js
+        assert 'el.dataset' in js
 
     def test_proposal_with_newlines_does_not_break_html(self, tmp_path):
         """Proposals containing newlines in entity names/synopses render safely."""
@@ -819,21 +801,12 @@ class TestNewlineEscaping:
             resp = client.get('/')
             assert resp.status_code == 200
 
-            # Check that escapeJsHtml function exists in the external JS file and uses <br> replacement
+            # Newline-bearing data is embedded via tojson (server-side escaped);
+            # the frontend no longer builds JS string literals from it.
             js_resp = client.get('/static/js/app.js')
-            assert 'function escapeJsHtml' in js_resp.data.decode()
-            assert '<br>' in js_resp.data.decode()
+            assert 'onclick=' not in js_resp.data.decode()
         finally:
             config.DATA_DIR = original_data_dir
-
-    def test_no_raw_newlines_in_js_string_literals(self, app_with_queue):
-        """JS file must not have raw 0x0A bytes inside string literals."""
-        js = self._get_js(app_with_queue)
-
-        # Verify no raw newline bytes inside JS string concatenation patterns
-        # The typed SSE handlers use JSON.parse instead of text concatenation,
-        # so there should be no data.text + '\n' pattern (replaced by structured events)
-        assert 'data.text' not in js or "'\\\\n'" not in js.split('data.text')[0] if 'data.text' in js else True
 
     def test_sse_handler_uses_typed_events(self, app_with_queue):
         """SSE handlers use typed event listeners for structured sync progress."""

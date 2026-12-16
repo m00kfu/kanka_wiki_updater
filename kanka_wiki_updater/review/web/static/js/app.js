@@ -190,9 +190,9 @@ function updateStats() {
 function renderSidebar() {
   var sidebar = document.getElementById('sidebar');
   var html = '<div class="tab-bar" id="tabBar">' +
-    '<button class="tab-btn ' + (currentTab === "new" ? "active" : "inactive") + '" data-tab="new" onclick="switchTab(\'new\')">New</button>' +
-    '<button class="tab-btn ' + (currentTab === "reviewed" ? "active" : "inactive") + '" data-tab="reviewed" onclick="switchTab(\'reviewed\')">Reviewed</button>' +
-    '<button class="tab-btn ' + (currentTab === "sync" ? "active" : "inactive") + '" data-tab="sync" onclick="switchTab(\'sync\')">Sync</button>' +
+    '<button class="tab-btn ' + (currentTab === "new" ? "active" : "inactive") + '" data-tab="new" data-action="switch-tab">New</button>' +
+    '<button class="tab-btn ' + (currentTab === "reviewed" ? "active" : "inactive") + '" data-tab="reviewed" data-action="switch-tab">Reviewed</button>' +
+    '<button class="tab-btn ' + (currentTab === "sync" ? "active" : "inactive") + '" data-tab="sync" data-action="switch-tab">Sync</button>' +
     '</div>';
   html += '<div class="sidebar-list">';
 
@@ -231,11 +231,11 @@ function renderSidebar() {
     }
 
     html += '<div class="tree-journal-group' + collapseClass + '">';
-    html += '<div class="tree-journal-header" onclick="toggleJournalGroup(\'' + escapeJs(jName) + '\')">';
+    html += '<div class="tree-journal-header" data-action="toggle-journal" data-journal="' + escapeAttr(jName) + '">';
     html += '<span class="group-toggle">' + (isExpanded ? '&#9660;' : '&#9654;') + '</span>';
     html += '<span class="group-name">' + escapeJsHtml(jName) + '</span>';
     if (currentTab === 'new' && pendingCount > 0) {
-      html += '<button class="btn btn-batch-approve" onclick="event.stopPropagation(); batchApproveJournal(\'' + escapeJs(jName) + '\')" title="Approve all pending proposals for this journal">&#10003; Approve all (' + pendingCount + ')</button>';
+      html += '<button class="btn btn-batch-approve" data-action="batch-approve" data-journal="' + escapeAttr(jName) + '" title="Approve all pending proposals for this journal">&#10003; Approve all (' + pendingCount + ')</button>';
     }
     html += '<span class="group-count">(' + childIndices.length + ')</span>';
     html += '</div>';
@@ -254,7 +254,7 @@ function renderSidebar() {
         else if (p.status === 'rejected') { statusBadge = '<span style="color:var(--red);font-weight:700;">&#10007;</span>'; }
         var placeholderClass = p._sync_placeholder ? ' sync-placeholder' : '';
 
-        html += '<li class="proposal-item' + isActive + placeholderClass + '" onclick="selectProposal(' + cIdx + ')">' +
+        html += '<li class="proposal-item' + isActive + placeholderClass + '" data-action="select-proposal" data-index="' + cIdx + '">' +
           '<div class="name"><span class="badge ' + badgeClass + '">' + kind + '</span>' + escapeJsHtml(p.entity_name) + statusBadge + '</div>' +
           '<div class="meta">' + escapeJsHtml(p.proposal_type === 'new_entity' ? p.suggested_type : p.entity_kind || '') + '</div></li>';
       }
@@ -359,7 +359,7 @@ function renderContent() {
 
     // Regenerate link for update proposals
     html += '<div style="padding:8px 0">' +
-      '<button class="btn" onclick="regenerateProposal()" style="font-size:12px;padding:4px 12px;">&#8635; Regenerate Proposal</button></div>';
+      '<button class="btn" data-action="regenerate" style="font-size:12px;padding:4px 12px;">&#8635; Regenerate Proposal</button></div>';
   }
 
   // ── Warnings ──────────────────────────────────────────────
@@ -379,7 +379,7 @@ function renderContent() {
   if (isTruncated && p.proposal_type === 'update') {
     html += '<div class="warning" id="truncationWarning">' +
       '&#9888; This proposal may be truncated — the LLM hit its token limit and output was cut off. ' +
-      '<button class="btn" onclick="regenerateProposal()" style="padding:4px 12px;font-size:12px;margin-left:12px;">Regenerate (higher max_tokens)</button>' +
+      '<button class="btn" data-action="regenerate" style="padding:4px 12px;font-size:12px;margin-left:12px;">Regenerate (higher max_tokens)</button>' +
       '</div>';
   } else if (isTruncated && p.proposal_type === 'new_entity') {
     html += '<div class="warning">&#9888; This new-entity suggestion may be truncated — the LLM output was cut off. Edit manually to fix.</div>';
@@ -396,7 +396,7 @@ function renderContent() {
   if (p._llm_error) {
     html += '<div class="warning critical" id="llmErrorWarning">' +
       '&#9888; LLM call failed for this entity. The proposal could not be generated. ' +
-      '<button class="btn" onclick="regenerateProposal()" style="padding:4px 12px;font-size:12px;margin-left:12px;">Retry (regenerate)</button>' +
+      '<button class="btn" data-action="regenerate" style="padding:4px 12px;font-size:12px;margin-left:12px;">Retry (regenerate)</button>' +
       '<div style="margin-top:8px;padding:8px;background:var(--bg);border-radius:4px;font-family:monospace;font-size:11px;white-space:pre-wrap;word-break:break-word;">' + escapeJsHtml(p._llm_error) + '</div>' +
       '</div>';
   }
@@ -406,7 +406,7 @@ function renderContent() {
   var toggleBtn = '';
   if (p.proposal_type !== 'new_entity') {
     var isSideBySide = diffViewMode === 'side-by-side';
-    toggleBtn = '<button class="diff-view-toggle" onclick="toggleDiffView()" title="Switch to side-by-side view">' +
+    toggleBtn = '<button class="diff-view-toggle" data-action="toggle-diff" title="Switch to side-by-side view">' +
       (isSideBySide ? '&#9775; Unified' : '&#9642; Side-by-Side') + '</button>';
   }
   html += '<div class="diff-section"><h3>' + synopsisHeading + ' ' + toggleBtn + '</h3><div class="diff-container">';
@@ -416,9 +416,9 @@ function renderContent() {
   } else {
     if (p.proposal_type === 'new_entity') {
       var hasDraft = !!(p.draft_entry && p.draft_entry.trim());
-      html += '<div class="diff-line" style="cursor:pointer;padding:16px;min-height:60px;" onclick="startEdit(\'synopsis\')">' + renderJournalLinks(hasDraft ? p.draft_entry : '(none)') + '</div>';
+      html += '<div class="diff-line" style="cursor:pointer;padding:16px;min-height:60px;" data-action="edit" data-field="synopsis">' + renderJournalLinks(hasDraft ? p.draft_entry : '(none)') + '</div>';
       if (!hasDraft) {
-        html += '<button class="btn" style="font-size:11px;padding:4px 12px;margin-top:8px;" onclick="regenerateProposal()">&#8635; Generate Synopsis</button>';
+        html += '<button class="btn" style="font-size:11px;padding:4px 12px;margin-top:8px;" data-action="regenerate">&#8635; Generate Synopsis</button>';
       }
       html += '<div style="padding:4px 14px;font-size:11px;color:var(--text-dim)">Click to edit</div>';
     } else if (diffViewMode === 'side-by-side') {
@@ -455,7 +455,7 @@ function renderContent() {
             '--> <input type="text" class="rel-target-input" data-index="' + rcIdx + '" value="' + targetAttrEsc + '" list="allEntityDatalist">' +
           '</span>' +
           '<button class="btn rel-save-btn" data-index="' + rcIdx + '" style="display:none;padding:2px 8px;font-size:11px;">Save</button>' +
-          '<button class="btn" onclick="deleteRelation(' + rcIdx + ')" style="padding:2px 8px;font-size:11px;margin-left:auto;">Delete</button>' +
+          '<button class="btn" data-action="delete-relation" data-index="' + rcIdx + '" style="padding:2px 8px;font-size:11px;margin-left:auto;">Delete</button>' +
         '</div>' +
         '<div style="font-size:12px;color:var(--text-dim)">Attitude: ' + escapeJsHtml(rc.attitude || 'N/A') + '</div>' +
         '<div class="rel-reason">Reason: ' + escapeJsHtml(rc.reason) + '</div></div>';
@@ -468,7 +468,7 @@ function renderContent() {
       '<select id="newRelAction"><option value="create">create</option><option value="update">update</option></select>' +
       '<input type="text" id="newRelRelation" list="relationTypeDatalist" placeholder="Relation (e.g. ally)">' +
       '<input type="text" id="newRelAttitude" placeholder="Attitude">' +
-      '<button onclick="addRelation()">Add</button></div>';
+      '<button data-action="add-relation">Add</button></div>';
     html += '</div>';
   }
 
@@ -561,7 +561,7 @@ function renderSyncContent(content) {
       '</span>' +
       '<span class="sync-elapsed" id="syncElapsed"></span>' +
       '<span class="sync-count-summary" id="syncCountSummary"></span>' +
-      '<button class="btn ' + btnClass + '" onclick="runSync()">' + btnText + '</button>' +
+      '<button class="btn ' + btnClass + '" data-action="run-sync">' + btnText + '</button>' +
     '</div>';
 
   if (jobStatus === 'idle') {
@@ -615,7 +615,7 @@ function renderSyncContent(content) {
       '<div class="journal-group-header">&#128203; ' + escapeJsHtml(journalName) +
         '<span class="group-progress">(' + entities.length + ' entity' + (entities.length !== 1 ? 'ies' : '') + ', ' + doneCount + '/' + entities.length + ' done)</span>';
     if (hasError) {
-      html += ' <button class="btn btn-retry-journal" onclick="retryJournal(\'' + escapeJs(journalName) + '\')" title="Re-run sync for this journal">&#8635; Re-sync</button>';
+      html += ' <button class="btn btn-retry-journal" data-action="retry-journal" data-journal="' + escapeAttr(journalName) + '" title="Re-run sync for this journal">&#8635; Re-sync</button>';
     }
     html += '</div>' +
       '<div class="entity-cards">';
@@ -628,10 +628,10 @@ function renderSyncContent(content) {
       var errorHtml = '';
       if (ent.error_message) {
         var errId = 'err-' + Math.random().toString(36).substr(2, 8);
-        errorHtml = '<span class="error-indicator" data-error-id="' + errId + '" onclick="toggleErrorDetail(event)">&#9888;</span>' +
+        errorHtml = '<span class="error-indicator" data-error-id="' + errId + '" data-action="toggle-error">&#9888;</span>' +
             '<div class="error-detail" id="' + errId + '" style="display:none;">' +
               escapeJsHtml(ent.error_message) +
-              ' <span class="error-close" onclick="closeErrorDetail(\'' + escapeJs(errId) + '\')" style="cursor:pointer;margin-left:8px;color:var(--text-dim);">&#10007;</span>' +
+              ' <span class="error-close" data-action="close-error" data-err="' + escapeAttr(errId) + '" style="cursor:pointer;margin-left:8px;color:var(--text-dim);">&#10007;</span>' +
             '</div>';
       }
 
@@ -641,7 +641,7 @@ function renderSyncContent(content) {
 
       // Show re-sync button for entities with errors
       if (ent.error_message && ent.status === 'error') {
-        html += ' <button class="btn btn-retry-entity" onclick="retryJournal(\'' + escapeJs(journalName) + '\')" title="Re-run sync for this journal">&#8635;</button>';
+        html += ' <button class="btn btn-retry-entity" data-action="retry-journal" data-journal="' + escapeAttr(journalName) + '" title="Re-run sync for this journal">&#8635;</button>';
       }
 
       html += '</div>';
@@ -720,7 +720,7 @@ function appliedChangesSectionHtml() {
         '<div class="applied-journal-meta">' + escapeJsHtml(metaParts.join(' \u00b7 ')) + '</div>' +
         (entityPreview ? '<div class="applied-journal-entities">' + escapeJsHtml(entityPreview) + '</div>' : '') +
       '</div>' +
-      '<button class="btn btn-danger btn-revert-journal" onclick="revertJournal(\'' + escapeJs(j.journal_key) + '\')">Revert</button>' +
+      '<button class="btn btn-danger btn-revert-journal" data-action="revert-journal" data-key="' + escapeAttr(j.journal_key) + '">Revert</button>' +
     '</div>';
   }
   html += '</div>';
@@ -778,8 +778,8 @@ function skippedEntitiesSectionHtml() {
           '<div class="skipped-entity-name">' + escapeJsHtml(rows[k].entity_name) + '</div>' +
           '<div class="skipped-entity-meta">skipped ' + formatAppliedTimestamp(rows[k].updated_at) + '</div>' +
         '</div>' +
-        '<button class="btn btn-secondary btn-regen-entity" onclick="regenerateSkippedEntity(\'' +
-          escapeJs(jn) + '\', \'' + escapeJs(rows[k].entity_name) + '\', this)">Regenerate</button>' +
+        '<button class="btn btn-secondary btn-regen-entity" data-action="regen-skipped" data-journal="' +
+          escapeAttr(jn) + '" data-entity="' + escapeAttr(rows[k].entity_name) + '">Regenerate</button>' +
       '</div>';
     }
     html += '</div>';
@@ -959,11 +959,6 @@ function escapeJsHtml(str) {
 // quotes get explicit entity treatment.
 function escapeAttr(str) {
   return escapeHtml(str || '').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
-function escapeJs(str) {
-  return (str || '').replace(/\\/g, '\\\\\\\\').replace(/'/g, "\\'").replace(/"/g, '\\\\"')
-    .replace(/\n/g, '\\\\n').replace(/\r/g, '\\\\r').replace(/\//g, '\\/');
 }
 
 function stripHtml(html) {
@@ -1743,7 +1738,7 @@ function showCompletionSummary(total, done, skipped, errors, proposals) {
 
   var html = '<div class="sync-summary-banner">' +
       '<span class="sync-summary-text">&#10003; Sync complete \u2014 ' + parts.join(', ') + '</span>' +
-      '<button class="btn btn-primary" onclick="reviewNewProposals()" style="margin-left:12px;">Review New Proposals \u2192</button>' +
+      '<button class="btn btn-primary" data-action="review-new" style="margin-left:12px;">Review New Proposals \u2192</button>' +
     '</div>';
 
   var container = content.querySelector('.sync-progress-container');
@@ -1794,9 +1789,7 @@ function stopElapsedTimer() {
 
 // ── Inline error expand/collapse ──────────────────────────
 
-function toggleErrorDetail(e) {
-  e.stopPropagation();
-  var indicator = e.target;
+function toggleErrorDetail(indicator) {
   var errId = indicator.getAttribute('data-error-id');
   var detail = document.getElementById(errId);
   if (detail) {
@@ -2425,7 +2418,57 @@ function loadProposals() {
 
 // ── Init ──────────────────────────────────────────────────
 
+// ── Delegated click dispatcher ───────────────────────────
+//
+// Replaces inline onclick string handlers: rendered HTML carries
+// data-action + data-* params and one document-level listener dispatches.
+// closest() picks the innermost action element, so nested actions (journal
+// header vs its batch-approve button) need no stopPropagation.
+
+document.addEventListener('click', function(e) {
+  var el = e.target.closest('[data-action]');
+  if (!el) return;
+  var ds = el.dataset;
+  switch (ds.action) {
+    case 'switch-tab': switchTab(ds.tab); break;
+    case 'toggle-journal': toggleJournalGroup(ds.journal); break;
+    case 'batch-approve': batchApproveJournal(ds.journal); break;
+    case 'select-proposal': selectProposal(parseInt(ds.index, 10)); break;
+    case 'regenerate': regenerateProposal(); break;
+    case 'toggle-diff': toggleDiffView(); break;
+    case 'edit': startEdit(ds.field); break;
+    case 'delete-relation': deleteRelation(parseInt(ds.index, 10)); break;
+    case 'add-relation': addRelation(); break;
+    case 'run-sync': runSync(); break;
+    case 'retry-journal': retryJournal(ds.journal); break;
+    case 'toggle-error': toggleErrorDetail(el); break;
+    case 'close-error': closeErrorDetail(ds.err); break;
+    case 'revert-journal': revertJournal(ds.key); break;
+    case 'regen-skipped': regenerateSkippedEntity(ds.journal, ds.entity, el); break;
+    case 'review-new': reviewNewProposals(); break;
+  }
+});
+
+// Static action-bar / edit-banner buttons: wired once at startup (no inline
+// onclick in index.html).
+function wireStaticHandlers() {
+  var wiring = [
+    ['saveEditBtn', saveEdit],
+    ['cancelEditBtn', cancelEdit],
+    ['approveBtn', approveAll],
+    ['approveSynopsisBtn', approveSynopsisOnly],
+    ['regenerateBtn', regenerateProposal],
+    ['rejectBtn', rejectCurrent],
+    ['shortcutToggle', toggleShortcuts],
+  ];
+  for (var i = 0; i < wiring.length; i++) {
+    var el = document.getElementById(wiring[i][0]);
+    if (el) el.addEventListener('click', wiring[i][1]);
+  }
+}
+
 async function initApp() {
+  wireStaticHandlers();
   await Promise.all([
     loadKnownTypes().catch(function(){ /* empty datalist is fine */ }),
     new Promise(function(resolve) { loadProposals(); resolve(); })
