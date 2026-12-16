@@ -112,8 +112,11 @@ actions.js     approveAll, batchApproveJournal, approveSynopsisOnly,
                saveRelationEdit, addRelation, deleteRelation,
                regenerateProposal, reviewNewProposals
 sync.js        sync panel, applied-changes/revert, skipped entities,
-               SSE lifecycle (_connectSyncStream/_connectRetryStream,
-               runSync, retryJournal, finalize helpers, timers)
+               runSync, retryJournal, timers
+sync-stream.js SSE lifecycle (connectSyncStream/connectRetryStream,
+               typed event dispatch, reconnect/poll fallback) — split out
+               because sync.js hit ~980 LOC after the C2 move; callbacks
+               injected via state.js hooks to keep the pair acyclic
 ```
 
 Dependency edges (acyclic): `state ← {api, util, diff, ui}`;
@@ -121,7 +124,8 @@ Dependency edges (acyclic): `state ← {api, util, diff, ui}`;
 `{state, api, tree, review, ui, refresh} ← actions`; `{state, api, ui, tree, refresh} ← sync`;
 `main` imports everything and owns cross-cutting wiring (switchTab calls
 cancelEdit → lives in main to keep tree/actions acyclic). If `sync.js` exceeds
-~900 LOC after the move, split `sync-stream.js` out.
+~900 LOC after the move, split `sync-stream.js` out — **done**: sync.js reached
+~980 LOC, so the split shipped with C3.
 
 ### data-action inventory (C1)
 
@@ -172,7 +176,7 @@ cancelEdit → lives in main to keep tree/actions acyclic). If `sync.js` exceeds
 
 - [x] **C1**: add delegated dispatcher + convert all 22 app.js `onclick=` sites per inventory table; wire 7 template handlers; delete `escapeJs`; rewrite `TestNewlineEscaping`; `grep` gate: no `onclick=` anywhere
 - [x] **C2**: create module files (mechanical move); `type="module"` + `window.APP_DATA`; drop `campaignId` (template + route kwarg); add `bun test` script + `tests/js/` (computeDiff, tree selectors, isSafeJournalUrl, stripHtml-adjacent pure logic); pytest green
-- [ ] **C3**: convert render targets to DOM API; delete `escapeHtml`/`escapeJsHtml`/`escapeAttr`; badges via `textContent`; re-point stale skipped test classes; manual full-UI pass
+- [x] **C3**: convert render targets to DOM API; delete `escapeHtml`/`escapeJsHtml`/`escapeAttr`; badges via `textContent`; re-point stale skipped test classes; manual full-UI pass
 - [ ] **C4**: AGENTS.md layout note; final `ruff check` + `pytest` + `bun test`
 
 ## Verification

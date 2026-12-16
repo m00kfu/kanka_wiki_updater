@@ -42,6 +42,12 @@ export const state = {
 export const hooks = {
   loadProposals: null,
   renderSyncContent: null,
+  // sync-stream.js → sync.js callbacks (wired in main.js; keeps the two
+  // modules acyclic — see the hooks comment above).
+  addJournalGroup: null,
+  setBadgeContent: null,
+  stopElapsedTimer: null,
+  loadSkippedEntities: null,
 };
 
 // ── Pure selectors ────────────────────────────────────────

@@ -19,6 +19,7 @@ import {
 import { loadEntities, loadKnownTypes } from './datalists.js';
 import { renderContent, toggleDiffView } from './review.js';
 import {
+  _addJournalGroup,
   _renderSyncContent,
   closeErrorDetail,
   loadAppliedJournals,
@@ -27,6 +28,8 @@ import {
   retryJournal,
   revertJournal,
   runSync,
+  setBadgeContent,
+  stopElapsedTimer,
   toggleErrorDetail,
 } from './sync.js';
 import { applyDefaultExpandState, getCurrentExpanded, getCurrentSelectedId, getVisibleIndices, hooks, proposals, state } from './state.js';
@@ -371,6 +374,10 @@ document.addEventListener('keydown', function (e) {
 // Wire cross-module callbacks (breaks import cycles; see state.js hooks).
 hooks.loadProposals = loadProposals;
 hooks.renderSyncContent = _renderSyncContent;
+hooks.addJournalGroup = _addJournalGroup;
+hooks.setBadgeContent = setBadgeContent;
+hooks.stopElapsedTimer = stopElapsedTimer;
+hooks.loadSkippedEntities = loadSkippedEntities;
 
 async function initApp() {
   wireStaticHandlers();

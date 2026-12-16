@@ -830,8 +830,8 @@ class TestNewlineEscaping:
 
     def test_sse_handler_uses_typed_events(self, app_with_queue):
         """SSE handlers use typed event listeners for structured sync progress."""
-        # The sync SSE lifecycle lives in sync.js after the ES-module split.
-        js = app_with_queue.get('/static/js/sync.js').data.decode()
+        # The sync SSE lifecycle lives in sync-stream.js after the module split.
+        js = app_with_queue.get('/static/js/sync-stream.js').data.decode()
         # Typed SSE events replace raw text streaming with structured data
         assert 'entity_progress' in js and 'proposal_pushed' in js
 

@@ -172,7 +172,8 @@ class TestFrontendPlaceholderResolution:
 
     def test_js_proposal_pushed_prefers_data_journal(self):
         """The proposal_pushed handler should prefer data.journal over syncEntities lookup."""
-        js = _read_js('sync.js')
+        # The SSE stream lifecycle lives in sync-stream.js after the module split.
+        js = _read_js('sync-stream.js')
 
         # The handler should check data.journal first (dot notation in JS)
         assert 'data.journal' in js, 'proposal_pushed handler must reference data.journal from SSE event'
