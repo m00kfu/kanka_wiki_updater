@@ -63,6 +63,14 @@ class Config:
     # Studio, Strata, OpenCode Zen); Gemini uses gemini_temperature instead.
     llm_temperature: float = 0.2
 
+    # Thinking/reasoning effort for the LLM: one of "off", "minimal", "low",
+    # "medium", "high" (case-insensitive). Empty string = unset, in which case
+    # no thinking parameter is sent at all and the provider default applies.
+    # LM Studio / Strata / OpenCode Zen map this to the OpenAI-standard
+    # `reasoning_effort` request param; Gemini is exempt (keeps its own
+    # GEMINI_* settings, like temperature and max_tokens).
+    llm_thinking_level: str = ''
+
     # How long to wait for one LLM response before giving up on it, in
     # seconds. Generating a few thousand tokens can legitimately take a while on
     # consumer hardware -- especially with a reasoning model, or a high
@@ -178,6 +186,15 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     raw_relations = (env.get('GENERATE_RELATIONS') or '').strip()
     generate_relations = raw_relations.lower() not in ('false', '0') if raw_relations else True
 
+    # Thinking/reasoning effort. Unset/empty = provider default (no parameter
+    # sent). Case-insensitive; fail fast on anything the providers can't map.
+    thinking_level = (env.get('LLM_THINKING_LEVEL') or '').strip().lower()
+    _VALID_THINKING_LEVELS = ('off', 'minimal', 'low', 'medium', 'high')
+    if thinking_level and thinking_level not in _VALID_THINKING_LEVELS:
+        raise ValueError(
+            f'Invalid LLM_THINKING_LEVEL={thinking_level!r}: expected one of ' + ', '.join(_VALID_THINKING_LEVELS)
+        )
+
     # Backward-compat: if the old project-root ``data/`` exists and DATA_DIR
     # was *not* explicitly set, keep using it so existing installs don't lose
     # state.
@@ -203,6 +220,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         session_journal_types=session_journal_types,
         llm_max_tokens=_get_int(env, 'LLM_MAX_TOKENS', 4096),
         llm_temperature=_get_float(env, 'LLM_TEMPERATURE', 0.2),
+        llm_thinking_level=thinking_level,
         llm_timeout_seconds=_get_int(env, 'LLM_TIMEOUT_SECONDS', 600),
         llm_provider=llm_provider,
         gemini_api_key=gemini_api_key,
@@ -238,6 +256,7 @@ STRATA_API_KEY = _config.strata_api_key
 SESSION_JOURNAL_TYPES = _config.session_journal_types
 LLM_MAX_TOKENS = _config.llm_max_tokens
 LLM_TEMPERATURE = _config.llm_temperature
+LLM_THINKING_LEVEL = _config.llm_thinking_level
 LLM_TIMEOUT_SECONDS = _config.llm_timeout_seconds
 LLM_PROVIDER = _config.llm_provider
 GEMINI_API_KEY = _config.gemini_api_key

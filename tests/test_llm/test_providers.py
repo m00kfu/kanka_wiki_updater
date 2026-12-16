@@ -302,6 +302,114 @@ class TestLmStudioChat:
             lmstudio_chat('system', 'user')
 
 
+class TestThinkingLevel:
+    """LLM_THINKING_LEVEL maps to the OpenAI `reasoning_effort` request param."""
+
+    @pytest.fixture(autouse=True)
+    def isolate_thinking_level(self):
+        """Isolate from the developer's .env; restore on teardown."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        self._orig = config_mod.LLM_THINKING_LEVEL
+        config_mod.LLM_THINKING_LEVEL = ''
+        yield
+        config_mod.LLM_THINKING_LEVEL = self._orig
+
+    @staticmethod
+    def _chat_response():
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            'choices': [
+                {
+                    'message': {'content': '{"updated_entry": "Test"}'},
+                    'finish_reason': 'stop',
+                }
+            ],
+        }
+        return mock_response
+
+    @pytest.mark.parametrize('level', ['minimal', 'low', 'medium', 'high'])
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_openai_providers_send_reasoning_effort(self, mock_post, level):
+        """A set level is sent verbatim as reasoning_effort."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.LLM_THINKING_LEVEL = level
+        mock_post.return_value = self._chat_response()
+
+        lmstudio_chat('system', 'user')
+        sent = mock_post.call_args.kwargs['json']
+        assert sent['reasoning_effort'] == level
+
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_off_sends_no_param(self, mock_post):
+        """'off' omits the parameter entirely (provider default)."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.LLM_THINKING_LEVEL = 'off'
+        mock_post.return_value = self._chat_response()
+
+        lmstudio_chat('system', 'user')
+        sent = mock_post.call_args.kwargs['json']
+        assert 'reasoning_effort' not in sent
+
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_unset_sends_no_param(self, mock_post):
+        """Unset keeps requests byte-identical to pre-setting behaviour."""
+        mock_post.return_value = self._chat_response()
+
+        lmstudio_chat('system', 'user')
+        sent = mock_post.call_args.kwargs['json']
+        assert 'reasoning_effort' not in sent
+
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_usage_log_includes_thinking_level(self, mock_post, capsys):
+        """The stderr usage line records the active thinking level."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.LLM_THINKING_LEVEL = 'medium'
+        mock_post.return_value = self._chat_response()
+
+        lmstudio_chat('system', 'user')
+        assert 'thinking=medium' in capsys.readouterr().err
+
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_usage_log_thinking_off_when_unset(self, mock_post, capsys):
+        """Unset level logs as thinking=off."""
+        mock_post.return_value = self._chat_response()
+
+        lmstudio_chat('system', 'user')
+        assert 'thinking=off' in capsys.readouterr().err
+
+    @patch('kanka_wiki_updater.llm.providers.requests.post')
+    def test_gemini_unaffected(self, mock_post):
+        """Gemini is exempt: no reasoning_effort in generationConfig."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        orig_key = config_mod.GEMINI_API_KEY
+        config_mod.LLM_THINKING_LEVEL = 'medium'
+        config_mod.GEMINI_API_KEY = 'test-key'
+        try:
+            mock_response = MagicMock()
+            mock_response.json.return_value = {
+                'candidates': [
+                    {
+                        'content': {'parts': [{'text': '{"updated_entry": "X"}'}]},
+                        'finishReason': 'STOP',
+                    }
+                ],
+            }
+            mock_post.return_value = mock_response
+
+            gemini_chat('system', 'user')
+        finally:
+            config_mod.GEMINI_API_KEY = orig_key
+
+        payload = mock_post.call_args.kwargs['json']
+        assert 'reasoning_effort' not in payload.get('generationConfig', {})
+        assert 'reasoning_effort' not in payload
+
+
 class TestStrataChat:
     """Tests for the Strata provider (local OpenAI-compatible server)."""
 
@@ -391,6 +499,40 @@ class TestStrataChat:
         mock_get.side_effect = requests_lib.exceptions.ConnectionError('connection refused')
 
         with pytest.raises(LLMError, match='Could not reach the Strata server'):
+            strata_chat('system', 'user')
+
+    @staticmethod
+    def _http_error_response(status_code):
+        """Mock response whose raise_for_status() raises HTTPError like requests does."""
+        import requests as requests_lib
+
+        mock_response = MagicMock()
+        mock_response.status_code = status_code
+        error = requests_lib.exceptions.HTTPError(f'{status_code} error')
+        error.response = mock_response
+        mock_response.raise_for_status.side_effect = error
+        return mock_response
+
+    @patch('kanka_wiki_updater.llm.providers.requests.get')
+    def test_strata_chat_autodetect_401_points_at_api_key(self, mock_get):
+        """A 401 during discovery is an auth problem, not a reachability one."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.STRATA_MODEL = ''
+        mock_get.return_value = self._http_error_response(401)
+
+        with pytest.raises(LLMError, match='STRATA_API_KEY'):
+            strata_chat('system', 'user')
+
+    @patch('kanka_wiki_updater.llm.providers.requests.get')
+    def test_strata_chat_autodetect_500_reports_status(self, mock_get):
+        """Other HTTP errors report the status code, not 'could not reach'."""
+        import kanka_wiki_updater.core.config as config_mod
+
+        config_mod.STRATA_MODEL = ''
+        mock_get.return_value = self._http_error_response(500)
+
+        with pytest.raises(LLMError, match='HTTP 500'):
             strata_chat('system', 'user')
 
     @patch('kanka_wiki_updater.llm.providers.requests.get')

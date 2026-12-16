@@ -126,6 +126,33 @@ class TestBatchLimit:
         assert 'JOURNAL_BATCH_LIMIT' in str(exc_info.value)
 
 
+class TestThinkingLevel:
+    def test_default_unset(self):
+        assert load_config(_env()).llm_thinking_level == ''
+
+    def test_empty_string_unset(self):
+        assert load_config(_env(LLM_THINKING_LEVEL='')).llm_thinking_level == ''
+
+    @pytest.mark.parametrize('level', ['off', 'minimal', 'low', 'medium', 'high'])
+    def test_valid_values_accepted(self, level):
+        cfg = load_config(_env(LLM_THINKING_LEVEL=level))
+        assert cfg.llm_thinking_level == level
+
+    def test_case_insensitive(self):
+        cfg = load_config(_env(LLM_THINKING_LEVEL='MEDIUM'))
+        assert cfg.llm_thinking_level == 'medium'
+
+    def test_whitespace_stripped(self):
+        cfg = load_config(_env(LLM_THINKING_LEVEL=' low '))
+        assert cfg.llm_thinking_level == 'low'
+
+    def test_invalid_value_raises(self):
+        with pytest.raises(ValueError) as exc_info:
+            load_config(_env(LLM_THINKING_LEVEL='bogus'))
+        assert 'LLM_THINKING_LEVEL' in str(exc_info.value)
+        assert 'off, minimal, low, medium, high' in str(exc_info.value)
+
+
 class TestGenerateRelations:
     def test_default_true(self):
         assert load_config(_env()).generate_relations is True
@@ -181,6 +208,8 @@ class TestCompatLayer:
         assert config_mod.KANKA_BASE_URL == 'https://api.kanka.io/1.0/'
         assert config_mod.KANKA_REQUEST_INTERVAL == 2.1
         assert config_mod.LLM_TIMEOUT_SECONDS == 600
+        assert config_mod._config.llm_thinking_level == config_mod.LLM_THINKING_LEVEL
+        assert config_mod.LLM_THINKING_LEVEL in ('', 'off', 'minimal', 'low', 'medium', 'high')
         assert isinstance(config_mod.SESSION_JOURNAL_TYPES, list)
         assert config_mod.GENERATE_RELATIONS is True  # forced by conftest mock_env
         assert isinstance(config_mod.DATA_DIR, str)

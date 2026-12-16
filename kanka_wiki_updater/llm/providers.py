@@ -129,13 +129,17 @@ def _extract_json(text, finish_reason=None):
     return result
 
 
-def _log_usage(provider, model, usage, finish_reason=None):
+def _log_usage(provider, model, usage, finish_reason=None, thinking=None):
     """Log per-request token usage to stderr.
 
     Gives real data for sizing LLM_MAX_TOKENS: run a sync and look at the
     completion_tokens values (and finish_reason) this prints. Handles both
     OpenAI-style usage keys and Gemini's usageMetadata. Never raises --
     logging must not break a chat call.
+
+    ``thinking`` is the active LLM_THINKING_LEVEL, shown as ``thinking=<level>``
+    (or ``thinking=off`` when the setting is unset) so sync-run output records
+    which reasoning effort was actually in effect.
     """
     try:
         usage = usage or {}
@@ -145,6 +149,7 @@ def _log_usage(provider, model, usage, finish_reason=None):
         print(
             f'[llm] provider={provider} model={model} prompt_tokens={prompt} '
             f'completion_tokens={completion} total_tokens={total} '
+            f'thinking={thinking or "off"} '
             f'finish_reason={finish_reason or "unknown"}',
             file=sys.stderr,
         )
@@ -178,18 +183,25 @@ def _openai_chat(
     if headers is not None:
         post_kwargs['headers'] = headers
 
+    payload = {
+        'model': model,
+        'temperature': temperature,
+        'max_tokens': max_tokens or config.LLM_MAX_TOKENS,
+        'messages': [
+            {'role': 'system', 'content': system_prompt},
+            {'role': 'user', 'content': user_prompt},
+        ],
+    }
+    # LLM_THINKING_LEVEL maps to the OpenAI-standard `reasoning_effort` param.
+    # Unset ("off") = don't send the key at all, so the server uses its own
+    # default and requests stay byte-identical to pre-setting behaviour.
+    if config.LLM_THINKING_LEVEL and config.LLM_THINKING_LEVEL != 'off':
+        payload['reasoning_effort'] = config.LLM_THINKING_LEVEL
+
     try:
         resp = requests.post(
             url,
-            json={
-                'model': model,
-                'temperature': temperature,
-                'max_tokens': max_tokens or config.LLM_MAX_TOKENS,
-                'messages': [
-                    {'role': 'system', 'content': system_prompt},
-                    {'role': 'user', 'content': user_prompt},
-                ],
-            },
+            json=payload,
             timeout=config.LLM_TIMEOUT_SECONDS,
             **post_kwargs,
         )
@@ -209,7 +221,7 @@ def _openai_chat(
     message = choice.get('message', {})
     content = (message.get('content') or '').strip()
     finish_reason = choice.get('finish_reason')
-    _log_usage(provider_name, model, data.get('usage'), finish_reason)
+    _log_usage(provider_name, model, data.get('usage'), finish_reason, thinking=config.LLM_THINKING_LEVEL)
 
     if not content:
         reasoning = message.get('reasoning_content') or message.get('reasoning') or ''
@@ -254,7 +266,8 @@ def lmstudio_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
         length_hint=(
             "If this is a reasoning/'thinking' model, either switch to a "
             "non-thinking/Instruct build, disable thinking in LM Studio's model "
-            'settings, or raise LLM_MAX_TOKENS in your .env.'
+            'settings, lower LLM_THINKING_LEVEL in your .env, or raise '
+            'LLM_MAX_TOKENS in your .env.'
         ),
         reasoning_hint='It likely needs thinking disabled, or a stop sequence/template fix in LM Studio.',
     )
@@ -291,6 +304,20 @@ def _resolve_strata_model():
         resp = requests.get(f'{config.STRATA_BASE_URL}/models', headers=_strata_headers(), timeout=10)
         resp.raise_for_status()
         models = resp.json().get('data', [])
+    except requests.exceptions.HTTPError as e:
+        # The server answered, but with an error status -- distinct from a
+        # connection failure, and worth a different diagnosis.
+        status = e.response.status_code if e.response is not None else None
+        if status in (401, 403):
+            raise LLMError(
+                f'The Strata server at {config.STRATA_BASE_URL} rejected the API key '
+                f'({status}) while listing models. Check STRATA_API_KEY in .env -- if '
+                'the server was restarted with a different key, or the web app was '
+                'started before the last .env edit, restart it so it reloads the key.'
+            ) from e
+        raise LLMError(
+            f'The Strata server at {config.STRATA_BASE_URL} returned HTTP {status} while listing models.'
+        ) from e
     except requests.exceptions.RequestException as e:
         raise LLMError(
             f'Could not reach the Strata server at {config.STRATA_BASE_URL} to discover the model ID. '
@@ -353,7 +380,8 @@ def strata_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
         },
         length_hint=(
             "If this is a reasoning/'thinking' model, raise LLM_MAX_TOKENS in "
-            "your .env or disable thinking in Strata's model settings."
+            "your .env, lower LLM_THINKING_LEVEL, or disable thinking in Strata's "
+            'model settings.'
         ),
         reasoning_hint='It likely needs thinking disabled, or a stop sequence/template fix in Strata.',
     )
@@ -458,7 +486,7 @@ def gemini_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
     except (KeyError, IndexError, TypeError) as e:
         raise LLMError(f'Gemini returned unexpected response format:\n{resp.text[:500]}') from e
 
-    _log_usage('gemini', model, data.get('usageMetadata'), finish_reason)
+    _log_usage('gemini', model, data.get('usageMetadata'), finish_reason, thinking=config.LLM_THINKING_LEVEL)
 
     if not text:
         raise LLMError('Gemini returned empty content.')
