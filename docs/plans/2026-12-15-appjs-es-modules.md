@@ -177,7 +177,7 @@ cancelEdit → lives in main to keep tree/actions acyclic). If `sync.js` exceeds
 - [x] **C1**: add delegated dispatcher + convert all 22 app.js `onclick=` sites per inventory table; wire 7 template handlers; delete `escapeJs`; rewrite `TestNewlineEscaping`; `grep` gate: no `onclick=` anywhere
 - [x] **C2**: create module files (mechanical move); `type="module"` + `window.APP_DATA`; drop `campaignId` (template + route kwarg); add `bun test` script + `tests/js/` (computeDiff, tree selectors, isSafeJournalUrl, stripHtml-adjacent pure logic); pytest green
 - [x] **C3**: convert render targets to DOM API; delete `escapeHtml`/`escapeJsHtml`/`escapeAttr`; badges via `textContent`; re-point stale skipped test classes; manual full-UI pass
-- [ ] **C4**: AGENTS.md layout note; final `ruff check` + `pytest` + `bun test`
+- [x] **C4**: AGENTS.md layout note; final `ruff check` + `pytest` + `bun test`
 
 ## Verification
 

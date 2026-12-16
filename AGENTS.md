@@ -40,6 +40,7 @@ pytest                          # run all tests
 pytest -v                       # verbose output
 pytest tests/test_core/test_mentions.py   # single test file
 pytest --cov=kanka_wiki_updater           # coverage report
+bun test                        # frontend pure-logic tests (tests/js/, bun runtime)
 ```
 
 Tests live in `tests/` mirroring the package structure:
@@ -50,6 +51,8 @@ Tests live in `tests/` mirroring the package structure:
 - `test_cli/` — revert command
 
 I/O-heavy modules (kanka_client, sync_engine, ingest_journal) use pytest-mock to isolate external dependencies.
+
+Frontend pure-logic tests live in `tests/js/` (diff computation, tree selectors, journal-URL guard, util helpers) and run with `bun test` (root `package.json` script) — no Python dependency. Some review-web tests also assert against the frontend module sources (fetch `/static/js/*.js`); when a module is renamed or split, re-point those assertions.
 
 ## Architecture at a glance
 
@@ -95,7 +98,20 @@ kanka_wiki_updater/
 │       ├── routes_review.py    # New/Reviewed tabs: queue, edit, approve/reject, apply, synopsis
 │       ├── routes_sync.py      # Sync tab: run/output/cancel/status, retry-journal, entity results
 │       ├── routes_revert.py    # Journal-granularity revert routes
-│       └── routes_meta.py      # Entity autocomplete, known relation types, tree state
+│       ├── routes_meta.py      # Entity autocomplete, known relation types, tree state
+│       └── static/js/          # Frontend ES modules (bundler-less; <script type="module"> + window.APP_DATA)
+│           ├── main.js         # Entry: delegated click dispatcher, tab switching, keyboard shortcuts, loadProposals
+│           ├── state.js        # Shared state + cross-module hooks (breaks import cycles)
+│           ├── api.js          # fetch wrapper (apiCall)
+│           ├── util.js         # DOM builders (makeEl/appendTextWithBreaks), stripHtml, isSafeJournalUrl
+│           ├── diff.js         # normalizeDiffLines/computeDiff + DOM diff renderers
+│           ├── ui.js           # Toasts, loading, shortcuts overlay, completion summary
+│           ├── datalists.js    # Type/entity autocomplete datalists
+│           ├── tree.js         # Sidebar journal-tree render + expand/selection state
+│           ├── review.js       # Proposal detail pane, relation editor, edit mode
+│           ├── actions.js      # Approve/reject/save/regenerate handlers
+│           ├── sync.js         # Sync panel, applied-changes/revert, skipped entities, runSync
+│           └── sync-stream.js  # SSE lifecycle (typed events, reconnect/poll fallback)
 └── tests/                  # pytest suite (see below)
 ```
 
@@ -119,7 +135,7 @@ Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfil
 | `core/default_attitudes.py`     | Starting attitude values per relation type (guideline for LLM prompts) |
 | `sync/relation_types.py`        | Track known relation types, fuzzy matching, symmetric/inverse mappings. `RelationTypeTracker(db_path=...)` takes an explicit DB path (via `core.db.db_path`); no `config.DATA_DIR` mutation. |
 | `review/queue_manager.py` | Queue I/O and in-memory manipulation over the SQLite `proposals` table: edit proposal text/status/relation changes, track known relation types. |
-| `review/web/` | Flask app factory at http://127.0.0.1:5555 — three tabs: New (journal-tree grouping, pending new-entities first, then updates), Reviewed (applied/rejected with unified/side-by-side diff), Sync (SSE streaming, per-entity progress, cancel, retry-journal, and an Applied changes panel with journal-granularity revert). Supports inline editing, relation type autocomplete, regenerate, and synopsis-only approval. Split into sibling blueprint modules (`routes_review.py`, `routes_sync.py`, `routes_revert.py`, `routes_meta.py`) over shared infrastructure (`deps.py`, `entity_index.py`, `sse.py`, `sync_jobs.py`, `revert_conflicts.py`); `__init__.py` is the thin factory plus SSE-schema compat re-exports. |
+| `review/web/` | Flask app factory at http://127.0.0.1:5555 — three tabs: New (journal-tree grouping, pending new-entities first, then updates), Reviewed (applied/rejected with unified/side-by-side diff), Sync (SSE streaming, per-entity progress, cancel, retry-journal, and an Applied changes panel with journal-granularity revert). Supports inline editing, relation type autocomplete, regenerate, and synopsis-only approval. Split into sibling blueprint modules (`routes_review.py`, `routes_sync.py`, `routes_revert.py`, `routes_meta.py`) over shared infrastructure (`deps.py`, `entity_index.py`, `sse.py`, `sync_jobs.py`, `revert_conflicts.py`); `__init__.py` is the thin factory plus SSE-schema compat re-exports. Frontend is bundler-less ES modules under `static/js/` (entry `main.js`; feature modules per the layout tree above); cross-module callbacks go through `state.js` hooks to avoid import cycles, and all rendering uses the DOM API (no HTML string templates, no inline handlers — actions are `data-action` attributes handled by the delegated dispatcher). |
 | `cli/revert.py` | Undoes applied changes in reverse order: relations + synopses first, new-entity deletions last. Default scope = most recent unreverted batch; `--journal <id-or-title>` reverts every unreverted change from one journal (newest batch first), deletes that journal's queue proposals, and un-marks it as processed so the next sync regenerates fresh proposals. The web Sync tab surfaces cross-journal conflict warnings when reverting that journal would roll entities back over changes applied by NEWER unreverted batches (first-touch recency — the most recent journal never warns). |
 | `cli/reset_to_first.py` | Nuclear undo: resets all entities to their earliest recorded `previous_entry`, preserving the verbatim `previous_entry_full` so citation tags survive. Supports `--dry-run` (module) and `-y/--yes` (CLI). |
 | `core/state.py` | State API over the SQLite DB at `{DATA_DIR}/kanka_wiki_updater.db`: sync cursor (`get/set_last_sync`), pending queue (`load_queue`, `save_queue`, `update_queue`, `append_to_queue`), applied-log (`log_applied_batch`, `get_last_applied_batch`, `get_applied_batches`, `mark_batch_reverted`), processed journals (`mark/unmark_journal_processed`, `get_processed_journal_ids`). |
