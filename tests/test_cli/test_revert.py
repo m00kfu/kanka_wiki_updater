@@ -88,6 +88,58 @@ class TestRevertRelationResult:
         client.create_relation.assert_not_called()
 
     @patch('kanka_wiki_updater.cli.revert.KankaClient')
+    def test_shared_memo_fetches_owner_relations_once(self, MockClient):
+        """A per-run rels_memo lets repeated relation results on the same
+        owner share a single get_relations fetch."""
+        from kanka_wiki_updater.cli.revert import revert_relation_result
+
+        client = MagicMock()
+        # No matching relation for either target: nothing to undo, so no
+        # mutation pops the memo and both results reuse one fetch.
+        client.get_relations.return_value = [{'id': 'rel-x', 'target_id': 789}]
+        memo = {}
+        for target in (456, 457):
+            revert_relation_result(
+                123,
+                {'action_taken': 'created', 'target_name': 'Bob', 'target_id': target},
+                client,
+                rels_memo=memo,
+            )
+        client.get_relations.assert_called_once_with(123)
+
+    @patch('kanka_wiki_updater.cli.revert.KankaClient')
+    def test_mutation_pops_memo_so_next_fetch_is_fresh(self, MockClient):
+        """After any successful mutation the owner's cached list is dropped,
+        so the next result re-fetches live state instead of stale data."""
+        from kanka_wiki_updater.cli.revert import revert_relation_result
+
+        client = MagicMock()
+        # First fetch sees the created relation (undo it); after the delete
+        # the memo pops, and the second fetch comes back empty.
+        client.get_relations.side_effect = [[{'id': 'rel-1', 'target_id': 456}], []]
+        memo = {}
+        revert_relation_result(
+            123, {'action_taken': 'created', 'target_name': 'Bob', 'target_id': 456}, client, rels_memo=memo
+        )
+        client.delete_relation.assert_called_once_with(123, 'rel-1')
+        assert 123 not in memo  # popped after the mutation
+        revert_relation_result(
+            123, {'action_taken': 'created', 'target_name': 'Alice', 'target_id': 457}, client, rels_memo=memo
+        )
+        assert client.get_relations.call_count == 2  # re-fetched, not reused
+
+    @patch('kanka_wiki_updater.cli.revert.KankaClient')
+    def test_no_memo_falls_back_to_per_call_fetch(self, MockClient):
+        """Direct callers without a memo keep the old per-call behavior."""
+        from kanka_wiki_updater.cli.revert import revert_relation_result
+
+        client = MagicMock()
+        client.get_relations.return_value = [{'id': 'rel-1', 'target_id': 456}]
+        for _ in range(2):
+            revert_relation_result(123, {'action_taken': 'created', 'target_name': 'Bob', 'target_id': 456}, client)
+        assert client.get_relations.call_count == 2
+
+    @patch('kanka_wiki_updater.cli.revert.KankaClient')
     def test_undo_uses_recorded_owner_id(self, MockClient):
         """Reciprocal changes are applied against the target's relations --
         undo must use the recorded owner_id, not the proposal's entity."""

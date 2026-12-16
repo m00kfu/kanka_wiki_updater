@@ -132,13 +132,13 @@ def _warn(msg, warnings):
         warnings.append(msg)
 
 
-def _revert_entry(entry, client, warnings=None):
+def _revert_entry(entry, client, warnings=None, rels_memo=None):
     """Revert one batch entry (new-entity creation or update); prints progress."""
     print('\n' + colors.dim('-' * 70))
     if entry.get('proposal_type') == PROPOSAL_TYPE_NEW_ENTITY:
         revert_new_entity_entry(entry, client, warnings=warnings)
     else:
-        revert_update_entry(entry, client, warnings=warnings)
+        revert_update_entry(entry, client, warnings=warnings, rels_memo=rels_memo)
 
 
 def revert_journal(journal_key, client, collect=False):
@@ -174,6 +174,11 @@ def revert_journal(journal_key, client, collect=False):
         return result
     result['title'] = next((g['title'] for g in groups.values() if g['title']), None)
 
+    # Per-owner get_relations memo shared across this whole revert run: the
+    # same owner can appear in several entries (reciprocal changes land on
+    # the target), and each mutation pops the entry so state stays fresh.
+    rels_memo = {}
+
     for group in groups.values():  # newest group first (collect sorts)
         for entry in reversed(group['entries']):
             item = {
@@ -188,9 +193,9 @@ def revert_journal(journal_key, client, collect=False):
             try:
                 if collect:
                     with contextlib.redirect_stdout(buf):
-                        _revert_entry(entry, client, warnings=item['warnings'])
+                        _revert_entry(entry, client, warnings=item['warnings'], rels_memo=rels_memo)
                 else:
-                    _revert_entry(entry, client)
+                    _revert_entry(entry, client, rels_memo=rels_memo)
             except Exception as e:
                 item['ok'] = False
                 result['failed'] += 1
@@ -250,22 +255,34 @@ def purge_journal_proposals(journal_key):
     return getattr(_modifier, 'removed', 0)
 
 
-def revert_relation_result(entity_id, rr, client, warnings=None):
-    """Best-effort undo of one relation change. Always re-fetches current
+def revert_relation_result(entity_id, rr, client, warnings=None, rels_memo=None):
+    """Best-effort undo of one relation change. Always (re-)fetches current
     relations and matches by target_id rather than trusting a cached
-    relation id, since that id may not have been available at apply time."""
+    relation id, since that id may not have been available at apply time.
+
+    *rels_memo* is a per-owner ``get_relations`` cache shared across one
+    revert run (same pattern as sync_engine's ``rels_memo``): R relation
+    results on the same owner share one fetch. Any successful mutation pops
+    the owner's entry so later results re-fetch fresh state. ``None`` (the
+    default) creates a local dict, so direct callers keep working.
+    """
+    if rels_memo is None:
+        rels_memo = {}
     # The relation may be owned by a different entity than the proposal's:
     # reciprocal / two-way changes are applied against the *target*, so undo
     # them against whoever actually owns them. Batches recorded before the
     # revert tooling tracked owner_id fall back to the proposal's entity_id.
     owner_id = rr.get('owner_id') or entity_id
-    current = client.get_relations(owner_id)
+    if owner_id not in rels_memo:
+        rels_memo[owner_id] = client.get_relations(owner_id)
+    current = rels_memo[owner_id]
     existing = next((r for r in current if rel_target(r) == rr['target_id']), None)
     action_taken = rr['action_taken']
 
     if action_taken == 'created':
         if existing and rel_id(existing):
             client.delete_relation(owner_id, rel_id(existing))
+            rels_memo.pop(owner_id, None)  # list changed
             print(colors.green(f'  - Removed relation -> {rr["target_name"]} (undoing a create)'))
         else:
             _warn(
@@ -279,6 +296,7 @@ def revert_relation_result(entity_id, rr, client, warnings=None):
             client.update_relation(
                 owner_id, rel_id(existing), relation=prev.get('relation'), attitude=prev.get('attitude')
             )
+            rels_memo.pop(owner_id, None)  # list changed
             print(colors.green(f'  - Restored relation -> {rr["target_name"]} to its previous label/attitude'))
         else:
             _warn(f"Couldn't find the relation -> {rr['target_name']} to restore.", warnings)
@@ -288,10 +306,11 @@ def revert_relation_result(entity_id, rr, client, warnings=None):
             print(colors.dim(f'  (Relation -> {rr["target_name"]} already exists -- not re-creating it.)'))
         else:
             client.create_relation(owner_id, rr['target_id'], prev.get('relation', 'Related to'), prev.get('attitude'))
+            rels_memo.pop(owner_id, None)  # list changed
             print(colors.green(f'  - Re-created relation -> {rr["target_name"]} (undoing a delete)'))
 
 
-def revert_update_entry(entry, client, warnings=None):
+def revert_update_entry(entry, client, warnings=None, rels_memo=None):
     print(
         colors.bold(colors.cyan(f'{entry["entity_name"]} ({entry["entity_kind"]})'))
         + colors.dim(f'  <-  {entry["source_journal"]}')
@@ -300,7 +319,7 @@ def revert_update_entry(entry, client, warnings=None):
     # Reverse of application order: relations were applied after the
     # synopsis, so undo them first.
     for rr in reversed(entry.get('relation_results', [])):
-        revert_relation_result(entry['entity_id'], rr, client, warnings=warnings)
+        revert_relation_result(entry['entity_id'], rr, client, warnings=warnings, rels_memo=rels_memo)
 
     try:
         api_kind = endpoint_for_kind(entry['entity_kind'])
@@ -377,6 +396,9 @@ def main(journal=None):
         return
 
     client = KankaClient()
+    # Per-owner get_relations memo shared across this revert run (see
+    # revert_relation_result); the loop below reverts every update entry.
+    rels_memo = {}
     # Reverse the original application order overall too: updates (and their
     # relation changes) get undone before the new entities they might
     # reference, since new entities were always applied first.
@@ -386,7 +408,7 @@ def main(journal=None):
             if entry.get('proposal_type') == PROPOSAL_TYPE_NEW_ENTITY:
                 revert_new_entity_entry(entry, client)
             else:
-                revert_update_entry(entry, client)
+                revert_update_entry(entry, client, rels_memo=rels_memo)
         except Exception as e:
             print(colors.red(f'  ! Failed to revert this entry: {e}'))
 

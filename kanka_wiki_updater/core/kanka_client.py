@@ -9,11 +9,17 @@ import requests
 from . import config
 from .debug import make_debug
 
-# Module-wide shared pacing clock: every KankaClient in the process throttles
-# against the same timestamp, so concurrent callers (Flask request threads,
-# the sync orchestrator thread, CLI runs) serialize at the pacing interval
-# instead of each racing its own clock. Guarded by _throttle_lock.
-_last_request_ts: float | None = None
+# Module-wide shared token bucket: every KankaClient in the process throttles
+# against the same bucket, so concurrent callers (Flask request threads, the
+# sync orchestrator thread, CLI runs) draw from one budget instead of each
+# racing its own clock. Guarded by _throttle_lock.
+# Refill rate = 1/KANKA_REQUEST_INTERVAL tokens per second, capped at
+# KANKA_BURST_TOKENS; each request consumes one token. Idle time banks up to
+# capacity tokens, so batch operations (reverts, approvals) can burst before
+# settling to the interval spacing. Capacity 1 == the old fixed start-to-start
+# pacing exactly.
+_bucket_tokens: float | None = None  # starts full on first use
+_bucket_last_ts: float | None = None
 _throttle_lock = threading.Lock()
 
 
@@ -85,6 +91,7 @@ class KankaClient:
     # Fallback for instances built via __new__ without __init__ (some unit
     # tests do this): no proactive pacing. __init__ overrides from config.
     _request_interval = 0.0
+    _burst_capacity = 0.0
 
     def __init__(self):
 
@@ -93,6 +100,9 @@ class KankaClient:
         self._retry_on_rate_limit = True
         # Minimum seconds between request starts (proactive pacing); <= 0 disables.
         self._request_interval = float(config.KANKA_REQUEST_INTERVAL)
+        # Token-bucket capacity: how much idle-refilled burst capacity to bank.
+        # Values <= 0 clamp to 1 (pure fixed pacing, no bursting).
+        self._burst_capacity = max(1.0, float(config.KANKA_BURST_TOKENS))
 
         self._session = requests.Session()
         self._session.headers.update(
@@ -104,26 +114,44 @@ class KankaClient:
         )
 
     def _throttle(self):
-        """Enforce proactive request pacing (start-to-start) before a request.
+        """Enforce proactive request pacing (token bucket) before a request.
 
-        Sleeps until at least ``self._request_interval`` seconds have passed
-        since the last request started (shared clock, module-wide), then
-        stamps the clock at send time. The sleep happens while holding
-        ``_throttle_lock``, so concurrent callers queue up behind each other
-        at the pacing interval -- exactly the rate-budget behavior Kanka's
-        ~30 req/min limit wants. Intervals <= 0 disable pacing entirely
-        (reactive 429 handling only).
+        The module-wide shared bucket refills at ``1/self._request_interval``
+        tokens per second, capped at ``self._burst_capacity``. Each request
+        consumes one token; when the bucket is empty the caller sleeps until
+        a token accrues. The whole accounting (and the sleep) happens while
+        holding ``_throttle_lock``, so concurrent callers queue up and share
+        one budget -- the rate-budget behavior Kanka's ~30 req/min limit
+        wants. Idle time banks up to capacity tokens, so a batch (revert,
+        approval) fires back-to-back before settling to the interval spacing.
+
+        A dry wait sleeps exactly the deficit, and the sleep happens under
+        the lock, so no refill can interleave: afterwards the bucket holds
+        exactly one token, ready to be consumed -- no debt carried, no
+        double-charge. Capacity 1 reproduces the old fixed start-to-start
+        pacing exactly. Intervals <= 0 disable pacing entirely (reactive
+        429 handling only).
         """
-        global _last_request_ts
+        global _bucket_tokens, _bucket_last_ts
         interval = self._request_interval
-        if interval <= 0:
+        capacity = self._burst_capacity
+        if interval <= 0 or capacity <= 0:
             return
         with _throttle_lock:
-            if _last_request_ts is not None:
-                wait = interval - (_time.monotonic() - _last_request_ts)
-                if wait > 0:
-                    _time.sleep(wait)
-            _last_request_ts = _time.monotonic()
+            now = _time.monotonic()
+            if _bucket_tokens is None:
+                # First use ever: start with a full bucket.
+                _bucket_tokens = capacity
+                _bucket_last_ts = now
+            else:
+                _bucket_tokens = min(capacity, _bucket_tokens + (now - _bucket_last_ts) / interval)
+            if _bucket_tokens < 1.0:
+                _time.sleep((1.0 - _bucket_tokens) * interval)
+                # The sleep accrued exactly the deficit (nothing could refill
+                # in between: we hold the lock), so the bucket holds one token.
+                _bucket_tokens = 1.0
+            _bucket_last_ts = _time.monotonic()
+            _bucket_tokens -= 1.0
 
     def _request(self, method: str, endpoint: str, *, follow_pages: bool = False, **kwargs) -> dict:
         """Make HTTP request to Kanka API with automatic retry on rate limits.

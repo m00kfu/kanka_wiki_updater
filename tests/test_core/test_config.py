@@ -33,6 +33,9 @@ class TestDefaults:
     def test_kanka_request_interval_defaults(self):
         assert load_config(_env()).kanka_request_interval == 2.1
 
+    def test_kanka_burst_tokens_defaults(self):
+        assert load_config(_env()).kanka_burst_tokens == 10
+
     def test_llm_timeout_defaults(self):
         assert load_config(_env()).llm_timeout_seconds == 600
 
@@ -188,6 +191,14 @@ class TestCustomEnv:
     def test_custom_kanka_request_interval(self):
         cfg = load_config(_env(KANKA_REQUEST_INTERVAL='0.5'))
         assert cfg.kanka_request_interval == 0.5
+
+    def test_custom_kanka_burst_tokens(self):
+        cfg = load_config(_env(KANKA_BURST_TOKENS='25'))
+        assert cfg.kanka_burst_tokens == 25
+
+    def test_malformed_kanka_burst_tokens_raises(self):
+        with pytest.raises(ValueError):
+            load_config(_env(KANKA_BURST_TOKENS='abc'))
 
     def test_zero_kanka_request_interval_disables_pacing(self):
         cfg = load_config(_env(KANKA_REQUEST_INTERVAL='0'))

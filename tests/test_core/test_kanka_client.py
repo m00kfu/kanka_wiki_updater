@@ -20,12 +20,13 @@ def _make_mock_session():
 def _no_proactive_pacing(monkeypatch):
     """Default every test to no proactive pacing.
 
-    Throttling uses a module-shared clock and a positive default interval
-    (2.1s); without this reset, multi-request tests (pagination, 429 retries)
-    would sleep for real. Throttle tests override ``_request_interval``
-    explicitly where needed.
+    Throttling uses a module-shared token bucket and a positive default
+    interval (2.1s); without this reset, multi-request tests (pagination,
+    429 retries) would sleep for real. Throttle tests override
+    ``_request_interval`` explicitly where needed.
     """
-    monkeypatch.setattr(kanka_client_mod, '_last_request_ts', None)
+    monkeypatch.setattr(kanka_client_mod, '_bucket_tokens', None)
+    monkeypatch.setattr(kanka_client_mod, '_bucket_last_ts', None)
     monkeypatch.setattr(config_mod, 'KANKA_REQUEST_INTERVAL', 0)
 
 
@@ -726,15 +727,21 @@ class TestPaginationFollowsNext:
 
 
 class TestRequestThrottling:
-    """Proactive start-to-start pacing via the module-wide shared clock."""
+    """Proactive pacing via the module-wide shared token bucket.
 
-    def _make_client(self, interval: float):
+    Capacity 1 reproduces the old fixed start-to-start pacing exactly, so
+    the existing tests (all built with capacity=1) double as regression
+    coverage for that behavior.
+    """
+
+    def _make_client(self, interval: float, capacity: float = 1.0):
         client = KankaClient.__new__(KankaClient)
         client._session = _make_mock_session()
         client._base_url = 'https://api.kanka.io/1.0'
         client._campaign_id = 1
         client._retry_on_rate_limit = True
         client._request_interval = interval
+        client._burst_capacity = capacity
         resp = MagicMock()
         resp.status_code = 200
         resp.json.return_value = {'data': []}
@@ -821,3 +828,81 @@ class TestRequestThrottling:
         with patch('kanka_wiki_updater.core.kanka_client._time', clock):
             client.get_characters()
         assert clock.sleeps == [0.5]
+
+    # -- token bucket (burst capacity) --------------------------------
+
+    def test_burst_through_capacity(self):
+        """Capacity N lets the first N requests (bucket starts full) fire
+        back-to-back; the N+1th waits one interval for a token to accrue."""
+        client = self._make_client(2.1, capacity=5)
+        clock = _FakeClock()
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            for _ in range(5):
+                client.get_characters()
+        assert clock.sleeps == []  # all five rode the initial full bucket
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            client.get_characters()
+        assert clock.sleeps == [2.1]
+
+    def test_idle_refill_banks_tokens(self):
+        """Idle time refills the bucket up to capacity: burn it, idle a full
+        refill period, then burst the banked tokens without any sleep."""
+        client = self._make_client(2.1, capacity=5)
+        clock = _FakeClock()
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            for _ in range(5):
+                client.get_characters()  # initial full bucket, no sleeps
+        assert clock.sleeps == []
+        assert kanka_client_mod._bucket_tokens == pytest.approx(0.0)
+        clock.t += 10.5  # 5 tokens' worth of idle refill
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            for _ in range(5):
+                client.get_characters()
+        assert clock.sleeps == []  # burst rode the banked tokens
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            client.get_characters()
+        assert clock.sleeps == [2.1]  # bucket dry again
+
+    def test_refill_capped_at_capacity(self):
+        """Long idle does not bank unboundedly: refill stops at capacity."""
+        client = self._make_client(2.1, capacity=3)
+        clock = _FakeClock()
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            for _ in range(3):
+                client.get_characters()
+        assert clock.sleeps == []
+        clock.t += 1000.0  # far more than enough idle time to refill
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            for _ in range(3):
+                client.get_characters()
+        assert clock.sleeps == []  # exactly capacity tokens banked, no more
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            client.get_characters()
+        assert clock.sleeps == [2.1]
+
+    def test_dry_wait_sleeps_exact_deficit(self):
+        """A dry-bucket waiter sleeps exactly the deficit; the following
+        request then waits the plain interval again -- the deficit was fully
+        absorbed by the sleep, not charged twice."""
+        client = self._make_client(2.1, capacity=1)
+        clock = _FakeClock()
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            client.get_characters()  # token available: free
+            client.get_characters()  # sleeps 2.1
+            client.get_characters()  # no elapsed time: sleeps 2.1 again
+        assert clock.sleeps == [2.1, 2.1]
+
+    def test_bucket_shared_across_instances_at_capacity(self):
+        """Concurrent clients draw from one bucket: capacity N total across
+        instances, not N per instance."""
+        a = self._make_client(2.1, capacity=4)
+        b = self._make_client(2.1, capacity=4)
+        clock = _FakeClock()
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            for client in (a, b):
+                for _ in range(2):
+                    client.get_characters()
+        assert clock.sleeps == []  # 4 requests total == capacity, still free
+        with patch('kanka_wiki_updater.core.kanka_client._time', clock):
+            a.get_characters()
+        assert clock.sleeps == [2.1]

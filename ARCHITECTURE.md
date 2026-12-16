@@ -44,7 +44,7 @@ All state lives in one SQLite database at `{DATA_DIR}/kanka_wiki_updater.db` wit
 - **`state.py`** — state API: sync cursor (`get_last_sync`/`set_last_sync`), queue (`load_queue`, `save_queue`, `update_queue`, `append_to_queue`), applied-log (`log_applied_batch`, `get_last_applied_batch`, `get_applied_batches`, `mark_batch_reverted`), processed journals (`mark_journal_processed`, `unmark_journal_processed`, `get_processed_journal_ids`).
 
 ### 3. Kanka API Client — `core/kanka_client.py`
-Thin HTTP wrapper around Kanka API v1. `KankaClient` methods for characters, locations, organizations, creatures, relations, and journals; `create_organization` for new-entity proposals. Throttles requests (~1/2.1s default).
+Thin HTTP wrapper around Kanka API v1. `KankaClient` methods for characters, locations, organizations, creatures, relations, and journals; `create_organization` for new-entity proposals. Throttles requests through a module-wide shared token bucket (~1 req/2.1s refill, `KANKA_BURST_TOKENS` capacity lets batches burst).
 
 ### 4. Entity Mentions — `core/mentions.py`
 Entity resolution utilities:
@@ -398,6 +398,6 @@ graph TB
 - **Nothing auto-publishes**: pipeline only writes proposals; human review gates all Kanka API writes
 - **Citation preservation**: applied entries record `previous_entry_full` (verbatim, with `[journal:N|...]` tags) alongside the citation-stripped `previous_entry`; revert/reset prefer the verbatim form. Legacy entries without it fall back to stripped text (wipes citations); `scripts/backfill_previous_entry_full.py` recovers chain-provable ones
 - **Revert scopes**: default revert = most recent unreverted batch only; `--journal` = every unreverted change from one journal + purge + unmark. Batches applied before the revert tool existed lack sufficient detail to undo automatically
-- **Rate limits**: default 1 request / 2.1s (`KANKA_REQUEST_INTERVAL`); adjust via env var
+- **Rate limits**: token bucket — refill 1 request / 2.1s (`KANKA_REQUEST_INTERVAL`), burst capacity `KANKA_BURST_TOKENS` (default 10); adjust via env vars
 - **Background sync jobs**: web UI runs sync in daemon threads with per-entity progress tracking and cancellation support via `sync_orchestrator`
 - **Synopsis-only mode**: `GENERATE_RELATIONS=false` skips relation extraction entirely
