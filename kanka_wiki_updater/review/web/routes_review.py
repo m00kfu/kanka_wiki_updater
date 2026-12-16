@@ -4,7 +4,6 @@ import logging
 
 from flask import Blueprint, jsonify, render_template, request
 
-from kanka_wiki_updater.core import config as pkg_config
 from kanka_wiki_updater.core import state as _state
 from kanka_wiki_updater.core.debug import make_debug
 from kanka_wiki_updater.review import queue_manager
@@ -29,7 +28,7 @@ bp = Blueprint('review', __name__)
 @bp.route('/')
 def index():
     data = queue_manager.load_queue()
-    return render_template('index.html', PROPOSALS=data['proposals'], KANKA_CAMPAIGN_ID=pkg_config.KANKA_CAMPAIGN_ID)
+    return render_template('index.html', PROPOSALS=data['proposals'])
 
 
 @bp.route('/api/proposals')

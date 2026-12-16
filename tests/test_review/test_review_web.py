@@ -734,6 +734,23 @@ class TestSwitchTabCancelEdit:
         assert 'selectedIndex = null' in js
 
 
+# Frontend ES modules (audit item 17 C2): app.js was split into domain
+# modules under static/js/; content assertions concatenate them all.
+JS_MODULES = (
+    'main.js',
+    'state.js',
+    'api.js',
+    'util.js',
+    'diff.js',
+    'ui.js',
+    'datalists.js',
+    'tree.js',
+    'review.js',
+    'actions.js',
+    'sync.js',
+)
+
+
 class TestNewlineEscaping:
     """Frontend newline-safety guards.
 
@@ -746,12 +763,16 @@ class TestNewlineEscaping:
     """
 
     def _get_js(self, app_with_queue):
-        """Helper to fetch the external JS file content."""
-        resp = app_with_queue.get('/static/js/app.js')
-        return resp.data.decode()
+        """Helper to fetch and concatenate all frontend module files."""
+        parts = []
+        for name in JS_MODULES:
+            resp = app_with_queue.get('/static/js/' + name)
+            assert resp.status_code == 200, f'missing frontend module: {name}'
+            parts.append(resp.data.decode())
+        return '\n'.join(parts)
 
     def test_no_inline_onclick_handlers(self, app_with_queue):
-        """app.js renders data-action attributes instead of onclick= handlers."""
+        """Frontend JS renders data-action attributes instead of onclick= handlers."""
         js = self._get_js(app_with_queue)
         assert 'onclick=' not in js
         assert 'data-action=' in js
@@ -803,14 +824,17 @@ class TestNewlineEscaping:
 
             # Newline-bearing data is embedded via tojson (server-side escaped);
             # the frontend no longer builds JS string literals from it.
-            js_resp = client.get('/static/js/app.js')
-            assert 'onclick=' not in js_resp.data.decode()
+            for name in JS_MODULES:
+                js_resp = client.get('/static/js/' + name)
+                assert js_resp.status_code == 200, f'missing frontend module: {name}'
+                assert 'onclick=' not in js_resp.data.decode()
         finally:
             config.DATA_DIR = original_data_dir
 
     def test_sse_handler_uses_typed_events(self, app_with_queue):
         """SSE handlers use typed event listeners for structured sync progress."""
-        js = self._get_js(app_with_queue)
+        # The sync SSE lifecycle lives in sync.js after the ES-module split.
+        js = app_with_queue.get('/static/js/sync.js').data.decode()
         # Typed SSE events replace raw text streaming with structured data
         assert 'entity_progress' in js and 'proposal_pushed' in js
 

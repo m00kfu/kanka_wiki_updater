@@ -66,9 +66,10 @@
 </div>
 
 <script>
-  const proposals = {{ PROPOSALS | tojson }};
-  const campaignId = {{ KANKA_CAMPAIGN_ID | tojson }};
+  // Server-seeded proposal queue. Flask's tojson output is \u003c-escaped, so
+  // this is the XSS guard for the bootstrap; state.js reads it once at load.
+  window.APP_DATA = { proposals: {{ PROPOSALS | tojson }} };
 </script>
-<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+<script type="module" src="{{ url_for('static', filename='js/main.js') }}"></script>
 </body>
 </html>

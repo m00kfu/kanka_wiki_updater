@@ -1,0 +1,391 @@
+// main.js — entry point: wires static handlers, the delegated click
+// dispatcher, keyboard shortcuts, tab switching, and the proposal refresh
+// orchestration (loadProposals). Loaded as <script type="module"> from
+// index.html; server data arrives via window.APP_DATA (see state.js).
+import {
+  approveAll,
+  approveSynopsisOnly,
+  batchApproveJournal,
+  cancelEdit,
+  deleteRelation,
+  addRelation,
+  regenerateProposal,
+  rejectCurrent,
+  reviewNewProposals,
+  saveEdit,
+  selectProposal,
+  startEdit,
+} from './actions.js';
+import { loadEntities, loadKnownTypes } from './datalists.js';
+import { renderContent, toggleDiffView } from './review.js';
+import {
+  _renderSyncContent,
+  closeErrorDetail,
+  loadAppliedJournals,
+  loadSkippedEntities,
+  regenerateSkippedEntity,
+  retryJournal,
+  revertJournal,
+  runSync,
+  toggleErrorDetail,
+} from './sync.js';
+import { applyDefaultExpandState, getCurrentExpanded, getCurrentSelectedId, getVisibleIndices, hooks, proposals, state } from './state.js';
+import { renderSidebar, saveTreeState, toggleJournalGroup, updateStats } from './tree.js';
+import { hideShortcuts, toggleShortcuts } from './ui.js';
+
+export function switchTab(tab) {
+  if (tab === state.currentTab) return;
+  if (state.editingField) cancelEdit();
+  // Save current tab's selection before switching
+  saveTreeState();
+  state.currentTab = tab;
+  state.selectedIndex = null;
+  if (tab === 'sync') {
+    loadAppliedJournals();
+    loadSkippedEntities();
+  }
+  if (!state.treeState.per_tab[state.currentTab]) {
+    state.treeState.per_tab[state.currentTab] = { expanded: [], selected_id: null };
+  }
+  state.treeState.per_tab[state.currentTab].selected_id = null; // clear for new tab
+  applyDefaultExpandState();
+  renderSidebar();
+  renderContent();
+}
+
+// ── Proposal loading ────────────────────────────────────
+
+export function loadProposals() {
+  state.treeStateVersion++; // bump so saveTreeState can detect a refetch in progress
+  Promise.all([
+    fetch('/api/proposals')
+      .then(function (r) {
+        return r.json();
+      }),
+    fetch('/api/tree-state')
+      .then(function (r) {
+        return r.json();
+      })
+      .catch(function () {
+        return { per_tab: {} };
+      }),
+  ])
+    .then(function (results) {
+      var proposalsData = results[0];
+      state.treeState = results[1] || { per_tab: {} };
+
+      // Resolve a placeholder's real journal via syncEntities.
+      function resolvePlaceholderJournal(p) {
+        if (p.source_journal !== 'Syncing...') return p.source_journal;
+        for (var sk in state.syncEntities) {
+          if (state.syncEntities[sk]._meta) continue;
+          if (state.syncEntities[sk].name === p.entity_name && state.syncEntities[sk].journal_name) {
+            return state.syncEntities[sk].journal_name;
+          }
+        }
+        return 'Syncing...';
+      }
+
+      var serverMap = {};
+      for (var si = 0; si < proposalsData.length; si++) {
+        var key = proposalsData[si].entity_name.toLowerCase();
+        if (!serverMap[key]) {
+          serverMap[key] = [];
+        }
+        serverMap[key].push(proposalsData[si]);
+      }
+
+      // Replace ALL matching proposals with fresh server data (not just
+      // placeholders).  This ensures that entries rendered from the initial
+      // Jinja payload — which may be missing fields populated later by the
+      // LLM pipeline — get updated to their complete form.
+      for (var pi = 0; pi < proposals.length; pi++) {
+        var pKey = proposals[pi].entity_name.toLowerCase();
+        var resolvedJournal = resolvePlaceholderJournal(proposals[pi]);
+        if (serverMap[pKey]) {
+          // Find the server proposal that matches both name and journal.
+          var match = null;
+          for (var sm = 0; sm < serverMap[pKey].length; sm++) {
+            if (serverMap[pKey][sm].source_journal === resolvedJournal) {
+              match = serverMap[pKey][sm];
+              break;
+            }
+          }
+          // For placeholder entries, do NOT fall back to a wrong-journal copy.
+          // If no exact journal match exists the server may still be catching up
+          // (SSE lags behind disk writes); keep the placeholder in place.
+          if (proposals[pi]._sync_placeholder) {
+            if (match) proposals[pi] = match;
+            // else: keep placeholder — it will resolve when data arrives.
+          } else {
+            proposals[pi] = match || serverMap[pKey][0]; // fallback to first for non-placeholders
+          }
+        }
+      }
+
+      // Append server proposals that have no local counterpart (e.g. ones
+      // created by entity regeneration while this page was open).  Without
+      // this, brand-new proposals only appear after a manual page refresh.
+      var localKeys = {};
+      for (var lk = 0; lk < proposals.length; lk++) {
+        localKeys[proposals[lk].entity_name.toLowerCase() + '::' + resolvePlaceholderJournal(proposals[lk])] = true;
+      }
+      for (var sj = 0; sj < proposalsData.length; sj++) {
+        var sp = proposalsData[sj];
+        var spKey = sp.entity_name.toLowerCase();
+        if (localKeys[spKey + '::' + sp.source_journal]) continue;
+        // Skip if an unresolved placeholder for the same entity exists —
+        // the server may still be catching up (SSE lags behind disk writes).
+        var hasPlaceholder = false;
+        for (var ph = 0; ph < proposals.length; ph++) {
+          if (proposals[ph]._sync_placeholder && proposals[ph].entity_name.toLowerCase() === spKey) {
+            hasPlaceholder = true;
+            break;
+          }
+        }
+        if (hasPlaceholder) continue;
+        proposals.push(sp);
+        localKeys[spKey + '::' + sp.source_journal] = true;
+      }
+
+      // Auto-expand journal groups for pending proposals on the 'new' tab.
+      // This ensures newly-synced proposals appear under an expanded journal,
+      // even after loadProposals() resets treeState from the server.
+      if (state.currentTab === 'new') {
+        var expanded = getCurrentExpanded();
+        for (var pi3 = 0; pi3 < proposals.length; pi3++) {
+          var p2 = proposals[pi3];
+          if (p2.status !== 'pending') continue;
+          var jName2 = p2.source_journal || 'Uncategorized';
+          if (expanded.indexOf(jName2) === -1) {
+            expanded.push(jName2);
+          }
+        }
+      }
+
+      // Restore selection by stable ID from current tab's state (not raw index).
+      // If the saved ID used 'Syncing...' as journal, try resolving via
+      // syncEntities so we still find the proposal after it was replaced.
+      state.selectedIndex = null;
+      var savedSelectedId = getCurrentSelectedId();
+      if (savedSelectedId !== null) {
+        for (var i = 0; i < proposals.length; i++) {
+          var p = proposals[i];
+          var jName = p.source_journal || 'Uncategorized';
+          var id = jName + '::' + p.entity_name;
+          if (id === savedSelectedId) {
+            state.selectedIndex = i;
+            break;
+          }
+        }
+        // Fallback: try resolving the journal part of savedSelectedId via
+        // syncEntities in case it was saved with 'Syncing...' before Phase 1 data arrived.
+        if (state.selectedIndex === null && savedSelectedId.indexOf('::') !== -1) {
+          var savedParts = savedSelectedId.split('::');
+          var savedEntityName = savedParts.pop();
+          var savedJournalPart = savedParts.join('::');
+          for (var i2 = 0; i2 < proposals.length; i2++) {
+            if (proposals[i2].entity_name !== savedEntityName) continue;
+            var rj = resolvePlaceholderJournal(proposals[i2]);
+            if ((savedJournalPart === 'Syncing...' && rj !== 'Uncategorized') || savedJournalPart === rj) {
+              state.selectedIndex = i2;
+              break;
+            }
+          }
+        }
+      }
+
+      // Visibility check: if restored selection points to a proposal not visible in this tab, clear it
+      var visIndices = getVisibleIndices(proposals, state.currentTab);
+      if (state.selectedIndex !== null && visIndices.indexOf(state.selectedIndex) === -1) {
+        state.selectedIndex = null;
+        if (state.treeState.per_tab[state.currentTab]) {
+          state.treeState.per_tab[state.currentTab].selected_id = null;
+          saveTreeState();
+        }
+      }
+
+      applyDefaultExpandState();
+
+      updateStats();
+      renderSidebar();
+      renderContent();
+    })
+    .catch(function () {
+      /* silently ignore — keep current state */
+    });
+}
+
+// ── Delegated click dispatcher ───────────────────────────
+//
+// Replaces inline onclick string handlers: rendered HTML carries
+// data-action + data-* params and one document-level listener dispatches.
+// closest() picks the innermost action element, so nested actions (journal
+// header vs its batch-approve button) need no stopPropagation.
+
+document.addEventListener('click', function (e) {
+  var el = e.target.closest('[data-action]');
+  if (!el) return;
+  var ds = el.dataset;
+  switch (ds.action) {
+    case 'switch-tab':
+      switchTab(ds.tab);
+      break;
+    case 'toggle-journal':
+      toggleJournalGroup(ds.journal);
+      break;
+    case 'batch-approve':
+      batchApproveJournal(ds.journal);
+      break;
+    case 'select-proposal':
+      selectProposal(parseInt(ds.index, 10));
+      break;
+    case 'regenerate':
+      regenerateProposal();
+      break;
+    case 'toggle-diff':
+      toggleDiffView();
+      break;
+    case 'edit':
+      startEdit(ds.field);
+      break;
+    case 'delete-relation':
+      deleteRelation(parseInt(ds.index, 10));
+      break;
+    case 'add-relation':
+      addRelation();
+      break;
+    case 'run-sync':
+      runSync();
+      break;
+    case 'retry-journal':
+      retryJournal(ds.journal);
+      break;
+    case 'toggle-error':
+      toggleErrorDetail(el);
+      break;
+    case 'close-error':
+      closeErrorDetail(ds.err);
+      break;
+    case 'revert-journal':
+      revertJournal(ds.key);
+      break;
+    case 'regen-skipped':
+      regenerateSkippedEntity(ds.journal, ds.entity, el);
+      break;
+    case 'review-new':
+      reviewNewProposals();
+      break;
+  }
+});
+
+// Static action-bar / edit-banner buttons: wired once at startup (no inline
+// onclick in index.html).
+function wireStaticHandlers() {
+  var wiring = [
+    ['saveEditBtn', saveEdit],
+    ['cancelEditBtn', cancelEdit],
+    ['approveBtn', approveAll],
+    ['approveSynopsisBtn', approveSynopsisOnly],
+    ['regenerateBtn', regenerateProposal],
+    ['rejectBtn', rejectCurrent],
+    ['shortcutToggle', toggleShortcuts],
+  ];
+  for (var i = 0; i < wiring.length; i++) {
+    var el = document.getElementById(wiring[i][0]);
+    if (el) el.addEventListener('click', wiring[i][1]);
+  }
+}
+
+// ── Keyboard shortcuts ────────────────────────────────────
+
+document.addEventListener('keydown', function (e) {
+  if (state.editingField || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+
+  switch (e.key.toLowerCase()) {
+    case 'n': {
+      var visible = getVisibleIndices(proposals, state.currentTab);
+      var pos = visible.indexOf(state.selectedIndex);
+      if (pos !== null && pos < visible.length - 1) {
+        state.selectedIndex = visible[pos + 1];
+        renderSidebar();
+        renderContent();
+      }
+      break;
+    }
+    case 'p': {
+      var visible2 = getVisibleIndices(proposals, state.currentTab);
+      var pos2 = visible2.indexOf(state.selectedIndex);
+      if (pos2 !== null && pos2 > 0) {
+        state.selectedIndex = visible2[pos2 - 1];
+        renderSidebar();
+        renderContent();
+      }
+      break;
+    }
+    case 'e':
+      e.preventDefault();
+      if (!state.editingField) startEdit('synopsis');
+      break;
+    case 'a':
+      approveAll();
+      break;
+    case 's':
+      approveSynopsisOnly();
+      break;
+    case 'r':
+      rejectCurrent();
+      break;
+    case 'g':
+      regenerateProposal();
+      break;
+    case 'q':
+      window.close();
+      break;
+  }
+});
+
+// Close shortcuts dropdown when clicking outside
+document.addEventListener('click', function (e) {
+  var dd = document.getElementById('shortcutsDropdown');
+  var btn = document.getElementById('shortcutToggle');
+  if (dd && dd.classList.contains('visible') && !dd.contains(e.target) && !btn.contains(e.target)) {
+    hideShortcuts();
+  }
+});
+
+// ── Escape key to cancel editing ──────────────────────────
+
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape') hideShortcuts();
+  if (e.key !== 'Escape' || !state.editingField) return;
+  var editor = document.getElementById('synopsisEditor');
+  if (!editor) return;
+  var hasChanges = editor.value !== state.editingOriginal;
+  if (hasChanges && !confirm('Discard unsaved changes?')) return;
+  cancelEdit();
+});
+
+// ── Init ──────────────────────────────────────────────────
+
+// Wire cross-module callbacks (breaks import cycles; see state.js hooks).
+hooks.loadProposals = loadProposals;
+hooks.renderSyncContent = _renderSyncContent;
+
+async function initApp() {
+  wireStaticHandlers();
+  await Promise.all([
+    loadKnownTypes().catch(function () {
+      /* empty datalist is fine */
+    }),
+    new Promise(function (resolve) {
+      loadProposals();
+      resolve();
+    }),
+  ]);
+  loadEntities(); // fire-and-forget, parallel with loadKnownTypes
+}
+
+initApp();
+
+setInterval(updateStats, 5000);

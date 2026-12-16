@@ -20,6 +20,21 @@ from unittest import mock as umock
 
 import pytest
 
+# Frontend ES modules (audit item 17 C2): app.js was split into domain modules
+# under static/js/. Each frontend test below reads the module that now owns
+# the code it guards.
+JS_DIR = os.path.join('kanka_wiki_updater', 'review', 'web', 'static', 'js')
+
+
+def _read_js(*names):
+    """Read and concatenate frontend module files."""
+    parts = []
+    for name in names:
+        with open(os.path.join(JS_DIR, name), encoding='utf-8') as f:
+            parts.append(f.read())
+    return '\n'.join(parts)
+
+
 # ============================================================================
 # U1a: SSE proposal_pushed events include real journal name
 # ============================================================================
@@ -157,16 +172,14 @@ class TestFrontendPlaceholderResolution:
 
     def test_js_proposal_pushed_prefers_data_journal(self):
         """The proposal_pushed handler should prefer data.journal over syncEntities lookup."""
-        with open('kanka_wiki_updater/review/web/static/js/app.js', encoding='utf-8') as f:
-            js = f.read()
+        js = _read_js('sync.js')
 
         # The handler should check data.journal first (dot notation in JS)
         assert 'data.journal' in js, 'proposal_pushed handler must reference data.journal from SSE event'
 
     def test_js_selectProposal_resolves_placeholder_journal(self):
         """selectProposal must resolve placeholder journal via syncEntities before matching."""
-        with open('kanka_wiki_updater/review/web/static/js/app.js', encoding='utf-8') as f:
-            js = f.read()
+        js = _read_js('actions.js')
 
         # selectProposal should look up realJournal from syncEntities when source_journal is 'Syncing...'
         assert 'realJournalForMatch' in js or 'realJournal' in js, (
@@ -175,8 +188,7 @@ class TestFrontendPlaceholderResolution:
 
     def test_js_renderContent_resolves_placeholder_with_journal(self):
         """renderContent's placeholder resolution should match by name + journal."""
-        with open('kanka_wiki_updater/review/web/static/js/app.js', encoding='utf-8') as f:
-            js = f.read()
+        js = _read_js('review.js')
 
         # renderContent should resolve realJournalForMatch for placeholder matching
         assert 'realJournalForMatch' in js, 'renderContent must use resolved journal when matching placeholders'
@@ -187,8 +199,7 @@ class TestFrontendLoadProposalsMatching:
 
     def test_js_loadProposals_has_resolve_placeholder_journal(self):
         """loadProposals should have a helper to resolve placeholder journals."""
-        with open('kanka_wiki_updater/review/web/static/js/app.js', encoding='utf-8') as f:
-            js = f.read()
+        js = _read_js('main.js')
 
         assert 'resolvePlaceholderJournal' in js, (
             'loadProposals must have resolvePlaceholderJournal helper for journal resolution'
@@ -196,8 +207,7 @@ class TestFrontendLoadProposalsMatching:
 
     def test_js_loadProposals_no_blind_fallback_for_placeholders(self):
         """loadProposals should NOT blindly fallback to serverMap[pKey][0] for placeholders."""
-        with open('kanka_wiki_updater/review/web/static/js/app.js', encoding='utf-8') as f:
-            js = f.read()
+        js = _read_js('main.js')
 
         # The code should have a conditional that checks _sync_placeholder before falling back
         assert '_sync_placeholder' in js, (
@@ -215,8 +225,7 @@ class TestFrontendSelectionRestore:
 
     def test_js_saveTreeState_has_version_guard(self):
         """saveTreeState should use a version counter to prevent stale writes after loadProposals."""
-        with open('kanka_wiki_updater/review/web/static/js/app.js', encoding='utf-8') as f:
-            js = f.read()
+        js = _read_js('tree.js')
 
         assert 'treeStateVersion' in js, 'saveTreeState must use treeStateVersion counter to prevent stale writes'
         # The timeout callback should check version before POSTing
@@ -226,8 +235,7 @@ class TestFrontendSelectionRestore:
 
     def test_js_loadProposals_bumps_version(self):
         """loadProposals should bump treeStateVersion at the start."""
-        with open('kanka_wiki_updater/review/web/static/js/app.js', encoding='utf-8') as f:
-            js = f.read()
+        js = _read_js('main.js')
 
         assert 'treeStateVersion++' in js or 'treeStateVersion += 1' in js, (
             'loadProposals must bump treeStateVersion to invalidate pending saveTreeState timers'
