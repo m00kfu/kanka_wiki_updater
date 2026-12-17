@@ -6,6 +6,8 @@ import { getCurrentExpanded, getCurrentSelectedId, getJournalGroups, getPending,
 import { appendTextWithBreaks, makeEl } from './util.js';
 
 var saveTreeTimeout = null;
+// Last tab rendered into the sidebar — used to reset scroll on tab switches.
+var lastRenderedTab = null;
 
 export function saveTreeState() {
   if (saveTreeTimeout) clearTimeout(saveTreeTimeout);
@@ -163,5 +165,15 @@ export function renderSidebar() {
     list.appendChild(empty);
   }
 
+  // Preserve the scroll position across re-renders: the sidebar list is a
+  // brand-new element every render, so scrollTop would otherwise reset to 0
+  // and the list would jump around on every click. On a tab switch, start
+  // fresh at the top instead. The browser clamps the restored value when the
+  // new content is shorter (e.g. after collapsing a group).
+  var prevList = sidebar.querySelector('.sidebar-list');
+  var restoreScrollTop = lastRenderedTab === state.currentTab && prevList ? prevList.scrollTop : 0;
+  lastRenderedTab = state.currentTab;
+
   sidebar.replaceChildren(tabBar, list);
+  list.scrollTop = restoreScrollTop;
 }

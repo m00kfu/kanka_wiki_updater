@@ -729,6 +729,36 @@ class TestSwitchTabCancelEdit:
         assert 'selectedIndex = null' in js
 
 
+class TestSidebarScrollPreservation:
+    """renderSidebar() must preserve the sidebar list scroll position across
+    re-renders (the list element is rebuilt on every render, so scrollTop
+    would otherwise reset to 0 and the list would jump on every click)."""
+
+    def _get_js(self, app_with_queue):
+        """Helper to fetch the tree module content (renderSidebar lives there)."""
+        resp = app_with_queue.get('/static/js/tree.js')
+        return resp.data.decode()
+
+    def test_scroll_position_captured_before_rebuild(self, app_with_queue):
+        """The existing list's scrollTop is captured before replaceChildren."""
+        js = self._get_js(app_with_queue)
+        assert 'prevList.scrollTop' in js
+        assert 'sidebar.querySelector' in js
+
+    def test_scroll_position_restored_after_rebuild(self, app_with_queue):
+        """The new list's scrollTop is restored after the sidebar is rebuilt."""
+        js = self._get_js(app_with_queue)
+        assert 'list.scrollTop = restoreScrollTop' in js
+        # Restore must happen after the rebuild, not before.
+        assert js.index('sidebar.replaceChildren(tabBar, list)') < js.index('list.scrollTop = restoreScrollTop')
+
+    def test_tab_switch_resets_scroll_to_top(self, app_with_queue):
+        """A tab change resets the scroll position instead of carrying it over."""
+        js = self._get_js(app_with_queue)
+        assert 'lastRenderedTab' in js
+        assert 'lastRenderedTab === state.currentTab' in js
+
+
 # Frontend ES modules (audit item 17 C2): app.js was split into domain
 # modules under static/js/; content assertions concatenate them all.
 JS_MODULES = (
