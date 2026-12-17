@@ -603,6 +603,60 @@ class TestRevertJournal:
         assert result['reverted_batches'] == []
         client.update_entity_entry.assert_not_called()
 
+    def test_on_progress_emits_start_and_done_per_entry(self, state_db):
+        """on_progress receives entry_start/entry_done per entry with
+        index/total/name/kind payloads, newest batch first."""
+        from kanka_wiki_updater.cli.revert import revert_journal
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.log_applied_batch([self._entry('Old', 1)])
+        state_mod.log_applied_batch([self._entry('New', 2)])
+
+        events = []
+        client = MagicMock()
+        result = revert_journal('101', client, on_progress=lambda phase, payload: events.append((phase, payload)))
+
+        assert result['failed'] == 0
+        assert [(p, d['entity_name']) for p, d in events] == [
+            ('entry_start', 'New'),
+            ('entry_done', 'New'),
+            ('entry_start', 'Old'),
+            ('entry_done', 'Old'),
+        ]
+        start_new, done_new, start_old, done_old = (d for _, d in events)
+        assert start_new['index'] == 1
+        assert start_new['total'] == 2
+        assert done_new['index'] == 1
+        assert done_new['ok'] is True
+        assert done_new['warnings'] == []
+        assert done_new['kind'] == 'character'
+        assert done_new['proposal_type'] == 'update'
+        assert start_old['index'] == 2
+        assert done_old['index'] == 2
+        assert done_old['ok'] is True
+
+    def test_on_progress_marks_failed_entry(self, state_db):
+        """A failing entry still emits entry_done with ok=False; the run continues."""
+        from kanka_wiki_updater.cli.revert import revert_journal
+        from kanka_wiki_updater.core import state as state_mod
+
+        state_mod.log_applied_batch([self._entry('Ok', 1)])
+        state_mod.log_applied_batch([self._entry('Boom', 2)])
+
+        client = MagicMock()
+        client.update_entity_entry.side_effect = lambda kind, lid, text: (
+            (_ for _ in ()).throw(RuntimeError('api down')) if lid == 2 else None
+        )
+        events = []
+        result = revert_journal('101', client, on_progress=lambda phase, payload: events.append((phase, payload)))
+
+        assert result['failed'] == 1
+        assert len(events) == 4  # two entries, start + done each
+        dones = [d for p, d in events if p == 'entry_done']
+        by_name = {d['entity_name']: d for d in dones}
+        assert by_name['Boom']['ok'] is False
+        assert by_name['Ok']['ok'] is True
+
 
 class TestPurgeJournalProposals:
     def test_deletes_all_statuses_from_that_journal(self, state_db, seed_queue):

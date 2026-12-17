@@ -378,6 +378,7 @@ hooks.addJournalGroup = _addJournalGroup;
 hooks.setBadgeContent = setBadgeContent;
 hooks.stopElapsedTimer = stopElapsedTimer;
 hooks.loadSkippedEntities = loadSkippedEntities;
+hooks.loadAppliedJournals = loadAppliedJournals;
 
 async function initApp() {
   wireStaticHandlers();

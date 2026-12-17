@@ -141,7 +141,7 @@ def _revert_entry(entry, client, warnings=None, rels_memo=None):
         revert_update_entry(entry, client, warnings=warnings, rels_memo=rels_memo)
 
 
-def revert_journal(journal_key, client, collect=False):
+def revert_journal(journal_key, client, collect=False, on_progress=None):
     """Revert every unreverted change originating from *journal_key* and
     make the journal fully re-syncable.
 
@@ -159,6 +159,13 @@ def revert_journal(journal_key, client, collect=False):
     captured into *results* instead of printed, and soft warnings are also
     recorded structurally in each item's ``warnings`` list (used by the web
     route, which must not scrape ``'!'`` prefixes out of *messages*).
+
+    *on_progress* (optional) is called as ``on_progress(phase, payload)``
+    once per entry so long-running callers (the web revert job) can stream
+    live status: ``'entry_start'`` before an entry is reverted and
+    ``'entry_done'`` after, each with ``{'index', 'total', 'entity_name',
+    'kind', 'proposal_type'}`` (``entry_done`` adds ``ok`` and ``warnings``).
+    The CLI passes nothing and is unaffected.
     """
     groups = collect_journal_batches(journal_key)
     result = {
@@ -179,6 +186,9 @@ def revert_journal(journal_key, client, collect=False):
     # the target), and each mutation pops the entry so state stays fresh.
     rels_memo = {}
 
+    total_entries = sum(len(g['entries']) for g in groups.values())
+    processed = 0  # entries fully reverted so far (drives on_progress index)
+
     for group in groups.values():  # newest group first (collect sorts)
         for entry in reversed(group['entries']):
             item = {
@@ -189,6 +199,17 @@ def revert_journal(journal_key, client, collect=False):
                 'messages': [],
                 'warnings': [],
             }
+            if on_progress is not None:
+                on_progress(
+                    'entry_start',
+                    {
+                        'index': processed + 1,
+                        'total': total_entries,
+                        'entity_name': item['entity_name'],
+                        'proposal_type': item['proposal_type'],
+                        'kind': item['kind'],
+                    },
+                )
             buf = io.StringIO()
             try:
                 if collect:
@@ -213,6 +234,20 @@ def revert_journal(journal_key, client, collect=False):
                         line.strip() for line in _strip_ansi(buf.getvalue()).splitlines() if line.strip()
                     ]
             result['results'].append(item)
+            processed += 1
+            if on_progress is not None:
+                on_progress(
+                    'entry_done',
+                    {
+                        'index': processed,
+                        'total': total_entries,
+                        'entity_name': item['entity_name'],
+                        'proposal_type': item['proposal_type'],
+                        'kind': item['kind'],
+                        'ok': item['ok'],
+                        'warnings': list(item['warnings']),
+                    },
+                )
         for run_id in group['batches']:
             state.mark_batch_reverted(run_id)
             result['reverted_batches'].append(run_id)

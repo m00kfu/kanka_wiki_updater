@@ -6,7 +6,7 @@ import { renderContent } from './review.js';
 import { hideLoading, showLoading, showToast } from './ui.js';
 import { appendTextWithBreaks, makeEl } from './util.js';
 import { hooks, state } from './state.js';
-import { connectRetryStream, connectSyncStream } from './sync-stream.js';
+import { connectRevertStream, connectRetryStream, connectSyncStream, resetRevertUi } from './sync-stream.js';
 
 // Sync status badge: dot + uppercase status text (DOM, no innerHTML).
 export function setBadgeContent(badge, statusText) {
@@ -385,31 +385,40 @@ export async function revertJournal(journalKey) {
   msg += '\n\nThis action cannot be undone from the UI.';
   if (!confirm(msg)) return;
 
-  showLoading('Reverting journal changes...', 'Restoring Kanka state for: ' + title);
-  var result = await apiCall('/api/revert/journal', 'POST', { journal_key: journalKey });
-  hideLoading();
-  if (!result || result.error) {
-    showToast('Revert failed: ' + ((result && result.error) || 'request error'), 'error');
+  // Launch the revert as a background job; live per-entry progress renders
+  // in the loading overlay via connectRevertStream.  pollStatus=false stops
+  // the generic /api/sync/status poller from overwriting our custom detail
+  // line with a stale jobs[0] status.
+  resetRevertUi();
+  showLoading('Reverting journal changes...', 'Restoring Kanka state for: ' + title, false);
+
+  var resp;
+  try {
+    resp = await fetch('/api/revert/journal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ journal_key: journalKey }),
+    });
+  } catch (e) {
+    hideLoading();
+    showToast('Revert failed: ' + e.message, 'error');
+    return;
+  }
+  var data = null;
+  try {
+    data = await resp.json();
+  } catch (_) {
+    /* non-JSON error body */
+  }
+  if (!resp.ok || !data || !data.job_id) {
+    hideLoading();
+    showToast('Revert failed: ' + ((data && data.error) || 'HTTP ' + resp.status), 'error');
     return;
   }
 
-  var n = (result.results || []).length;
-  var fail = result.failed || 0;
-  var removed = result.proposals_removed || 0;
-  var toast = 'Reverted ' + n + ' change' + (n !== 1 ? 's' : '') + ' from "' + title + '"';
-  if (removed) toast += ' \u2014 ' + removed + ' proposal(s) removed; run Sync to re-sync this journal';
-  if (fail) {
-    showToast(toast + ' (' + fail + ' failed \u2014 see server output)', 'warning');
-  } else {
-    showToast(toast, 'success');
-  }
-  if (result.warnings && result.warnings.length) {
-    console.warn('Revert warnings:', result.warnings);
-  }
-
-  state.appliedJournals = null; // force a fresh fetch
-  loadAppliedJournals();
-  hooks.loadProposals();
+  // Summary toast, panel refresh, and queue refresh happen in _finalizeRevert
+  // when the stream reaches its terminal frame.
+  connectRevertStream(data.job_id);
 }
 
 // ── Inline error expand/collapse ──────────────────────────

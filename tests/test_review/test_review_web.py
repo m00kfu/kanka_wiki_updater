@@ -1868,6 +1868,37 @@ def _journal_entry(name, local_id, journal_id, title, previous='Old text'):
 
 
 class TestRevertRoutes:
+    def _post_revert_and_wait(self, app_with_queue, journal_key, mock_client, timeout=5.0):
+        """POST /api/revert/journal and wait for the background job to finish.
+
+        The route launches the revert as an orchestrator job and returns
+        ``{'job_id', 'status': 'running'}`` immediately; the result dict is
+        delivered on the job record (dual-delivery fallback for a dropped
+        SSE stream).  Returns (post_response, terminal job status dict).
+        """
+        import time
+
+        from kanka_wiki_updater.sync import sync_orchestrator as so
+
+        with umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
+            resp = app_with_queue.post('/api/revert/journal', json={'journal_key': journal_key})
+        assert resp.status_code == 200
+        body = resp.get_json()
+        assert body['status'] == 'running'
+        job_id = body['job_id']
+        assert job_id.startswith('revert-')
+
+        deadline = time.time() + timeout
+        st = None
+        while time.time() < deadline:
+            st = so.get_job_status(job_id)
+            if st is not None and st['status'] in ('completed', 'error', 'cancelled'):
+                break
+            time.sleep(0.05)
+        assert st is not None, 'job never reached a terminal state'
+        assert st['status'] == 'completed', f'revert job ended as {st["status"]}: {st.get("error")}'
+        return resp, st
+
     def test_journals_endpoint_groups_and_detects_conflicts(self, app_with_queue):
         from kanka_wiki_updater.core import state as state_mod
 
@@ -1943,10 +1974,8 @@ class TestRevertRoutes:
         state_mod.mark_journal_processed(202, title='Session B')
 
         mock_client = umock.MagicMock()
-        with umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
-            resp = app_with_queue.post('/api/revert/journal', json={'journal_key': '101'})
-        assert resp.status_code == 200
-        data = resp.get_json()
+        _, st = self._post_revert_and_wait(app_with_queue, '101', mock_client)
+        data = st['result']
         assert data['failed'] == 0
         assert data['proposals_removed'] == 2
         assert data['journal_unmarked'] is True
@@ -1989,14 +2018,152 @@ class TestRevertRoutes:
         )
 
         mock_client = umock.MagicMock()
-        with umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
-            resp = app_with_queue.post('/api/revert/journal', json={'journal_key': '101'})
-        assert resp.status_code == 200
-        data = resp.get_json()
+        _, st = self._post_revert_and_wait(app_with_queue, '101', mock_client)
+        data = st['result']
         assert len(data['reverted_batches']) == 2
         called = [c.args[1] for c in mock_client.update_entity_entry.call_args_list]
         assert called == [2, 1]
         assert state_mod.get_last_applied_batch() is None
+
+    def test_revert_while_job_running_returns_409(self, app_with_queue):
+        """POST /api/revert/journal is rejected while any sync/revert job runs.
+
+        Validation happens before the guard (unknown journal -> 404 even with
+        a job running); a journal with changes while a job runs -> 409.
+        """
+        import threading
+        import time
+
+        from kanka_wiki_updater.core import state as state_mod
+        from kanka_wiki_updater.sync import sync_orchestrator as so
+
+        state_mod.log_applied_batch([_journal_entry('Alice', 1, 101, 'Session A')])
+        so._jobs['sync-running'] = {
+            'status': 'running',
+            'started_at': time.time(),
+            'finished_at': None,
+            'progress': {},
+            'error': None,
+            'cancel_event': threading.Event(),
+            '_registered_at': time.time(),
+        }
+        try:
+            # Validation first: unknown journal -> 404 even with a job running.
+            resp = app_with_queue.post('/api/revert/journal', json={'journal_key': 'nope'})
+            assert resp.status_code == 404
+            # Known journal with changes while a job runs -> 409.
+            resp = app_with_queue.post('/api/revert/journal', json={'journal_key': '101'})
+            assert resp.status_code == 409
+            assert 'already running' in resp.get_json()['error']
+        finally:
+            so._jobs.pop('sync-running', None)
+
+    def test_revert_stream_emits_progress_and_result_frames(self, app_with_queue):
+        """The revert worker streams revert_progress frames while running and a
+        revert_result frame on completion (patched slow revert_journal)."""
+        import json
+        import threading
+        import time
+
+        from kanka_wiki_updater.cli import revert as revert_core
+        from kanka_wiki_updater.core import state as state_mod
+        from kanka_wiki_updater.review.web import sse
+        from kanka_wiki_updater.sync import sync_orchestrator as so
+
+        state_mod.log_applied_batch([_journal_entry('Alice', 1, 101, 'Session A')])
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def fake_revert(journal_key, client, collect=False, on_progress=None):
+            if on_progress:
+                on_progress(
+                    'entry_start',
+                    {'index': 1, 'total': 2, 'entity_name': 'Alice', 'proposal_type': 'update', 'kind': 'character'},
+                )
+            started.set()  # after the first emit: the frame is buffered by now
+            release.wait(timeout=5)  # hold mid-revert so frames land while running
+            if on_progress:
+                on_progress(
+                    'entry_done',
+                    {
+                        'index': 1,
+                        'total': 2,
+                        'entity_name': 'Alice',
+                        'proposal_type': 'update',
+                        'kind': 'character',
+                        'ok': True,
+                        'warnings': [],
+                    },
+                )
+                on_progress(
+                    'entry_start',
+                    {'index': 2, 'total': 2, 'entity_name': 'Bob', 'proposal_type': 'update', 'kind': 'character'},
+                )
+                on_progress(
+                    'entry_done',
+                    {
+                        'index': 2,
+                        'total': 2,
+                        'entity_name': 'Bob',
+                        'proposal_type': 'update',
+                        'kind': 'character',
+                        'ok': True,
+                        'warnings': [],
+                    },
+                )
+            return {
+                'journal_key': journal_key,
+                'title': 'Session A',
+                'reverted_batches': ['r1'],
+                'results': [],
+                'failed': 0,
+                'proposals_removed': 0,
+                'journal_unmarked': True,
+                'warnings': [],
+            }
+
+        with (
+            umock.patch('kanka_wiki_updater.review.web.deps.KankaClient'),
+            umock.patch.object(revert_core, 'revert_journal', side_effect=fake_revert),
+        ):
+            resp = app_with_queue.post('/api/revert/journal', json={'journal_key': '101'})
+            assert resp.status_code == 200
+            job_id = resp.get_json()['job_id']
+            assert started.wait(timeout=2), 'worker never started'
+
+            # While the worker is mid-revert, the first progress frame is
+            # already buffered — progress streams live, not just at the end.
+            frames = list(sse._sync_buffers.get(job_id, []))
+            assert len(frames) == 1
+            assert frames[0].startswith('event: revert_progress\n')
+            assert '"phase": "entry_start"' in frames[0]
+
+            release.set()
+            deadline = time.time() + 5
+            st = None
+            while time.time() < deadline:
+                st = so.get_job_status(job_id)
+                if st is not None and st['status'] in ('completed', 'error', 'cancelled'):
+                    break
+                time.sleep(0.05)
+            assert st is not None and st['status'] == 'completed'
+
+        frames = list(sse._sync_buffers.get(job_id, []))
+        events = []
+        for f in frames:
+            head, data_line = f.splitlines()[:2]
+            events.append((head[len('event: ') :], json.loads(data_line[len('data: ') :])))
+        assert [e for e, _ in events] == ['revert_progress'] * 4 + ['revert_result']
+        payloads = [d for _, d in events]
+        assert [(p['phase'], p['entity_name']) for p in payloads[:4]] == [
+            ('entry_start', 'Alice'),
+            ('entry_done', 'Alice'),
+            ('entry_start', 'Bob'),
+            ('entry_done', 'Bob'),
+        ]
+        # Dual delivery: the result also lands on the job record.
+        assert st['result']['title'] == 'Session A'
 
 
 # ── Per-entity sync outcomes + regenerate endpoint ──────────────────────────

@@ -18,7 +18,7 @@ export function showToast(message, type) {
 
 var _loadingRefreshInterval = null;
 
-export function showLoading(message, detail) {
+export function showLoading(message, detail, pollStatus) {
   var overlay = document.getElementById('loadingOverlay');
   var textEl = document.getElementById('loadingText');
   var detailEl = document.getElementById('loadingDetail');
@@ -26,8 +26,17 @@ export function showLoading(message, detail) {
   if (textEl) textEl.textContent = message || 'Processing...';
   if (detailEl) detailEl.textContent = detail || '';
 
-  // Auto-refresh the loading status from server while sync is running
   if (_loadingRefreshInterval) clearInterval(_loadingRefreshInterval);
+  _loadingRefreshInterval = null;
+
+  // pollStatus defaults to true: the generic server-status refresher keeps
+  // the detail line current.  Callers that drive their own live updates
+  // (e.g. the journal-revert SSE stream) pass false — the generic poller
+  // would otherwise overwrite their custom detail text with a stale
+  // jobs[0] status.
+  if (pollStatus === false) return;
+
+  // Auto-refresh the loading status from server while sync is running
   _loadingRefreshInterval = setInterval(function () {
     fetch('/api/sync/status')
       .then(function (r) {
@@ -57,6 +66,18 @@ export function hideLoading() {
     clearInterval(_loadingRefreshInterval);
     _loadingRefreshInterval = null;
   }
+}
+
+// Update the overlay text in place — used by streams that render their own
+// progress (e.g. the journal-revert overlay list).  No-op when the overlay
+// isn't visible, so a late stream event can't resurrect hidden text.
+export function updateLoading(message, detail) {
+  var overlay = document.getElementById('loadingOverlay');
+  if (!overlay || !overlay.classList.contains('visible')) return;
+  var textEl = document.getElementById('loadingText');
+  var detailEl = document.getElementById('loadingDetail');
+  if (textEl && message !== undefined) textEl.textContent = message;
+  if (detailEl && detail !== undefined) detailEl.textContent = detail;
 }
 
 // ── Shortcuts dropdown ────────────────────────────────────

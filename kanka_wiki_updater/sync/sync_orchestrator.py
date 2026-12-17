@@ -190,6 +190,7 @@ def create_job(id_prefix='sync'):
             'finished_at': None,
             'progress': {},
             'error': None,
+            'result': None,
             'cancel_event': threading.Event(),
             '_registered_at': time.time(),
         }
@@ -228,33 +229,44 @@ def start_job(job_id, body):
         job['status'] = 'running'
         job['started_at'] = time.time()
         cancel_event = job['cancel_event']
+        job_record = job  # the exact record this worker owns (identity-guarded)
 
     thread = threading.Thread(
         target=_job_runner,
-        args=(job_id, body, cancel_event),
+        args=(job_id, body, cancel_event, job_record),
         daemon=True,
     )
     thread.start()
 
 
-def _job_runner(job_id, body, cancel_event):
-    """Thread target: run *body*, then record the terminal outcome."""
+def _job_runner(job_id, body, cancel_event, job_record):
+    """Thread target: run *body*, then record the terminal outcome.
+
+    A non-``None`` return value from *body* is stored on the job record as
+    ``result`` so status pollers can fetch the finished payload without
+    racing the SSE stream (see :func:`get_job_status`).
+
+    Terminal outcome updates go to *job_record* — the exact dict this
+    worker was launched with — never a re-lookup by id: a record can be
+    replaced under the same id (registry clear + recreate), and a stale
+    thread must not mutate a record it no longer owns.
+    """
+    result = None
     try:
-        body(cancel_event)
+        result = body(cancel_event)
     except Exception as e:
         logger.exception('[SYNC ERROR] %s', e)
         with _lock:
-            job = _jobs.get(job_id)
-            if job and job['status'] != 'cancelled':
-                job['status'] = 'error'
-                job['error'] = f'{type(e).__name__}: {e}'
-                job['finished_at'] = time.time()
+            if job_record['status'] != 'cancelled':
+                job_record['status'] = 'error'
+                job_record['error'] = f'{type(e).__name__}: {e}'
+                job_record['finished_at'] = time.time()
     finally:
         with _lock:
-            job = _jobs.get(job_id)
-            if job and job['status'] == 'running':
-                job['status'] = 'completed'
-                job['finished_at'] = time.time()
+            if job_record['status'] == 'running':
+                job_record['status'] = 'completed'
+                job_record['finished_at'] = time.time()
+                job_record['result'] = result
             _evict_locked()
 
 
@@ -330,8 +342,9 @@ def get_job_status(job_id):
     Returns
     -------
     dict or None
-        ``{'job_id', 'status', 'started_at', 'finished_at', 'progress', 'error'}``
-        or ``None`` if the job does not exist.
+        ``{'job_id', 'status', 'started_at', 'finished_at', 'progress', 'error',
+        'result'}`` or ``None`` if the job does not exist.  ``result`` holds
+        the worker body's return value (``None`` until the job completes).
     """
     with _lock:
         job = _jobs.get(job_id)
@@ -344,6 +357,7 @@ def get_job_status(job_id):
             'finished_at': job.get('finished_at'),
             'progress': dict(job.get('progress', {})),
             'error': job.get('error'),
+            'result': job.get('result'),
         }
 
 
@@ -354,7 +368,7 @@ def list_jobs():
     -------
     list[dict]
         Each entry has ``job_id``, ``status``, ``started_at``,
-        ``finished_at``, ``error`` (no progress data).
+        ``finished_at``, ``error``, ``result`` (no progress data).
     """
     with _lock:
         return [
@@ -364,6 +378,7 @@ def list_jobs():
                 'started_at': job.get('started_at'),
                 'finished_at': job.get('finished_at'),
                 'error': job.get('error'),
+                'result': job.get('result'),
             }
             for jid, job in _jobs.items()
         ]

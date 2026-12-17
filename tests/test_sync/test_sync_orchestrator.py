@@ -541,6 +541,40 @@ class TestErrorSurfacing:
         assert 'boom' in jobs[job_id]['error']
 
 
+class TestResultCapture:
+    """The worker body's return value lands on the job record (dual delivery
+    for long-running jobs whose SSE stream may drop near completion)."""
+
+    def test_completed_job_carries_result(self, so):
+        job_id = so.create_job()
+        so.start_job(job_id, lambda cancel_event: {'answer': 42})
+        st = _wait_terminal(so, job_id)
+        assert st['status'] == 'completed'
+        assert st['result'] == {'answer': 42}
+
+    def test_pending_job_result_is_none(self, so):
+        job_id = so.create_job()
+        st = so.get_job_status(job_id)
+        assert st['result'] is None
+
+    def test_result_visible_in_list_jobs(self, so):
+        job_id = so.create_job()
+        so.start_job(job_id, lambda cancel_event: 'payload')
+        _wait_terminal(so, job_id)
+        jobs = {j['job_id']: j for j in so.list_jobs()}
+        assert jobs[job_id]['result'] == 'payload'
+
+    def test_error_job_has_no_result(self, so):
+        def boom(cancel_event):
+            raise RuntimeError('boom')
+
+        job_id = so.create_job()
+        so.start_job(job_id, boom)
+        st = _wait_terminal(so, job_id)
+        assert st['status'] == 'error'
+        assert st['result'] is None
+
+
 # ── Concurrent job ID generation (M9) ──────────────────────────────────────
 
 

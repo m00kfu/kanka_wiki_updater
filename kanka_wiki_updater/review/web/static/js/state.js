@@ -48,6 +48,7 @@ export const hooks = {
   setBadgeContent: null,
   stopElapsedTimer: null,
   loadSkippedEntities: null,
+  loadAppliedJournals: null,
 };
 
 // ── Pure selectors ────────────────────────────────────────

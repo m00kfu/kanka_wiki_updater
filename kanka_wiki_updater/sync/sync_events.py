@@ -106,6 +106,11 @@ EVENT_PROPOSAL_PUSHED = 'proposal_pushed'
 EVENT_STATUS_CHANGE = 'status_change'
 EVENT_SYNC_START = 'sync_start'
 EVENT_SYNC_COMPLETE = 'sync_complete'
+# Journal-revert job progress (emitted by the revert web route's worker):
+# 'revert_progress' carries per-entry start/done payloads, 'revert_result'
+# the final revert_journal result dict.
+EVENT_REVERT_PROGRESS = 'revert_progress'
+EVENT_REVERT_RESULT = 'revert_result'
 
 # Accepted entity progress statuses
 ENTITY_STATUSES = ('pending', 'processing', 'done', 'skipped', 'error')
