@@ -5,7 +5,9 @@ import { afterEach, describe, expect, test } from 'bun:test';
 
 import {
   beginApply,
+  beginProposalsLoad,
   endApply,
+  endProposalsLoad,
   ensureTabState,
   findProposalIndex,
   getCurrentExpanded,
@@ -174,5 +176,40 @@ describe('getCurrentExpanded', () => {
     const expanded = getCurrentExpanded();
     expect(expanded).toEqual(['J1', 'J2']);
     expect(state.treeState.per_tab['new'].selected_id).toBe('J1::A');
+  });
+});
+
+describe('beginProposalsLoad/endProposalsLoad coalescing guard (M1)', () => {
+  afterEach(() => {
+    // reset in case a test left the guard held or a trailing reload queued
+    state.proposalsLoadInFlight = false;
+    state.proposalsReloadQueued = false;
+  });
+
+  test('first beginProposalsLoad wins; re-entry is refused and queues a trailing reload', () => {
+    expect(beginProposalsLoad()).toBe(true);
+    expect(state.proposalsLoadInFlight).toBe(true);
+    expect(state.proposalsReloadQueued).toBe(false);
+    // second call while in flight: refused, sets the trailing-reload flag
+    expect(beginProposalsLoad()).toBe(false);
+    expect(state.proposalsReloadQueued).toBe(true);
+  });
+
+  test('endProposalsLoad returns true once (reload owed), then false', () => {
+    beginProposalsLoad();
+    beginProposalsLoad(); // queue a trailing reload
+    expect(state.proposalsReloadQueued).toBe(true);
+
+    expect(endProposalsLoad()).toBe(true); // in-flight cleared, reload owed
+    expect(state.proposalsLoadInFlight).toBe(false);
+    expect(state.proposalsReloadQueued).toBe(false); // flag consumed
+
+    expect(endProposalsLoad()).toBe(false); // nothing owed anymore
+  });
+
+  test('endProposalsLoad returns false when no trailing reload was queued', () => {
+    beginProposalsLoad();
+    expect(endProposalsLoad()).toBe(false); // no overlapping call → no reload owed
+    expect(state.proposalsLoadInFlight).toBe(false);
   });
 });

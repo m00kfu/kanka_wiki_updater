@@ -32,9 +32,9 @@ import {
   stopElapsedTimer,
   toggleErrorDetail,
 } from './sync.js';
-import { applyDefaultExpandState, getCurrentExpanded, getCurrentSelectedId, getVisibleIndices, hooks, proposals, state } from './state.js';
-import { renderSidebar, saveTreeState, toggleJournalGroup, updateStats } from './tree.js';
-import { hideShortcuts, toggleShortcuts } from './ui.js';
+import { applyDefaultExpandState, beginProposalsLoad, endProposalsLoad, getCurrentExpanded, getCurrentSelectedId, getVisibleIndices, hooks, proposals, state } from './state.js';
+import { applyServerTreeState, flushTreeState, renderSidebar, saveTreeState, toggleJournalGroup, updateStats } from './tree.js';
+import { hideShortcuts, showToast, toggleShortcuts } from './ui.js';
 
 export function switchTab(tab) {
   if (tab === state.currentTab) return;
@@ -59,23 +59,26 @@ export function switchTab(tab) {
 // ── Proposal loading ────────────────────────────────────
 
 export function loadProposals() {
-  state.treeStateVersion++; // bump so saveTreeState can detect a refetch in progress
-  Promise.all([
-    fetch('/api/proposals')
-      .then(function (r) {
-        return r.json();
-      }),
-    fetch('/api/tree-state')
-      .then(function (r) {
-        return r.json();
-      })
-      .catch(function () {
-        return { per_tab: {} };
-      }),
-  ])
+  if (!beginProposalsLoad()) return; // coalesce overlapping calls (M1)
+  flushTreeState() // persist pending tree-state before the refetch (H5)
+    .then(function () {
+      return Promise.all([
+        fetch('/api/proposals').then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        }),
+        fetch('/api/tree-state')
+          .then(function (r) {
+            return r.json();
+          })
+          .catch(function () {
+            return null; // fetch failed → keep local treeState (no wipe)
+          }),
+      ]);
+    })
     .then(function (results) {
       var proposalsData = results[0];
-      state.treeState = results[1] || { per_tab: {} };
+      applyServerTreeState(results[1]); // merge, not replace (H5)
 
       // Resolve a placeholder's real journal via syncEntities.
       function resolvePlaceholderJournal(p) {
@@ -214,8 +217,12 @@ export function loadProposals() {
       renderSidebar();
       renderContent();
     })
-    .catch(function () {
-      /* silently ignore — keep current state */
+    .catch(function (e) {
+      // M9: surface queue-fetch failures instead of silently keeping stale data
+      showToast('Could not refresh the proposal queue: ' + (e && e.message ? e.message : e), 'error');
+    })
+    .then(function () {
+      if (endProposalsLoad()) loadProposals(); // trailing coalesced reload
     });
 }
 

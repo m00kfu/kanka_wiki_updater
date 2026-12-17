@@ -222,24 +222,60 @@ class TestFrontendLoadProposalsMatching:
 
 
 class TestFrontendSelectionRestore:
-    """Test that selection restore handles placeholder journal resolution."""
+    """Frontend source assertions for the tree-state flush/merge fix (H5/M8).
 
-    def test_js_saveTreeState_has_version_guard(self):
-        """saveTreeState should use a version counter to prevent stale writes after loadProposals."""
+    The old treeStateVersion guard made a pending debounced save skip itself
+    whenever loadProposals() refetched, silently losing the user's last
+    expand/selection. The fix replaces that with: (a) saveTreeState captures
+    tab + selection at schedule time so a tab switch within the debounce
+    window can't re-target the POST at the wrong tab (M8); (b) loadProposals
+    flushes the pending save before refetching so the write lands server-side
+    before the GET snapshot, then merges the server tree-state instead of
+    replacing in-memory state (H5).
+    """
+
+    def test_js_saveTreeState_captures_tab_at_schedule_time(self):
+        """saveTreeState must snapshot the tab/selection when scheduled, not at fire time (M8)."""
         js = _read_js('tree.js')
 
-        assert 'treeStateVersion' in js, 'saveTreeState must use treeStateVersion counter to prevent stale writes'
-        # The timeout callback should check version before POSTing
-        assert 'snapshotVersion' in js or 'treeStateVersion !== snapshotVersion' in js, (
-            'saveTreeState timeout callback must compare versions before writing'
-        )
+        # A pending-save snapshot is captured synchronously in saveTreeState.
+        assert 'pendingSave = {' in js, 'saveTreeState must capture a pending-save snapshot at schedule time'
+        assert 'tab: state.currentTab' in js, 'the captured snapshot must pin the schedule-time tab'
+        # The POST payload is built from the captured save, not live state at fire time.
+        assert 'per_tab: { [save.tab]' in js, 'the POST must target the captured tab, not the live currentTab'
 
-    def test_js_loadProposals_bumps_version(self):
-        """loadProposals should bump treeStateVersion at the start."""
+    def test_js_loadProposals_flushes_before_refetch(self):
+        """loadProposals must flush the pending tree-state save before refetching (H5)."""
         js = _read_js('main.js')
 
-        assert 'treeStateVersion++' in js or 'treeStateVersion += 1' in js, (
-            'loadProposals must bump treeStateVersion to invalidate pending saveTreeState timers'
+        assert 'flushTreeState()' in js, 'loadProposals must flush pending tree-state before refetching'
+        # The flush must happen before the tree-state GET so the write lands
+        # server-side before the snapshot is read back.
+        assert js.index('flushTreeState()') < js.index("fetch('/api/tree-state')"), (
+            'flushTreeState() must be awaited before fetching /api/tree-state'
+        )
+
+    def test_js_loadProposals_merges_server_tree_state(self):
+        """loadProposals merges server tree-state instead of clobbering local state (H5)."""
+        js = _read_js('main.js')
+
+        assert 'applyServerTreeState(results[1])' in js, 'loadProposals must merge the server tree-state'
+        # The wholesale replacement that discarded unsaved local changes must be gone.
+        assert 'state.treeState = results' not in js, 'loadProposals must not replace state.treeState wholesale'
+        # A failed tree-state fetch must keep local state, not fall back to an empty wipe.
+        assert 'return { per_tab: {} }' not in js, 'a failed tree-state fetch must not fall back to { per_tab: {} }'
+
+    def test_js_loadProposals_toasts_fetch_failure(self):
+        """Queue-fetch failures must surface via a toast, not be silently swallowed (M9)."""
+        js = _read_js('main.js')
+
+        assert 'Could not refresh the proposal queue' in js, 'loadProposals must toast queue-fetch failures'
+        assert '/* silently ignore' not in js, 'loadProposals must not silently swallow fetch errors'
+
+    def test_js_treeState_version_guard_removed(self):
+        """The treeStateVersion counter is superseded by flush/merge and must be gone."""
+        assert 'treeStateVersion' not in _read_js('tree.js', 'main.js', 'state.js'), (
+            'treeStateVersion is retired in favour of flushTreeState/applyServerTreeState'
         )
 
 

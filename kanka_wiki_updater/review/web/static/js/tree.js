@@ -6,20 +6,70 @@ import { getCurrentExpanded, getCurrentSelectedId, getJournalGroups, getPending,
 import { appendTextWithBreaks, makeEl } from './util.js';
 
 var saveTreeTimeout = null;
+// Pending debounced save, captured at schedule time (M8): { tab, expanded,
+// selected_id }. The tab may switch (or a refetch may replace treeState)
+// between schedule and fire — the POST must carry the state that was current
+// when the change happened, not the destination tab's.
+var pendingSave = null;
 // Last tab rendered into the sidebar — used to reset scroll on tab switches.
 var lastRenderedTab = null;
 
+function postTreeState(save) {
+  return apiCall('/api/tree-state', 'POST', {
+    per_tab: { [save.tab]: { expanded: save.expanded, selected_id: save.selected_id } },
+  });
+}
+
 export function saveTreeState() {
   if (saveTreeTimeout) clearTimeout(saveTreeTimeout);
-  var snapshotVersion = state.treeStateVersion; // capture current version
+  // `expanded` is the live per-tab array (ensureTabState), so mutations
+  // before the timer fires are kept in the captured save.
+  pendingSave = {
+    tab: state.currentTab,
+    expanded: getCurrentExpanded(),
+    selected_id: getCurrentSelectedId(),
+  };
   saveTreeTimeout = setTimeout(function () {
-    // Skip the POST if loadProposals() refetched since this timer was scheduled.
-    // A stale write could overwrite the new selection with a pre-replacement id.
-    if (state.treeStateVersion !== snapshotVersion) return;
-    apiCall('/api/tree-state', 'POST', {
-      per_tab: { [state.currentTab]: { expanded: getCurrentExpanded(), selected_id: getCurrentSelectedId() } },
-    }).catch(function () {});
+    saveTreeTimeout = null;
+    var save = pendingSave;
+    pendingSave = null;
+    if (save) postTreeState(save);
   }, 500);
+}
+
+// Persist any pending debounced save immediately. loadProposals awaits this
+// before refetching so the write lands server-side before the GET snapshot
+// (H5): without the flush the refetch both cancels the pending save and
+// replaces in-memory state with the stale server copy. Never rejects.
+export function flushTreeState() {
+  if (saveTreeTimeout) {
+    clearTimeout(saveTreeTimeout);
+    saveTreeTimeout = null;
+  }
+  var save = pendingSave;
+  if (!save) return Promise.resolve();
+  pendingSave = null;
+  return postTreeState(save).then(
+    function () {},
+    function () {}
+  );
+}
+
+// Merge a /api/tree-state response into state.treeState instead of replacing
+// (H5). Tabs absent from the response keep their local entry. A save
+// scheduled while the fetch was in flight is NEWER than the server snapshot:
+// keep the captured local entry for that tab (its pending POST persists it).
+// A null/invalid response (fetch failed) is a no-op — keep prior state
+// rather than wiping expanded state.
+export function applyServerTreeState(serverState) {
+  if (!serverState || !serverState.per_tab) return;
+  var perTab = state.treeState.per_tab;
+  for (var tab in serverState.per_tab) {
+    perTab[tab] = serverState.per_tab[tab];
+  }
+  if (pendingSave) {
+    perTab[pendingSave.tab] = { expanded: pendingSave.expanded, selected_id: pendingSave.selected_id };
+  }
 }
 
 export function toggleJournalGroup(journalName) {

@@ -20,7 +20,6 @@ export const state = {
   appliedJournals: null, // cache for /api/revert/journals (Sync tab)
   skippedEntities: null, // cache for /api/sync/entity-results?status=skipped (Sync tab)
   treeState: { per_tab: {} }, // per-tab expand + last selection (stable ID)
-  treeStateVersion: 0, // bumped by loadProposals to prevent stale saveTreeState writes
   editingField: null, // 'synopsis' or 'name' for new entities
   editingOriginal: '', // original text when entering edit mode (for escape-to-cancel)
   diffViewMode: 'unified', // or 'side-by-side'
@@ -36,6 +35,8 @@ export const state = {
   syncEntities: {}, // key: "journal_name::entity_name" → {name, journal_name, status, error_message}
   syncJournalOrder: [], // ordered array of journal names for rendering group order
   applyInFlight: false, // guard: one slow apply-path action at a time (beginApply/endApply)
+  proposalsLoadInFlight: false, // coalescing guard for loadProposals (M1)
+  proposalsReloadQueued: false, // trailing reload owed after an overlapping call
 };
 
 // Cross-module callbacks wired by main.js at startup. These break the two
@@ -147,6 +148,29 @@ export function beginApply() {
 
 export function endApply() {
   state.applyInFlight = false;
+}
+
+// Coalescing guard for loadProposals (M1): the first caller wins; calls that
+// arrive while a load is in flight set the trailing-reload flag and return
+// false. endProposalsLoad() returns true when a trailing reload is owed, so
+// an SSE event burst (one proposal_pushed per proposal) costs at most 2
+// fetch+render cycles instead of N, and responses can never land out of order.
+export function beginProposalsLoad() {
+  if (state.proposalsLoadInFlight) {
+    state.proposalsReloadQueued = true;
+    return false;
+  }
+  state.proposalsLoadInFlight = true;
+  return true;
+}
+
+export function endProposalsLoad() {
+  state.proposalsLoadInFlight = false;
+  if (state.proposalsReloadQueued) {
+    state.proposalsReloadQueued = false;
+    return true;
+  }
+  return false;
 }
 
 export function applyDefaultExpandState() {
