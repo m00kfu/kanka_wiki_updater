@@ -26,7 +26,7 @@ This tool automates the maintenance of a [Kanka](https://kanka.io) RPG campaign 
 ## Functional Areas
 
 ### 1. Configuration — `core/config.py`
-Loads `.env` settings (via `python-dotenv`): required `KANKA_TOKEN`, `KANKA_CAMPAIGN_ID`. Optional: `DATA_DIR` (default `~/.local/share/kanka_wiki_updater`), `SESSION_JOURNAL_TYPES` (comma-separated journal type filter), `GENERATE_RELATIONS` (false = synopsis-only mode), `JOURNAL_BATCH_LIMIT`, `KANKA_REQUEST_INTERVAL`, `LLM_PROVIDER` + per-provider settings, `LLM_MAX_TOKENS`, `LLM_TIMEOUT_SECONDS`.
+Loads `.env` settings (via `python-dotenv`): required `KANKA_TOKEN`, `KANKA_CAMPAIGN_ID`. Optional: `DATA_DIR` (default `~/.local/share/kanka_wiki_updater`), `SESSION_JOURNAL_TYPES` (comma-separated journal type filter), `GENERATE_RELATIONS` (default false = synopsis-only mode; true enables relation extraction), `JOURNAL_BATCH_LIMIT`, `KANKA_REQUEST_INTERVAL`, `LLM_PROVIDER` + per-provider settings, `LLM_MAX_TOKENS`, `LLM_TIMEOUT_SECONDS`.
 
 ### 2. Database — `core/db.py` + `core/state.py`
 All state lives in one SQLite database at `{DATA_DIR}/kanka_wiki_updater.db` with six tables:
@@ -80,7 +80,7 @@ The shared ingestion core (backend only — never run directly). Orchestrates th
 1. **`build_entity_index()`** — gathers all known entities + their current synopses and relations into an in-memory index
 2. Fetches journals since last sync cursor via `KankaClient.get_journals()`
 3. **`find_mentioned_entities()`** — parses `[entity:N]` links + fuzzy name matches per journal
-4. For each mentioned entity, calls the LLM through **`build_synopsis_proposal()`** to generate a revised synopsis and relation changes (skipped entirely in `GENERATE_RELATIONS=false` mode)
+4. For each mentioned entity, calls the LLM through **`build_synopsis_proposal()`** to generate a revised synopsis and relation changes (relation extraction only runs when `GENERATE_RELATIONS=true` — the default is synopsis-only)
 5. Applies relation changes locally so subsequent journals see updated drafts (**"memory index"** carry-forward)
 6. Identifies new entities via **`propose_new_entities()`**
 7. Appends all proposals to the SQLite `proposals` table
@@ -400,4 +400,4 @@ graph TB
 - **Revert scopes**: default revert = most recent unreverted batch only; `--journal` = every unreverted change from one journal + purge + unmark. Batches applied before the revert tool existed lack sufficient detail to undo automatically
 - **Rate limits**: token bucket — refill 1 request / 2.1s (`KANKA_REQUEST_INTERVAL`), burst capacity `KANKA_BURST_TOKENS` (default 10); adjust via env vars
 - **Background sync jobs**: web UI runs sync in daemon threads with per-entity progress tracking and cancellation support via `sync_orchestrator`
-- **Synopsis-only mode**: `GENERATE_RELATIONS=false` skips relation extraction entirely
+- **Synopsis-only mode**: the default — relation extraction only runs when `GENERATE_RELATIONS=true`

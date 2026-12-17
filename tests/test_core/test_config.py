@@ -157,14 +157,17 @@ class TestThinkingLevel:
 
 
 class TestGenerateRelations:
-    def test_default_true(self):
-        assert load_config(_env()).generate_relations is True
+    def test_default_false(self):
+        assert load_config(_env()).generate_relations is False
 
-    def test_empty_string_true(self):
-        assert load_config(_env(GENERATE_RELATIONS='')).generate_relations is True
+    def test_empty_string_false(self):
+        assert load_config(_env(GENERATE_RELATIONS='')).generate_relations is False
 
     def test_explicit_true(self):
         assert load_config(_env(GENERATE_RELATIONS='true')).generate_relations is True
+
+    def test_one_enables(self):
+        assert load_config(_env(GENERATE_RELATIONS='1')).generate_relations is True
 
     def test_false_disables(self):
         assert load_config(_env(GENERATE_RELATIONS='false')).generate_relations is False

@@ -107,8 +107,9 @@ class Config:
     journal_batch_limit: int | None = None
 
     # Whether to generate relation suggestions during synopsis generation.
-    # False = skip relation extraction entirely (synopsis-only mode).
-    generate_relations: bool = True
+    # Synopsis-only mode is the default: relation extraction is skipped
+    # unless explicitly enabled.
+    generate_relations: bool = False
 
     # Where persistent state (pending changes, sync progress, applied-log)
     # lives. Override with the DATA_DIR environment variable for a custom
@@ -187,10 +188,10 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         )
 
     # Whether to generate relation suggestions during synopsis generation.
-    # Set to "false" or "0" to skip relation extraction entirely
-    # (synopsis-only mode). Unset/empty means enabled.
+    # Synopsis-only mode is the default: set "true" or "1" (anything that is
+    # not "false"/"0") to enable relation extraction. Unset/empty = disabled.
     raw_relations = (env.get('GENERATE_RELATIONS') or '').strip()
-    generate_relations = raw_relations.lower() not in ('false', '0') if raw_relations else True
+    generate_relations = raw_relations.lower() not in ('false', '0') if raw_relations else False
 
     # Thinking/reasoning effort. Unset/empty = provider default (no parameter
     # sent). Case-insensitive; fail fast on anything the providers can't map.

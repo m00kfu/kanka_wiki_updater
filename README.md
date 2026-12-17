@@ -117,8 +117,8 @@ proposals as "Synopsis Only" (syncs just the synopsis without relation changes).
   `known_relation_types` table and used for fuzzy matching when the LLM
   proposes an unfamiliar label. The review UI highlights unknown types with
   suggestions.
-- **Synopsis-only mode**: set `GENERATE_RELATIONS=false` in `.env` to skip
-  relation extraction entirely (synopses only).
+- **Synopsis-only mode**: synopsis-only is the default; set
+  `GENERATE_RELATIONS=true` in `.env` to also extract relation changes.
 - **Starting attitudes**: `sync/default_attitudes.py` provides suggested
   starting attitude values (−80 to +85) per relation type, which guide the
   LLM when creating brand-new relations. You can edit this file to adjust
