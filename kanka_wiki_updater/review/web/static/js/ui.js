@@ -5,11 +5,17 @@ import { makeEl } from './util.js';
 
 // ── Toast notifications ───────────────────────────────────
 
+// Shared timer handle: a second showToast() call within the 7 s window must
+// restart the countdown, not let the first toast hide the new one early.
+var _toastTimer = null;
+
 export function showToast(message, type) {
   var toast = document.getElementById('toast');
   toast.textContent = message;
   toast.className = 'toast toast-' + type + ' show';
-  setTimeout(function () {
+  if (_toastTimer) clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(function () {
+    _toastTimer = null;
     toast.classList.remove('show');
   }, 7000);
 }
@@ -98,10 +104,10 @@ export function showCompletionSummary(total, done, skipped, errors, proposals) {
   var content = document.getElementById('content');
   if (!content || state.currentTab !== 'sync') return;
 
-  var parts = [total + ' entity' + (total !== 1 ? 'ies' : '') + ' processed'];
+  var parts = [(total === 1 ? total + ' entity' : total + ' entities') + ' processed'];
   if (done > 0) parts.push(done + ' done');
   if (skipped > 0) parts.push(skipped + ' skipped');
-  if (errors > 0) parts.push(errors + ' error' + (errors !== 1 ? '' : 's'));
+  if (errors > 0) parts.push(errors + ' error' + (errors === 1 ? '' : 's'));
 
   var banner = makeEl('div', 'sync-summary-banner');
   banner.appendChild(makeEl('span', 'sync-summary-text', '\u2713 Sync complete \u2014 ' + parts.join(', ')));

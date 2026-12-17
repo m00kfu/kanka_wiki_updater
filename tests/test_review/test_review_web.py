@@ -612,6 +612,7 @@ class TestSyncJobRegistry:
             'finished_at': now,
             'progress': {},
             'error': 'RuntimeError: boom',
+            'phase': {'phase': 'indexing', 'detail': None},
             'cancel_event': threading.Event(),
             '_registered_at': now,
         }
@@ -622,6 +623,9 @@ class TestSyncJobRegistry:
         assert by_id['sync-err']['status'] == 'error'
         assert by_id['sync-err']['error'] == 'RuntimeError: boom'
         assert by_id['sync-err']['output_lines_count'] == 0
+        # H6: the route must surface the orchestrator's phase marker so the
+        # frontend poll fallback can restore the phase hint after an SSE drop.
+        assert by_id['sync-err']['phase'] == {'phase': 'indexing', 'detail': None}
 
     def test_sync_status_active_flag(self, app_with_queue):
         """A running job reports active: true (batch-approve guard source)."""
@@ -631,6 +635,10 @@ class TestSyncJobRegistry:
         assert data['active'] is True
         by_id = {j['job_id']: j for j in data['jobs']}
         assert by_id['sync-running']['status'] == 'running'
+        # H6: 'phase' is always present in the payload (None when unset),
+        # so the frontend poll fallback never hits a missing key.
+        assert 'phase' in by_id['sync-running']
+        assert by_id['sync-running']['phase'] is None
 
     def test_retry_registers_orchestrator_job(self, app_with_queue):
         """POST /api/sync/retry-journal registers a retry-* job in the registry."""

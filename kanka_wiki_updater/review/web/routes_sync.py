@@ -104,6 +104,10 @@ def sync_status():
                 'started_at': j.get('started_at'),
                 'finished_at': j.get('finished_at'),
                 'error': j.get('error'),
+                # Poll-fallback phase restore: sync-stream.js reads this to
+                # recover the "indexing / fetching journals / journal X" hint
+                # when SSE drops (frames already delivered don't replay).
+                'phase': j.get('phase'),
             }
         )
     # Only actually-running jobs count as active. Completed/errored/

@@ -304,6 +304,9 @@ function wireStaticHandlers() {
 
 document.addEventListener('keydown', function (e) {
   if (state.editingField || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  // Ignore browser/command shortcuts (Ctrl/Cmd+A select-all must NOT approve a
+  // proposal to the live wiki, Cmd/Ctrl+R reload must NOT reject, etc.).
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
 
   switch (e.key.toLowerCase()) {
     case 'n': {

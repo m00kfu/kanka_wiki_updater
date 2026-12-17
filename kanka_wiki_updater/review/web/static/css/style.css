@@ -9,8 +9,8 @@
 
   /* ── Typography ──────────────────────────────────────── */
   --text: #e6dcc8;      /* warm parchment */
-  --text-dim: #7a7468;  /* muted secondary text */
-  --text-muted: #504c42; /* very dim labels */
+  --text-dim: #948e80;  /* muted secondary text (5.6:1+ vs surfaces, WCAG AA) */
+  --text-muted: #87816f; /* very dim labels (4.7:1+ vs surfaces, WCAG AA) */
 
   /* ── Accent palette ──────────────────────────────────── */
   --amber: #c4883a;       /* primary accent — warm gold-amber */
@@ -654,7 +654,7 @@ kbd {
 .sync-header {
   display: flex; align-items: center; gap: 12px;
   padding: 16px 0 8px; border-bottom: 1px solid var(--border);
-  flex-shrink: 0; position: sticky; top: 0; background: inherit; z-index: 1;
+  flex-shrink: 0; position: sticky; top: 0; background: var(--bg); z-index: 1;
 }
 
 /* Status badges */
