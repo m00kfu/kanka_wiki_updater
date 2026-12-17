@@ -35,6 +35,7 @@ export const state = {
   similarTypesSet: new Set(), // union of all similar_types from enrichment
   syncEntities: {}, // key: "journal_name::entity_name" → {name, journal_name, status, error_message}
   syncJournalOrder: [], // ordered array of journal names for rendering group order
+  applyInFlight: false, // guard: one slow apply-path action at a time (beginApply/endApply)
 };
 
 // Cross-module callbacks wired by main.js at startup. These break the two
@@ -89,9 +90,24 @@ export function getJournalGroups(list, visibleIndices) {
 
 // ── State-derived selectors (read `state` directly) ───────
 
+// Ensure the per-tab tree-state entry exists and return it LIVE. On a fresh
+// DB (no saved _tree_state) per_tab is {} — without this ensure, callers that
+// push into the returned array (toggleJournalGroup, the loadProposals
+// auto-expand loops) would mutate a detached [] that is lost on the next
+// read, making the first journal-header click a no-op until a reload.
+export function ensureTabState(tab) {
+  var pt = state.treeState.per_tab[tab];
+  if (!pt) {
+    pt = state.treeState.per_tab[tab] = { expanded: [], selected_id: null };
+  }
+  if (!Array.isArray(pt.expanded)) pt.expanded = [];
+  return pt;
+}
+
+// Live expand array for the current tab — always the same array reference the
+// write paths mutate (see ensureTabState); never a detached copy.
 export function getCurrentExpanded() {
-  var pt = state.treeState.per_tab[state.currentTab];
-  return pt && Array.isArray(pt.expanded) ? pt.expanded : [];
+  return ensureTabState(state.currentTab).expanded;
 }
 
 export function getCurrentSelectedId() {
@@ -106,6 +122,31 @@ export function currentProposalId() {
   if (state.selectedIndex === null || state.selectedIndex < 0 || state.selectedIndex >= proposals.length) return null;
   var qp = proposals[state.selectedIndex];
   return qp && qp.proposal_id ? qp.proposal_id : null;
+}
+
+// Index of the proposal with this stable ID in the local queue, or -1.
+// Post-await writes must locate their target by ID instead of trusting the
+// captured index (the array can shift under loadProposals() refreshes, and
+// keyboard n/p can move the selection during slow awaits).
+export function findProposalIndex(proposalId) {
+  for (var i = 0; i < proposals.length; i++) {
+    if (proposals[i] && proposals[i].proposal_id === proposalId) return i;
+  }
+  return -1;
+}
+
+// In-flight guard shared by the slow apply paths (approve/synopsis-approve/
+// reject/regenerate + batch journal approve): the loading overlay blocks mouse
+// but not keyboard, so a/s/r/g re-fire while a request is in flight. The
+// first caller wins; later ones get false and must return silently.
+export function beginApply() {
+  if (state.applyInFlight) return false;
+  state.applyInFlight = true;
+  return true;
+}
+
+export function endApply() {
+  state.applyInFlight = false;
 }
 
 export function applyDefaultExpandState() {

@@ -5,30 +5,36 @@ import { apiCall } from './api.js';
 import { loadKnownTypes } from './datalists.js';
 import { renderContent } from './review.js';
 import { stopElapsedTimer } from './sync.js';
-import { currentProposalId, getCurrentExpanded, getVisibleIndices, hooks, proposals, state } from './state.js';
+import { beginApply, currentProposalId, endApply, findProposalIndex, getCurrentExpanded, getVisibleIndices, hooks, proposals, state } from './state.js';
 import { renderSidebar, saveTreeState } from './tree.js';
 import { hideLoading, showLoading, showToast } from './ui.js';
-
-var _batchApproving = false; // guard: one journal batch-approve at a time
 
 export async function selectProposal(i) {
   // Resolve sync-placeholder proposals by fetching full data from server
   if (proposals[i] && proposals[i]._sync_placeholder) {
-    showLoading('Resolving proposal...', 'Fetching full data for: ' + proposals[i].entity_name);
+    // Placeholders have no proposal_id, so identity is the object reference:
+    // a loadProposals() refresh during the fetch replaces array contents and
+    // must not let this landing write over whatever moved into slot i.
+    var ph = proposals[i];
+    var phName = ph.entity_name;
+    showLoading('Resolving proposal...', 'Fetching full data for: ' + phName);
 
     var result = await apiCall('/api/proposals', 'GET');
     hideLoading();
     if (!result) return;
 
+    var idx = proposals.indexOf(ph);
+    if (idx === -1) return; // placeholder replaced/removed mid-flight — the refresh reconciled the view
+
     // Determine the real journal for matching:
     // 1. If already resolved (not 'Syncing...'), use it directly.
     // 2. Otherwise, look up via syncEntities (entity_progress events).
-    var placeholderJournal = proposals[i].source_journal;
+    var placeholderJournal = ph.source_journal;
     var realJournalForMatch = placeholderJournal;
     if (realJournalForMatch === 'Syncing...') {
       for (var sk in state.syncEntities) {
         if (state.syncEntities[sk]._meta) continue;
-        if (state.syncEntities[sk].name === proposals[i].entity_name && state.syncEntities[sk].journal_name) {
+        if (state.syncEntities[sk].name === phName && state.syncEntities[sk].journal_name) {
           realJournalForMatch = state.syncEntities[sk].journal_name;
           break;
         }
@@ -37,15 +43,15 @@ export async function selectProposal(i) {
 
     // Find the resolved proposal in the server response, matching name + journal.
     for (var j = 0; j < result.length; j++) {
-      if (result[j].entity_name === proposals[i].entity_name && !result[j]._sync_placeholder) {
+      if (result[j].entity_name === phName && !result[j]._sync_placeholder) {
         var matchJournal = result[j].source_journal || '';
         // Match by the resolved real journal when possible.
         if (
           (realJournalForMatch && matchJournal === realJournalForMatch) ||
           (!realJournalForMatch && matchJournal === placeholderJournal)
         ) {
-          proposals[i] = result[j];
-          state.selectedIndex = i;
+          proposals[idx] = result[j];
+          state.selectedIndex = idx;
           renderSidebar();
           if (state.editingField) cancelEdit();
           renderContent();
@@ -58,7 +64,7 @@ export async function selectProposal(i) {
     // If not found yet, the sync may still be running — keep placeholder selected.
     // Do NOT fall through to a wrong-journal match.  The saved selection id
     // uses the resolved journal so it will match once the real data arrives.
-    state.selectedIndex = i;
+    state.selectedIndex = idx;
     renderSidebar();
     if (state.editingField) cancelEdit();
     renderContent();
@@ -91,48 +97,71 @@ export async function approveAll() {
     showToast('No proposal selected.', 'error');
     return;
   }
-  if (state.editingField) await saveEdit();
-  var oldIndex = state.selectedIndex;
-  showLoading('Approving proposal...', 'This may take a moment while changes are synced to Kanka.');
-  apiCall('/api/proposals/' + pid + '/status', 'POST', { status: 'approved_all' })
-    .then(async function (data) {
-      hideLoading();
-      if (!data) return;
-      proposals[state.selectedIndex] = data.proposal;
-      // Refresh the full proposal list from server before advancing so the
-      // next item has complete data (proposed_entry, previous_entry, etc.)
-      // rather than stale local state that would render "No changes".
-      var fresh = await apiCall('/api/proposals', 'GET');
-      if (fresh) {
-        proposals.length = 0;
-        for (var i = 0; i < fresh.length; i++) {
-          proposals.push(fresh[i]);
+  // In-flight guard: the overlay blocks clicks but not the keyboard, so a/s
+  // re-fire while a slow Kanka apply is running (shared with batch approve).
+  if (!beginApply()) return;
+  try {
+    if (state.editingField) await saveEdit();
+    var oldIndex = state.selectedIndex;
+    showLoading('Approving proposal...', 'This may take a moment while changes are synced to Kanka.');
+    await apiCall('/api/proposals/' + pid + '/status', 'POST', { status: 'approved_all' })
+      .then(async function (data) {
+        hideLoading();
+        if (!data) return;
+        // Identity re-validation: the selection may have moved during the slow
+        // POST (keyboard n/p). Only write when the applied proposal is still
+        // selected; the queue refresh below reconciles from the server anyway.
+        var wIdx = findProposalIndex(pid);
+        if (wIdx !== -1 && wIdx === state.selectedIndex) {
+          proposals[wIdx] = data.proposal;
         }
-      }
-      _advance(oldIndex);
-      saveTreeState(); // persist current expand state alongside new proposal data
-      if (data.sync) {
-        if (data.sync.warnings && data.sync.warnings.length > 0) {
-          showToast('Synced with warnings: ' + data.sync.message, 'warning');
-        } else if (data.sync.ok) {
-          showToast('Synced to Kanka: ' + data.sync.message, 'success');
+        // Refresh the full proposal list from server before advancing so the
+        // next item has complete data (proposed_entry, previous_entry, etc.)
+        // rather than stale local state that would render "No changes".
+        var fresh = await apiCall('/api/proposals', 'GET');
+        if (fresh) {
+          proposals.length = 0;
+          for (var i = 0; i < fresh.length; i++) {
+            proposals.push(fresh[i]);
+          }
+        }
+        _advance(oldIndex);
+        saveTreeState(); // persist current expand state alongside new proposal data
+        if (data.sync) {
+          if (data.sync.warnings && data.sync.warnings.length > 0) {
+            showToast('Synced with warnings: ' + data.sync.message, 'warning');
+          } else if (data.sync.ok) {
+            showToast('Synced to Kanka: ' + data.sync.message, 'success');
+          } else {
+            showToast('Kanka sync failed: ' + data.sync.message, 'error');
+          }
         } else {
-          showToast('Kanka sync failed: ' + data.sync.message, 'error');
+          showToast('Proposal approved', 'success');
         }
-      } else {
-        showToast('Proposal approved', 'success');
-      }
-    })
-    .catch(function () {
-      hideLoading();
-    });
+      })
+      .catch(function () {
+        hideLoading();
+      });
+  } finally {
+    endApply();
+  }
 }
 
 // Batch-approve every pending proposal of one journal, applied sequentially
 // through the existing per-proposal status endpoint (same trusted apply path
 // as the per-proposal Approve button, incl. revert logging).
 export async function batchApproveJournal(journalName) {
-  if (_batchApproving) return;
+  // Shared in-flight guard: the batch and single-action apply paths mutually
+  // exclude (beginApply/endApply in state.js).
+  if (!beginApply()) return;
+  try {
+    await _batchApproveJournal(journalName);
+  } finally {
+    endApply();
+  }
+}
+
+async function _batchApproveJournal(journalName) {
 
   // Refuse while a sync (or journal-retry) job is running: its placeholder
   // entries have no server queue slot and the queue is mutating underneath us.
@@ -178,7 +207,6 @@ export async function batchApproveJournal(journalName) {
   var total = targets.length;
   if (!confirm('Apply all ' + total + ' proposal' + (total === 1 ? '' : 's') + ' for \u201C' + journalName + '\u201D to Kanka?')) return;
 
-  _batchApproving = true;
   showLoading('Approving 0/' + total, journalName);
   var textEl = document.getElementById('loadingText');
   var detailEl = document.getElementById('loadingDetail');
@@ -237,7 +265,6 @@ export async function batchApproveJournal(journalName) {
       failed.push(tgt.name + ' (' + errMsg + ')');
     }
   } finally {
-    _batchApproving = false;
     hideLoading();
   }
 
@@ -259,41 +286,54 @@ export async function approveSynopsisOnly() {
     showToast('No proposal selected.', 'error');
     return;
   }
-  if (state.editingField) await saveEdit();
-  var oldIndex = state.selectedIndex;
-  showLoading('Syncing synopsis to Kanka...', 'Updating the wiki entry.');
-  apiCall('/api/proposals/' + pid + '/status', 'POST', { status: 'approved_synopsis_only' })
-    .then(async function (data) {
-      hideLoading();
-      if (!data) return;
-      proposals[state.selectedIndex] = data.proposal;
-      // Refresh the full proposal list from server before advancing so the
-      // next item has complete data (proposed_entry, previous_entry, etc.)
-      // rather than stale local state that would render "No changes".
-      var fresh = await apiCall('/api/proposals', 'GET');
-      if (fresh) {
-        proposals.length = 0;
-        for (var i = 0; i < fresh.length; i++) {
-          proposals.push(fresh[i]);
+  // In-flight guard: the overlay blocks clicks but not the keyboard, so s
+  // re-fires while a slow Kanka apply is running (shared with batch approve).
+  if (!beginApply()) return;
+  try {
+    if (state.editingField) await saveEdit();
+    var oldIndex = state.selectedIndex;
+    showLoading('Syncing synopsis to Kanka...', 'Updating the wiki entry.');
+    await apiCall('/api/proposals/' + pid + '/status', 'POST', { status: 'approved_synopsis_only' })
+      .then(async function (data) {
+        hideLoading();
+        if (!data) return;
+        // Identity re-validation: the selection may have moved during the slow
+        // POST (keyboard n/p). Only write when the applied proposal is still
+        // selected; the queue refresh below reconciles from the server anyway.
+        var wIdx = findProposalIndex(pid);
+        if (wIdx !== -1 && wIdx === state.selectedIndex) {
+          proposals[wIdx] = data.proposal;
         }
-      }
-      _advance(oldIndex);
-      saveTreeState(); // persist current expand state alongside new proposal data
-      if (data.sync) {
-        if (data.sync.warnings && data.sync.warnings.length > 0) {
-          showToast('Synopsis synced with warnings: ' + data.sync.message, 'warning');
-        } else if (data.sync.ok) {
-          showToast('Synopsis synced to Kanka: ' + data.sync.message, 'success');
+        // Refresh the full proposal list from server before advancing so the
+        // next item has complete data (proposed_entry, previous_entry, etc.)
+        // rather than stale local state that would render "No changes".
+        var fresh = await apiCall('/api/proposals', 'GET');
+        if (fresh) {
+          proposals.length = 0;
+          for (var i = 0; i < fresh.length; i++) {
+            proposals.push(fresh[i]);
+          }
+        }
+        _advance(oldIndex);
+        saveTreeState(); // persist current expand state alongside new proposal data
+        if (data.sync) {
+          if (data.sync.warnings && data.sync.warnings.length > 0) {
+            showToast('Synopsis synced with warnings: ' + data.sync.message, 'warning');
+          } else if (data.sync.ok) {
+            showToast('Synopsis synced to Kanka: ' + data.sync.message, 'success');
+          } else {
+            showToast('Kanka sync failed: ' + data.sync.message, 'error');
+          }
         } else {
-          showToast('Kanka sync failed: ' + data.sync.message, 'error');
+          showToast('Synopsis approved', 'success');
         }
-      } else {
-        showToast('Synopsis approved', 'success');
-      }
-    })
-    .catch(function () {
-      hideLoading();
-    });
+      })
+      .catch(function () {
+        hideLoading();
+      });
+  } finally {
+    endApply();
+  }
 }
 
 export async function rejectCurrent() {
@@ -303,25 +343,38 @@ export async function rejectCurrent() {
     showToast('No proposal selected.', 'error');
     return;
   }
-  var oldIndex = state.selectedIndex;
-  if (state.editingField) await saveEdit();
-  apiCall('/api/proposals/' + pid + '/status', 'POST', { status: 'rejected' })
-    .then(async function (data) {
-      hideLoading();
-      if (!data) return;
-      proposals[state.selectedIndex] = data.proposal;
-      // Refresh the full proposal list from server before advancing.
-      var fresh = await apiCall('/api/proposals', 'GET');
-      if (fresh) {
-        proposals.length = 0;
-        for (var i = 0; i < fresh.length; i++) {
-          proposals.push(fresh[i]);
+  // In-flight guard: the overlay blocks clicks but not the keyboard, so r
+  // re-fires while a slow status POST is in flight (shared with batch approve).
+  if (!beginApply()) return;
+  try {
+    var oldIndex = state.selectedIndex;
+    if (state.editingField) await saveEdit();
+    await apiCall('/api/proposals/' + pid + '/status', 'POST', { status: 'rejected' })
+      .then(async function (data) {
+        hideLoading();
+        if (!data) return;
+        // Identity re-validation: the selection may have moved during the slow
+        // POST (keyboard n/p). Only write when the rejected proposal is still
+        // selected; the queue refresh below reconciles from the server anyway.
+        var wIdx = findProposalIndex(pid);
+        if (wIdx !== -1 && wIdx === state.selectedIndex) {
+          proposals[wIdx] = data.proposal;
         }
-      }
-      _advance(oldIndex);
-      saveTreeState(); // persist current expand state alongside new proposal data
-      showToast('Rejected', 'error');
-    });
+        // Refresh the full proposal list from server before advancing.
+        var fresh = await apiCall('/api/proposals', 'GET');
+        if (fresh) {
+          proposals.length = 0;
+          for (var i = 0; i < fresh.length; i++) {
+            proposals.push(fresh[i]);
+          }
+        }
+        _advance(oldIndex);
+        saveTreeState(); // persist current expand state alongside new proposal data
+        showToast('Rejected', 'error');
+      });
+  } finally {
+    endApply();
+  }
 }
 
 function _advance(fromIndex) {
@@ -372,11 +425,16 @@ export async function saveEdit() {
   if (fieldKey) {
     var result = await apiCall('/api/proposals/' + pid + '/edit', 'POST', { entry: text });
     if (result && result.proposal) {
-      proposals[state.selectedIndex] = result.proposal;
-      state.editingField = null;
-      renderSidebar();
-      renderContent();
-      saveTreeState(); // persist state alongside edited proposal
+      // Identity re-validation: the selection may have moved during the POST;
+      // only write pane state when the edited proposal is still selected.
+      var idx = findProposalIndex(pid);
+      if (idx !== -1 && idx === state.selectedIndex) {
+        proposals[idx] = result.proposal;
+        state.editingField = null;
+        renderSidebar();
+        renderContent();
+        saveTreeState(); // persist state alongside edited proposal
+      }
       showToast('Changes saved', 'success');
     }
   }
@@ -441,15 +499,22 @@ export async function addRelation() {
     owner_name: '',
   });
   if (result && result.proposal) {
-    proposals[state.selectedIndex] = result.proposal;
-    renderSidebar();
-    renderContent();
-    saveTreeState(); // persist state alongside added relation
+    // Identity re-validation: the selection may have moved during the POSTs;
+    // only write pane state when the edited proposal is still selected.
+    var idx = findProposalIndex(pid);
+    if (idx !== -1 && idx === state.selectedIndex) {
+      proposals[idx] = result.proposal;
+      renderSidebar();
+      renderContent();
+      saveTreeState(); // persist state alongside added relation
+    }
     showToast('Relation added', 'success');
-    // Clear form
-    document.getElementById('newRelTarget').value = '';
-    document.getElementById('newRelRelation').value = '';
-    document.getElementById('newRelAttitude').value = '';
+    // Clear form — the pane may have re-rendered mid-flight, so null-guard.
+    var clearIds = ['newRelTarget', 'newRelRelation', 'newRelAttitude'];
+    for (var ci = 0; ci < clearIds.length; ci++) {
+      var cEl = document.getElementById(clearIds[ci]);
+      if (cEl) cEl.value = '';
+    }
   }
 }
 
@@ -467,10 +532,15 @@ export async function deleteRelation(idx) {
     target_name: rel.target_name,
   });
   if (result && result.proposal) {
-    proposals[state.selectedIndex] = result.proposal;
-    renderSidebar();
-    renderContent();
-    saveTreeState(); // persist state alongside deleted relation
+    // Identity re-validation: the selection may have moved during the POST;
+    // only write pane state when the edited proposal is still selected.
+    var idx = findProposalIndex(pid);
+    if (idx !== -1 && idx === state.selectedIndex) {
+      proposals[idx] = result.proposal;
+      renderSidebar();
+      renderContent();
+      saveTreeState(); // persist state alongside deleted relation
+    }
     showToast('Relation deleted', 'success');
     // Refresh known types in case this was the last use of a type
     loadKnownTypes();
@@ -496,21 +566,34 @@ export async function regenerateProposal() {
     return;
   }
 
-  showLoading('Regenerating proposal...', 'Contacting LLM for fresh output — this may take a moment.');
+  // In-flight guard: LLM regeneration takes seconds–minutes; the keyboard
+  // re-fires g while it runs (shared with the other apply paths).
+  if (!beginApply()) return;
+  try {
+    showLoading('Regenerating proposal...', 'Contacting LLM for fresh output — this may take a moment.');
 
-  var result = await apiCall('/api/proposals/' + pid + '/regenerate', 'POST');
-  hideLoading();
-  if (!result) return;
+    var result = await apiCall('/api/proposals/' + pid + '/regenerate', 'POST');
+    hideLoading();
+    if (!result) return;
 
-  if (result.ok) {
-    proposals[state.selectedIndex] = result.proposal;
-    renderSidebar();
-    renderContent();
-    saveTreeState(); // persist state alongside regenerated proposal
-    showToast('Regeneration successful — proposal updated with fresh LLM output.', 'success');
-  } else {
-    var msg = result.error || 'Regeneration failed';
-    showToast(msg, 'error');
+    if (result.ok) {
+      // Identity re-validation: this is the slowest await of all — by landing
+      // time the user may have navigated to another proposal. Only write when
+      // the regenerated proposal is still selected.
+      var idx = findProposalIndex(pid);
+      if (idx !== -1 && idx === state.selectedIndex) {
+        proposals[idx] = result.proposal;
+        renderSidebar();
+        renderContent();
+        saveTreeState(); // persist state alongside regenerated proposal
+      }
+      showToast('Regeneration successful — proposal updated with fresh LLM output.', 'success');
+    } else {
+      var msg = result.error || 'Regeneration failed';
+      showToast(msg, 'error');
+    }
+  } finally {
+    endApply();
   }
 }
 

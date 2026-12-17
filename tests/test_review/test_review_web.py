@@ -96,6 +96,33 @@ class TestApiProposalStatus:
         data = resp.get_json()
         assert data['proposal']['status'] == 'applied'
 
+    def test_double_approve_returns_409(self, app_with_queue):
+        """A second approve of the same proposal is refused (H2 idempotency).
+
+        The in-lock re-check sees the first request's persisted 'applied'
+        status and returns 409 instead of applying twice to Kanka — which
+        would duplicate the entity creation. The frontend in-flight guard
+        blocks same-tab re-fires; this closes two-tab / batch races.
+        """
+        import unittest.mock as mock
+
+        mock_client = mock.MagicMock()
+        mock_client.create_character.return_value = {'data': {'id': 999, 'entity_id': '42', 'entry': ''}}
+        mock_client.get_relations.return_value = []
+
+        with (
+            mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
+            mock.patch('kanka_wiki_updater.core.entity_match.build_entity_index', return_value={}),
+        ):
+            resp1 = app_with_queue.post('/api/proposals/pid-0/status', json={'status': 'approved_all'})
+            resp2 = app_with_queue.post('/api/proposals/pid-0/status', json={'status': 'approved_all'})
+
+        assert resp1.status_code == 200
+        assert resp2.status_code == 409
+        assert 'already applied' in resp2.get_json()['error']
+        # Kanka written exactly once — the second request never reached apply.
+        mock_client.create_character.assert_called_once()
+
     def test_update_status_rejected(self, app_with_queue):
         """POST /api/proposals/pid-1/status with status=rejected."""
         resp = app_with_queue.post(
@@ -872,6 +899,107 @@ class TestNewlineEscaping:
         js = app_with_queue.get('/static/js/sync-stream.js').data.decode()
         # Typed SSE events replace raw text streaming with structured data
         assert 'entity_progress' in js and 'proposal_pushed' in js
+
+
+class TestInflightGuardSources:
+    """Frontend guard-pattern assertions (audit item 7: in-flight guards +
+    selection re-validation).
+
+    The keyboard bypasses the loading overlay (it blocks clicks, not keys), so
+    the slow apply paths share one in-flight flag, every post-await write to
+    proposals[...] re-validates the selection identity first, and the sync-
+    placeholder resolver dedups its fetch and renders a miss card instead of
+    leaving a stale pane.
+    """
+
+    def _get_js(self, app_with_queue):
+        """Helper to fetch and concatenate all frontend module files."""
+        parts = []
+        for name in JS_MODULES:
+            resp = app_with_queue.get('/static/js/' + name)
+            assert resp.status_code == 200, f'missing frontend module: {name}'
+            parts.append(resp.data.decode())
+        return '\n'.join(parts)
+
+    def test_shared_guard_defined_in_state(self, app_with_queue):
+        """state.js owns the shared in-flight flag + identity helper."""
+        js = self._get_js(app_with_queue)
+        assert 'applyInFlight: false' in js
+        assert 'export function beginApply()' in js
+        assert 'export function endApply()' in js
+        assert 'export function findProposalIndex(proposalId)' in js
+
+    def test_slow_apply_paths_guarded(self, app_with_queue):
+        """approveAll, approveSynopsisOnly, rejectCurrent, regenerateProposal
+        and the batchApproveJournal wrapper each take the shared guard."""
+        js = self._get_js(app_with_queue)
+        assert js.count('if (!beginApply()) return;') == 5
+        assert js.count('endApply();') == 5
+
+    def test_batch_migrated_to_shared_flag(self, app_with_queue):
+        """The private _batchApproving flag is gone; batch and single paths
+        mutually exclude through beginApply/endApply."""
+        js = self._get_js(app_with_queue)
+        assert '_batchApproving' not in js
+        assert 'await _batchApproveJournal(journalName);' in js
+
+    def test_identity_revalidation_at_write_sites(self, app_with_queue):
+        """Every post-await write re-locates the proposal by stable id and
+        checks it still matches the selection before writing."""
+        js = self._get_js(app_with_queue)
+        # 7 sites in actions.js + saveRelationEdit in review.js = 8.
+        assert js.count('findProposalIndex(pid)') == 8
+        # The stale positional write on the status paths must stay gone.
+        assert 'proposals[state.selectedIndex] = data.proposal;' not in js
+
+    def test_placeholder_resolver_dedup_and_miss_card(self, app_with_queue):
+        """Concurrent renderContent calls skip the resolution fetch; a miss
+        renders the hint card instead of a stale pane."""
+        js = self._get_js(app_with_queue)
+        assert 'var _resolving = false;' in js
+        assert 'if (_resolving) return;' in js
+        assert 'function renderResolvingCard(entityName)' in js
+        assert 'waiting for sync to finish' in js
+
+    def test_relation_form_clear_is_null_guarded(self, app_with_queue):
+        """The pane may re-render mid-flight, so form clearing is null-guarded."""
+        js = self._get_js(app_with_queue)
+        assert "document.getElementById('newRelTarget').value = '';" not in js
+        assert 'if (cEl) cEl.value' in js
+
+
+class TestTreeStateSources:
+    """Frontend source assertions for the fresh-DB tree-state fix.
+
+    On a fresh DB (no saved _tree_state) per_tab is {} and the old
+    getCurrentExpanded() returned a detached [] — every push (journal-header
+    toggle, loadProposals auto-expand, SSE placeholder auto-expand) was lost.
+    ensureTabState() now creates the entry and hands back the live array;
+    sync-stream.js must reuse it for its 'new'-tab read (it targets 'new'
+    regardless of the active tab, so it cannot use getCurrentExpanded()).
+    sync-stream.js is not in JS_MODULES (predates the sync.js split), so this
+    class fetches modules individually.
+    """
+
+    def _get_js(self, app_with_queue, name):
+        resp = app_with_queue.get('/static/js/' + name)
+        assert resp.status_code == 200, f'missing frontend module: {name}'
+        return resp.data.decode()
+
+    def test_get_current_expanded_delegates_to_ensure(self, app_with_queue):
+        """state.js: getCurrentExpanded returns the live array via ensureTabState."""
+        js = self._get_js(app_with_queue, 'state.js')
+        assert 'export function ensureTabState(tab)' in js
+        assert 'return ensureTabState(state.currentTab).expanded;' in js
+        # The detached-fallback getter must stay gone.
+        assert 'pt && Array.isArray(pt.expanded) ? pt.expanded : []' not in js
+
+    def test_sync_stream_uses_ensure_tab_state(self, app_with_queue):
+        """sync-stream.js placeholder auto-expand reuses ensureTabState('new')
+        instead of its own detached [] fallback."""
+        js = self._get_js(app_with_queue, 'sync-stream.js')
+        assert "ensureTabState('new')" in js
+        assert 'state.treeState.per_tab.new && Array.isArray' not in js
 
 
 class TestStatusWithSync:

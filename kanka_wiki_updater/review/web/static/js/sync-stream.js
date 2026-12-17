@@ -7,7 +7,7 @@ import { apiCall } from './api.js';
 import { renderSidebar, updateStats } from './tree.js';
 import { hideLoading, showCompletionSummary, showLoading, showToast, updateLoading } from './ui.js';
 import { syncPhaseText } from './util.js';
-import { hooks, proposals, state } from './state.js';
+import { ensureTabState, hooks, proposals, state } from './state.js';
 
 // ── Sync SSE stream lifecycle ──────────────────────────────
 
@@ -150,10 +150,10 @@ export function connectSyncStream(jobId) {
       // tab is currently active — so when the user switches to 'New', the
       // journal tree is already expanded.
       var jName = placeholder.source_journal || 'Syncing...';
-      var newExpanded =
-        state.treeState.per_tab.new && Array.isArray(state.treeState.per_tab.new.expanded)
-          ? state.treeState.per_tab.new.expanded
-          : [];
+      // ensureTabState keeps this a LIVE array even on a fresh DB (no saved
+      // tree state): a detached fallback would lose the local push while the
+      // POST below still persisted a divergent copy.
+      var newExpanded = ensureTabState('new').expanded;
       if (newExpanded.indexOf(jName) === -1) {
         newExpanded.push(jName);
         // Save directly to the 'new' tab's state

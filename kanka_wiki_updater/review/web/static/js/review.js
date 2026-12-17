@@ -7,7 +7,7 @@ import { apiCall } from './api.js';
 import { loadKnownTypes } from './datalists.js';
 import { renderSideBySideDiff, renderUnifiedDiff } from './diff.js';
 import { hideLoading, showLoading, showToast } from './ui.js';
-import { currentProposalId, hooks, proposals, state } from './state.js';
+import { currentProposalId, findProposalIndex, hooks, proposals, state } from './state.js';
 import { appendTextWithBreaks, isSafeJournalUrl, makeEl, stripHtml } from './util.js';
 import { renderSidebar, saveTreeState } from './tree.js';
 
@@ -37,6 +37,21 @@ function sourceLineDiv(p) {
   return div;
 }
 
+// Dedup flag for placeholder resolution: while the /api/proposals fetch is in
+// flight, later renderContent() calls (proposal_pushed events re-render per
+// event during sync) skip the fetch — the in-flight fetch renders on landing.
+var _resolving = false;
+
+// M5 miss card: shown when a resolution fetch finds no matching proposal yet
+// (sync still running) or fails, instead of leaving a stale pane.
+function renderResolvingCard(entityName) {
+  var content = document.getElementById('content');
+  var card = makeEl('div', 'empty-state');
+  card.appendChild(makeEl('h3', '', 'Resolving proposal...'));
+  card.appendChild(document.createTextNode(entityName + ' — waiting for sync to finish.'));
+  content.replaceChildren(card);
+}
+
 export function renderContent() {
   var content = document.getElementById('content');
   if (state.selectedIndex === null || state.selectedIndex >= proposals.length) {
@@ -54,43 +69,60 @@ export function renderContent() {
   // Resolve any _sync_placeholder before rendering detail — ensures real data
   // appears immediately on load/insertion instead of a blank placeholder card.
   if (proposals[state.selectedIndex] && proposals[state.selectedIndex]._sync_placeholder) {
-    var selIdx = state.selectedIndex;
-    showLoading('Resolving proposal...', 'Fetching full data for: ' + proposals[selIdx].entity_name);
-
-    // Determine the real journal for matching (same logic as selectProposal).
-    var placeholderJournal = proposals[selIdx].source_journal;
-    var realJournalForMatch = placeholderJournal;
-    if (realJournalForMatch === 'Syncing...') {
-      for (var sk in state.syncEntities) {
-        if (state.syncEntities[sk]._meta) continue;
-        if (state.syncEntities[sk].name === proposals[selIdx].entity_name && state.syncEntities[sk].journal_name) {
-          realJournalForMatch = state.syncEntities[sk].journal_name;
-          break;
-        }
-      }
-    }
+    if (_resolving) return; // resolution fetch in flight; it renders on landing
+    // Identity is the object reference (placeholders have no proposal_id): a
+    // loadProposals() refresh during the fetch replaces array contents, and the
+    // landing must not write over whatever moved into the selected slot.
+    var ph = proposals[state.selectedIndex];
+    var phName = ph.entity_name;
+    var placeholderJournal = ph.source_journal;
+    _resolving = true;
+    showLoading('Resolving proposal...', 'Fetching full data for: ' + phName);
 
     apiCall('/api/proposals', 'GET')
       .then(function (result) {
+        _resolving = false;
         hideLoading();
-        if (!result || !Array.isArray(result)) return;
+        var idx = proposals.indexOf(ph);
+        if (idx === -1 || idx !== state.selectedIndex) return; // stale landing — the view already reconciled
+        if (!result || !Array.isArray(result)) {
+          renderResolvingCard(phName);
+          return;
+        }
+        // Determine the real journal for matching (same logic as selectProposal).
+        var realJournalForMatch = placeholderJournal;
+        if (realJournalForMatch === 'Syncing...') {
+          for (var sk in state.syncEntities) {
+            if (state.syncEntities[sk]._meta) continue;
+            if (state.syncEntities[sk].name === phName && state.syncEntities[sk].journal_name) {
+              realJournalForMatch = state.syncEntities[sk].journal_name;
+              break;
+            }
+          }
+        }
         // Find the resolved (non-placeholder) proposal matching name + journal.
         for (var ri = 0; ri < result.length; ri++) {
-          if (result[ri].entity_name === proposals[selIdx].entity_name && !result[ri]._sync_placeholder) {
+          if (result[ri].entity_name === phName && !result[ri]._sync_placeholder) {
             var matchJournal = result[ri].source_journal || '';
             if (
               (realJournalForMatch && matchJournal === realJournalForMatch) ||
               (!realJournalForMatch && matchJournal === placeholderJournal)
             ) {
-              proposals[selIdx] = result[ri];
+              proposals[idx] = result[ri];
               renderContent(); // re-render with full data
               return;
             }
           }
         }
+        // Not found yet — the sync may still be running: show the hint card
+        // instead of leaving a stale pane.
+        renderResolvingCard(phName);
       })
       .catch(function () {
+        _resolving = false;
         hideLoading();
+        var cIdx = proposals.indexOf(ph);
+        if (cIdx !== -1 && cIdx === state.selectedIndex) renderResolvingCard(phName);
       });
     return; // wait for resolution before rendering detail
   }
@@ -517,10 +549,15 @@ async function saveRelationEdit(idx) {
   });
 
   if (result && result.proposal) {
-    proposals[state.selectedIndex] = result.proposal;
-    renderSidebar();
-    renderContent();
-    saveTreeState(); // persist state alongside updated relation
+    // Identity re-validation: the selection may have moved during the POSTs;
+    // only write pane state when the edited proposal is still selected.
+    var idx = findProposalIndex(pid);
+    if (idx !== -1 && idx === state.selectedIndex) {
+      proposals[idx] = result.proposal;
+      renderSidebar();
+      renderContent();
+      saveTreeState(); // persist state alongside updated relation
+    }
     showToast('Relation updated', 'success');
   }
 }

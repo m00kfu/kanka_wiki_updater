@@ -13,6 +13,7 @@ from kanka_wiki_updater.sync import sync_engine, synopsis_generator
 from kanka_wiki_updater.sync.proposals import APPLY_RESULT_KEYS
 from kanka_wiki_updater.sync.sync_events import (
     APPLY_REVIEW_STATUSES,
+    PROPOSAL_STATUS_PENDING,
     PROPOSAL_TYPE_NEW_ENTITY,
     PROPOSAL_TYPE_UPDATE,
     REVIEW_STATUSES,
@@ -62,6 +63,18 @@ def update_status(proposal_id):
     sync_result = None
     if status_value in APPLY_REVIEW_STATUSES:
         with _sync_lock:
+            # Idempotency re-check (H2 defense in depth): reload the queue and
+            # require the proposal to still be pending before writing to the
+            # live Kanka wiki. Two concurrent requests (two tabs, batch +
+            # single race) would otherwise both apply — duplicating entities
+            # and relations. Partial failures keep status 'pending', so a
+            # retry passes this check.
+            data = queue_manager.load_queue()
+            proposal = queue_manager.find_proposal(data['proposals'], proposal_id)
+            if proposal is None:
+                return jsonify({'error': 'Proposal not found'}), 404
+            if proposal.get('status') != PROPOSAL_STATUS_PENDING:
+                return jsonify({'error': 'Proposal already applied or rejected'}), 409
             client = make_client()
             index_cache = _shared_entity_index(client)
             sync_result = sync_engine.apply_proposal(
@@ -75,6 +88,13 @@ def update_status(proposal_id):
             # (even on partial failure: the entity exists in Kanka).
             if proposal.get('created_entity_id'):
                 _register_created_entity(proposal, index_cache)
+            if sync_result['ok']:
+                # Persist the applied status while still holding the lock: a
+                # concurrent request's re-check above must not see stale
+                # 'pending' and apply a second time. The post-lock reload +
+                # save below rewrites the same state for the response.
+                queue_manager.update_status(proposal, status_value)
+                _state.save_queue(data)
         # apply_proposal mutated this dict in place (created_local_id,
         # relation_results, ...). The reload below fetches a fresh copy
         # from SQLite, so carry those mutations over — otherwise the
