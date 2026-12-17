@@ -26,6 +26,7 @@ import {
   closeErrorDetail,
   loadAppliedJournals,
   loadSkippedEntities,
+  reattachIfSyncRunning,
   regenerateSkippedEntity,
   retryJournal,
   revertJournal,
@@ -36,7 +37,7 @@ import {
 } from './sync.js';
 import { applyDefaultExpandState, beginProposalsLoad, endProposalsLoad, getCurrentExpanded, getCurrentSelectedId, getVisibleIndices, hooks, proposals, state } from './state.js';
 import { applyServerTreeState, flushTreeState, renderSidebar, saveTreeState, toggleJournalGroup, updateStats } from './tree.js';
-import { hideShortcuts, showToast, toggleShortcuts } from './ui.js';
+import { hideShortcuts, showToast, toggleShortcuts, updateSyncIndicator } from './ui.js';
 
 export function switchTab(tab) {
   if (tab === state.currentTab) return;
@@ -418,8 +419,15 @@ async function initApp() {
     }),
   ]);
   loadEntities(); // fire-and-forget, parallel with loadKnownTypes
+  reattachIfSyncRunning(); // M17b: fire-and-forget — adopt a sync/retry job still running after a reload
 }
 
 initApp();
 
-setInterval(updateStats, 5000);
+// M17a: one 5 s tick refreshes both the header stats and the background
+// sync indicator — updateSyncIndicator previously had zero callers, so the
+// header spinner/bar never appeared or hid on its own.
+setInterval(function () {
+  updateStats();
+  updateSyncIndicator();
+}, 5000);

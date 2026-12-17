@@ -3,7 +3,7 @@
 // toggles, elapsed timer.
 import { apiCall } from './api.js';
 import { renderContent } from './review.js';
-import { hideLoading, showLoading, showToast } from './ui.js';
+import { hideLoading, showLoading, showToast, updateSyncIndicator } from './ui.js';
 import { appendTextWithBreaks, makeEl, syncPhaseText } from './util.js';
 import { hooks, state } from './state.js';
 import { connectRevertStream, connectRetryStream, connectSyncStream, resetRevertUi } from './sync-stream.js';
@@ -451,7 +451,9 @@ export function startElapsedTimer() {
     }
     var el = document.getElementById('syncElapsed');
     if (el) {
-      var elapsed = Math.floor((Date.now() - state.currentSyncJob.started_at) / 1000);
+      // Clamp at 0: reattached jobs use server-clock started_at, which can
+      // skew against the client clock on remote setups (audit M17 review).
+      var elapsed = Math.max(0, Math.floor((Date.now() - state.currentSyncJob.started_at) / 1000));
       var mins = Math.floor(elapsed / 60);
       var secs = elapsed % 60;
       el.textContent = mins + 'm ' + (secs < 10 ? '0' : '') + secs + 's';
@@ -522,7 +524,7 @@ export function _renderSyncContent() {
   if (state.currentSyncJob && state.currentSyncJob.started_at) {
     var el = document.getElementById('syncElapsed');
     if (el) {
-      var elapsed = Math.floor((Date.now() - state.currentSyncJob.started_at) / 1000);
+      var elapsed = Math.max(0, Math.floor((Date.now() - state.currentSyncJob.started_at) / 1000));
       var mins = Math.floor(elapsed / 60);
       var secs = elapsed % 60;
       el.textContent = mins + 'm ' + (secs < 10 ? '0' : '') + secs + 's';
@@ -567,4 +569,48 @@ export async function runSync() {
   state.syncEnded = false; // fresh run: re-enable onerror handling
   state.syncReconnects = 0; // reset idle-reconnect guard
   connectSyncStream(result.job_id);
+}
+
+// M17b: reattach to a still-running job after a page reload. initApp calls
+// this fire-and-forget; without it a reload during a sync left the UI
+// unaware (no indicator, no stream, no elapsed timer).
+//
+// Caveat (audit M17): the /api/sync/status job dicts carry no type field, so
+// this cannot distinguish a main sync from a running journal-retry job
+// (both register with the orchestrator; job ids are 'sync-N' / 'retry-N').
+// Adopting either as currentSyncJob is acceptable — retries are short and
+// rare, and the replayed SSE frames repopulate the shared sync state.
+export async function reattachIfSyncRunning() {
+  // Silent probe: apiCall toasts on failure, but a startup status query is a
+  // routine background check — swallow errors instead (raw-fetch convention,
+  // cf. _batchApproveJournal in actions.js).
+  var status = null;
+  try {
+    var resp = await fetch('/api/sync/status');
+    if (resp.ok) status = await resp.json();
+  } catch (e) {
+    /* server still booting or transient network — nothing to reattach to */
+  }
+  if (!status || !status.active || !status.jobs) return;
+  var running = null;
+  for (var i = 0; i < status.jobs.length; i++) {
+    if (status.jobs[i].status === 'running') {
+      running = status.jobs[i];
+      break;
+    }
+  }
+  if (!running) return;
+
+  // started_at is Unix SECONDS server-side (time.time()); the elapsed timer
+  // compares against Date.now(), so convert to milliseconds here.
+  state.currentSyncJob = {
+    job_id: running.job_id,
+    status: 'running',
+    started_at: (running.started_at || Date.now() / 1000) * 1000,
+  };
+  state.syncEnded = false; // re-enable onerror handling for the adopted stream
+  state.syncReconnects = 0;
+  startElapsedTimer();
+  connectSyncStream(running.job_id); // close-before-open; server replays buffered frames
+  updateSyncIndicator();
 }

@@ -2,7 +2,7 @@
 // relations, selection, navigation. Placeholder resolution matches by
 // name + resolved journal (see tests/test_sync/test_placeholder_bug_fix.py).
 import { apiCall } from './api.js';
-import { loadKnownTypes } from './datalists.js';
+import { loadEntities, loadKnownTypes } from './datalists.js';
 import { renderContent } from './review.js';
 import { stopElapsedTimer } from './sync.js';
 import { beginApply, currentProposalId, endApply, findProposalIndex, getCurrentExpanded, getVisibleIndices, hooks, proposals, state } from './state.js';
@@ -122,6 +122,10 @@ export async function approveAll() {
         if (wIdx !== -1 && wIdx === state.selectedIndex) {
           proposals[wIdx] = data.proposal;
         }
+        // M22: a new_entity approval creates Kanka entities (the only path
+        // that does — nothing auto-publishes); refresh the entity autocomplete
+        // so later relation targets can resolve the new name.
+        if (data.proposal && data.proposal.proposal_type === 'new_entity') loadEntities();
         // Refresh the full proposal list from server before advancing so the
         // next item has complete data (proposed_entry, previous_entry, etc.)
         // rather than stale local state that would render "No changes".
@@ -219,6 +223,7 @@ async function _batchApproveJournal(journalName) {
   var detailEl = document.getElementById('loadingDetail');
   var okCount = 0;
   var failed = [];
+  var appliedNewEntity = false; // M22: refresh entity datalists iff a new_entity applied
 
   try {
     for (var t = 0; t < targets.length; t++) {
@@ -259,6 +264,7 @@ async function _batchApproveJournal(journalName) {
       }
       if (res.ok) {
         okCount++;
+        if (tgt.type === 'new_entity') appliedNewEntity = true;
         continue;
       }
       var errMsg = 'HTTP ' + res.status;
@@ -276,6 +282,9 @@ async function _batchApproveJournal(journalName) {
   }
 
   hooks.loadProposals(); // refresh queue + tree-state and re-render
+  // M22: new Kanka entities from applied new_entity proposals — refresh the
+  // autocomplete once for the whole batch (single throttled fetch, rare path).
+  if (appliedNewEntity) loadEntities();
 
   if (failed.length === 0) {
     showToast('Approved ' + okCount + '/' + total + ' for \u201C' + journalName + '\u201D', 'success');
@@ -457,6 +466,17 @@ async function autoSaveEditsIfDirty() {
   return await saveEdit();
 }
 
+// Edit-mode banner (UI audit M16): the #editBanner element in index.html was
+// never shown. Toggle its .visible class from every editingField transition
+// (startEdit shows it; saveEdit success / cancelEdit hide it). Null-guarded:
+// the DOM-stub harness returns null for unknown ids.
+function updateEditBanner() {
+  var banner = document.getElementById('editBanner');
+  if (!banner) return;
+  if (state.editingField) banner.classList.add('visible');
+  else banner.classList.remove('visible');
+}
+
 export function startEdit(field) {
   state.editingField = field;
   // Stable identity for renderContent's editor-preservation check (H3):
@@ -470,6 +490,7 @@ export function startEdit(field) {
     editor.focus();
     editor.selectionStart = editor.value.length;
   }
+  updateEditBanner();
 }
 
 export async function saveEdit() {
@@ -495,6 +516,7 @@ export async function saveEdit() {
         renderContent();
         saveTreeState(); // persist state alongside edited proposal
       }
+      updateEditBanner(); // M16: reflect editingField (selection moves cancel first, so this hides the banner)
       showToast('Changes saved', 'success');
       return true;
     }
@@ -507,6 +529,7 @@ export function cancelEdit() {
   state.editingField = null;
   state.editingKey = null;
   renderContent();
+  updateEditBanner();
 }
 
 // ── Relation management ───────────────────────────────────

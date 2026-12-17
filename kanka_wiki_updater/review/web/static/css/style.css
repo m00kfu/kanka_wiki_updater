@@ -229,6 +229,8 @@ body {
 }
 .diff-add { background: rgba(106,171,115,.08); color: var(--green); border-left: 3px solid var(--green); }
 .diff-del { background: rgba(212,96,90,.08);   color: var(--red);   border-left: 3px solid var(--red); }
+/* .diff-keep (diff.js) is intentionally unstyled — unchanged lines render as
+   default text; no rule needed here. */
 
 /* ── Side-by-side diff columns ─────────────────────────── */
 .diff-columns {
@@ -356,11 +358,6 @@ body {
   margin-top: 6px;
   padding-top: 6px;
   border-top: 1px solid var(--border);
-}
-.relation-card .rel-accept-row {
-  margin-top: 8px;
-  display: flex;
-  gap: 6px;
 }
 .badge-new-type {
   font-size: clamp(0.563rem, 0.5rem + 0.2vw, var(--fs-xs)); /* ~9–11px fluid */
@@ -506,17 +503,6 @@ textarea.synopsis-editor:focus {
   display: none;
 }
 .edit-mode-banner.visible { display: flex; justify-content: space-between; align-items: center; }
-
-/* ── Relation editor inputs ───────────────────────────── */
-.relation-editor { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
-.relation-editor select, .relation-editor input {
-  background: #0a0b0e;
-  border: 1px solid var(--border);
-  color: var(--text);
-  padding: 6px 10px;
-  border-radius: 6px;
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
-}
 
 /* ── Keyboard shortcuts hint ──────────────────────────── */
 kbd {
@@ -828,17 +814,6 @@ kbd {
   font-size: clamp(0.875rem, 0.8rem + 0.2vw, var(--fs-base)); /* ~14–16px fluid */
   color: var(--green);
   font-weight: 600;
-}
-
-/* Entity name editor (new entities) */
-.entity-name-editor, .type-selector { margin-bottom: 8px; }
-.entity-name-editor input {
-  background: #0a0b0e; border: 1px solid var(--amber); color: var(--text);
-  padding: 6px 12px; border-radius: 6px; font-size: var(--fs-base); width: 300px;
-}
-.type-selector select {
-  background: #0a0b0e; border: 1px solid var(--border); color: var(--text);
-  padding: 4px 8px; border-radius: 6px; font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */ margin-left: 8px;
 }
 
 /* ── Fade-in animation (initial load only) ───────────── */

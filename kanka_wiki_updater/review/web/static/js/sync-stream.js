@@ -8,6 +8,7 @@ import { renderSidebar, updateStats } from './tree.js';
 import { hideLoading, showCompletionSummary, showLoading, showToast, updateLoading } from './ui.js';
 import { syncPhaseText } from './util.js';
 import { ensureTabState, hooks, proposals, state } from './state.js';
+import { loadEntities } from './datalists.js';
 
 // ── Sync SSE stream lifecycle ──────────────────────────────
 
@@ -349,6 +350,9 @@ function _finalizeSync(status) {
 
   // Refresh proposals from server to fill in full data
   hooks.loadProposals();
+  // M22: a sync run can create new Kanka entities (new_entity proposals are
+  // applied elsewhere, but entity sets drift) — refresh autocomplete once.
+  loadEntities();
 }
 
 // Cap on consecutive idle-timeout reconnects for the retry stream.
@@ -512,6 +516,10 @@ function _finalizeRetry(status, error) {
   hooks.renderSyncContent();
   // Refresh proposals from server to pick up any new ones
   hooks.loadProposals();
+  // M22: sync/retry runs never create entities themselves (nothing
+  // auto-publishes), but entity sets drift from approvals elsewhere and
+  // manual Kanka edits — refresh autocomplete once.
+  loadEntities();
   // Terminal-status propagation (M3): the toast must reflect how the job
   // really ended — a bare 'end' frame (legacy, no status) stays a success.
   if (status === 'error') {

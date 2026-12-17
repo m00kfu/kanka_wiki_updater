@@ -7,13 +7,9 @@ import { state } from './state.js';
   dl.id = 'relationTypeDatalist';
   document.body.appendChild(dl);
 
-  // Entity datalists — one per type + combined
-  var types = ['characters', 'locations', 'organisations', 'creatures'];
-  types.forEach(function (t) {
-    var eDL = document.createElement('datalist');
-    eDL.id = t + 'EntityDatalist';
-    document.body.appendChild(eDL);
-  });
+  // Entity datalist — combined only. The per-type datalists (audit M22)
+  // were dead code: created but never populated or referenced anywhere;
+  // only allEntityDatalist is used by the relation editors.
   var allDL = document.createElement('datalist');
   allDL.id = 'allEntityDatalist';
   document.body.appendChild(allDL);
