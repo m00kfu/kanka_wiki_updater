@@ -764,6 +764,72 @@ class TestSwitchTabCancelEdit:
         assert 'selectedIndex = null' in js
 
 
+class TestUnsavedEditGuard:
+    """Frontend source assertions for unsaved-edit protection (UI audit H3):
+    every exit path confirms before discarding, the apply paths abort when
+    auto-save fails, live editor text survives background re-renders, and
+    closing/reloading the tab warns while edits are unsaved."""
+
+    def _get_js(self, app_with_queue, name):
+        """Fetch a frontend module's source through the Flask static route."""
+        resp = app_with_queue.get('/static/js/' + name)
+        assert resp.status_code == 200, f'missing frontend module: {name}'
+        return resp.data.decode()
+
+    def test_guard_helpers_defined(self, app_with_queue):
+        """actions.js owns the pure guard helpers + the dirty auto-save wrapper."""
+        js = self._get_js(app_with_queue, 'actions.js')
+        assert 'export function hasUnsavedEdits()' in js
+        assert 'export function confirmDiscardEdits(message)' in js
+        assert 'async function autoSaveEditsIfDirty()' in js
+        assert 'return await saveEdit();' in js  # wrapper propagates the save status
+
+    def test_navigation_exits_gated(self, app_with_queue):
+        """selectProposal + reviewNewProposals guard with the default wording;
+        regenerateProposal confirms with regenerate-specific text (audit H3)."""
+        js = self._get_js(app_with_queue, 'actions.js')
+        assert js.count('if (!confirmDiscardEdits()) return;') == 2
+        assert "confirmDiscardEdits('Regenerating will discard your unsaved edits. Continue?')" in js
+        # The silent-discard auto-save call is gone from all three apply paths.
+        assert 'if (state.editingField) await saveEdit();' not in js
+
+    def test_apply_paths_abort_when_auto_save_fails(self, app_with_queue):
+        """approveAll / approveSynopsisOnly / rejectCurrent abort instead of
+        applying stale text when the edit POST could not complete."""
+        js = self._get_js(app_with_queue, 'actions.js')
+        assert js.count('await autoSaveEditsIfDirty()') == 3
+        assert 'Could not save your edits' in js
+
+    def test_tab_switch_and_edit_buttons_gated(self, app_with_queue):
+        """switchTab guards before mutating; Escape and the Cancel button share
+        the same confirm-discard decision."""
+        js = self._get_js(app_with_queue, 'main.js')
+        assert js.count('if (!confirmDiscardEdits()) return;') == 1  # switchTab
+        assert js.count('if (confirmDiscardEdits()) cancelEdit();') == 2  # Escape + cancel button
+        assert 'function cancelEditGuarded()' in js
+
+    def test_editor_preserved_across_background_rerenders(self, app_with_queue):
+        """renderContent keeps the live textarea value when re-rendering the
+        same proposal; the editingKey identity lives in state.js."""
+        js = self._get_js(app_with_queue, 'review.js')
+        assert 'existingEditor && state.editingKey === editingKey' in js
+        st = self._get_js(app_with_queue, 'state.js')
+        assert 'editingKey: null' in st
+
+    def test_start_edit_tracks_identity(self, app_with_queue):
+        """startEdit records the 'journal::entity' key; cancelEdit clears it."""
+        js = self._get_js(app_with_queue, 'actions.js')
+        assert 'state.editingKey = ep ?' in js
+        assert 'state.editingKey = null;' in js
+
+    def test_beforeunload_leave_guard(self, app_with_queue):
+        """Closing/reloading the tab warns while unsaved edits are pending."""
+        js = self._get_js(app_with_queue, 'main.js')
+        assert "window.addEventListener('beforeunload'" in js
+        assert 'hasUnsavedEdits()' in js
+        assert "e.returnValue = ''" in js
+
+
 class TestSidebarScrollPreservation:
     """renderSidebar() must preserve the sidebar list scroll position across
     re-renders (the list element is rebuilt on every render, so scrollTop

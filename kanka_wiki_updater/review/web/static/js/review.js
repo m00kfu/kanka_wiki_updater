@@ -281,9 +281,17 @@ export function renderContent() {
   var diffContainer = makeEl('div', 'diff-container');
   if (state.editingField === 'synopsis') {
     var currentText = p.proposal_type === 'new_entity' ? p.draft_entry : p.proposed_entry;
+    // H3: preserve the live editor value when this re-render is for the SAME
+    // proposal (e.g. background SSE proposal_pushed → loadProposals). The key
+    // check prevents carrying text across a selection change; the old editor
+    // is still in the DOM until the final replaceChildren below.
+    var editingKey = (p.source_journal || 'Uncategorized') + '::' + p.entity_name;
+    var existingEditor = document.getElementById('synopsisEditor');
     var textarea = makeEl('textarea', 'synopsis-editor');
     textarea.id = 'synopsisEditor';
-    textarea.value = stripHtml(currentText || '');
+    textarea.value = existingEditor && state.editingKey === editingKey
+      ? existingEditor.value
+      : stripHtml(currentText || '');
     diffContainer.appendChild(textarea);
   } else if (p.proposal_type === 'new_entity') {
     var hasDraft = !!(p.draft_entry && p.draft_entry.trim());

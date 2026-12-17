@@ -10,6 +10,9 @@ import { renderSidebar, saveTreeState } from './tree.js';
 import { hideLoading, showLoading, showToast } from './ui.js';
 
 export async function selectProposal(i) {
+  // H3: navigation exits confirm before discarding — before ANY mutation
+  // (this function writes state.selectedIndex / tree state early).
+  if (!confirmDiscardEdits()) return;
   // Resolve sync-placeholder proposals by fetching full data from server
   if (proposals[i] && proposals[i]._sync_placeholder) {
     // Placeholders have no proposal_id, so identity is the object reference:
@@ -101,7 +104,11 @@ export async function approveAll() {
   // re-fire while a slow Kanka apply is running (shared with batch approve).
   if (!beginApply()) return;
   try {
-    if (state.editingField) await saveEdit();
+    // H3: auto-save dirty edits first; abort instead of applying a stale synopsis.
+    if (!(await autoSaveEditsIfDirty())) {
+      showToast('Could not save your edits — action aborted.', 'error');
+      return; // finally releases the apply lock
+    }
     var oldIndex = state.selectedIndex;
     showLoading('Approving proposal...', 'This may take a moment while changes are synced to Kanka.');
     await apiCall('/api/proposals/' + pid + '/status', 'POST', { status: 'approved_all' })
@@ -290,7 +297,11 @@ export async function approveSynopsisOnly() {
   // re-fires while a slow Kanka apply is running (shared with batch approve).
   if (!beginApply()) return;
   try {
-    if (state.editingField) await saveEdit();
+    // H3: auto-save dirty edits first; abort instead of applying a stale synopsis.
+    if (!(await autoSaveEditsIfDirty())) {
+      showToast('Could not save your edits — action aborted.', 'error');
+      return; // finally releases the apply lock
+    }
     var oldIndex = state.selectedIndex;
     showLoading('Syncing synopsis to Kanka...', 'Updating the wiki entry.');
     await apiCall('/api/proposals/' + pid + '/status', 'POST', { status: 'approved_synopsis_only' })
@@ -348,7 +359,11 @@ export async function rejectCurrent() {
   if (!beginApply()) return;
   try {
     var oldIndex = state.selectedIndex;
-    if (state.editingField) await saveEdit();
+    // H3: auto-save dirty edits first; abort instead of rejecting stale text.
+    if (!(await autoSaveEditsIfDirty())) {
+      showToast('Could not save your edits — action aborted.', 'error');
+      return; // finally releases the apply lock
+    }
     await apiCall('/api/proposals/' + pid + '/status', 'POST', { status: 'rejected' })
       .then(async function (data) {
         hideLoading();
@@ -402,8 +417,37 @@ function _advance(fromIndex) {
 
 // ── Editor ────────────────────────────────────────────────
 
+// Unsaved-edit guard (UI audit H3): the decision helpers are pure — a
+// declined confirm leaves the caller's state untouched, so callers must
+// place them BEFORE any mutation.
+
+export function hasUnsavedEdits() {
+  if (!state.editingField) return false;
+  var editor = document.getElementById('synopsisEditor');
+  if (!editor) return false;
+  return editor.value !== state.editingOriginal;
+}
+
+// Returns true when the caller may proceed (not editing, clean, or user
+// confirmed). False = user chose to stay — caller MUST abort its exit action.
+export function confirmDiscardEdits(message) {
+  if (!hasUnsavedEdits()) return true;
+  return confirm(message || 'Discard unsaved changes?');
+}
+
+// Apply-path auto-save: only POSTs when the editor is actually dirty; false
+// when the save could not complete (caller aborts instead of applying stale).
+async function autoSaveEditsIfDirty() {
+  if (!state.editingField || !hasUnsavedEdits()) return true;
+  return await saveEdit();
+}
+
 export function startEdit(field) {
   state.editingField = field;
+  // Stable identity for renderContent's editor-preservation check (H3):
+  // same 'journal::entity' format as the tree's selected_id.
+  var ep = state.selectedIndex !== null ? proposals[state.selectedIndex] : null;
+  state.editingKey = ep ? (ep.source_journal || 'Uncategorized') + '::' + ep.entity_name : null;
   renderContent();
   var editor = document.getElementById('synopsisEditor');
   if (editor) {
@@ -414,10 +458,11 @@ export function startEdit(field) {
 }
 
 export async function saveEdit() {
-  if (state.selectedIndex === null || !state.editingField) return;
+  if (state.selectedIndex === null || !state.editingField) return false;
   var pid = currentProposalId();
-  if (!pid) return; // no server ID to save against (e.g. sync placeholder)
+  if (!pid) return false; // no server ID to save against (e.g. sync placeholder)
   var editor = document.getElementById('synopsisEditor');
+  if (!editor) return false;
   var text = editor.value;
   var fieldKey =
     state.editingField === 'synopsis' ? (proposals[state.selectedIndex].proposal_type === 'new_entity' ? 'draft_entry' : 'proposed_entry') : null;
@@ -436,12 +481,16 @@ export async function saveEdit() {
         saveTreeState(); // persist state alongside edited proposal
       }
       showToast('Changes saved', 'success');
+      return true;
     }
+    return false; // apiCall failed (it toasts) or the server returned no proposal
   }
+  return false;
 }
 
 export function cancelEdit() {
   state.editingField = null;
+  state.editingKey = null;
   renderContent();
 }
 
@@ -565,6 +614,10 @@ export async function regenerateProposal() {
     showToast('No proposal selected.', 'error');
     return;
   }
+  // H3: regenerating overwrites the pane with fresh LLM output — unsaved
+  // edits are discarded, so confirm first (before beginApply/showLoading).
+  if (!confirmDiscardEdits('Regenerating will discard your unsaved edits. Continue?')) return;
+  if (state.editingField) cancelEdit();
 
   // In-flight guard: LLM regeneration takes seconds–minutes; the keyboard
   // re-fires g while it runs (shared with the other apply paths).
@@ -598,6 +651,7 @@ export async function regenerateProposal() {
 }
 
 export function reviewNewProposals() {
+  if (!confirmDiscardEdits()) return; // H3: confirm before discarding unsaved edits
   stopElapsedTimer();
   state.currentTab = 'new';
   state.selectedIndex = null;

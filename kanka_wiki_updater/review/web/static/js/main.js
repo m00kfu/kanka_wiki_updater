@@ -7,8 +7,10 @@ import {
   approveSynopsisOnly,
   batchApproveJournal,
   cancelEdit,
+  confirmDiscardEdits,
   deleteRelation,
   addRelation,
+  hasUnsavedEdits,
   regenerateProposal,
   rejectCurrent,
   reviewNewProposals,
@@ -38,6 +40,7 @@ import { hideShortcuts, showToast, toggleShortcuts } from './ui.js';
 
 export function switchTab(tab) {
   if (tab === state.currentTab) return;
+  if (!confirmDiscardEdits()) return; // H3: confirm before discarding unsaved edits
   if (state.editingField) cancelEdit();
   // Save current tab's selection before switching
   saveTreeState();
@@ -292,9 +295,13 @@ document.addEventListener('click', function (e) {
 // Static action-bar / edit-banner buttons: wired once at startup (no inline
 // onclick in index.html).
 function wireStaticHandlers() {
+  // H3: the Cancel button must confirm discards like Escape does.
+  function cancelEditGuarded() {
+    if (confirmDiscardEdits()) cancelEdit();
+  }
   var wiring = [
     ['saveEditBtn', saveEdit],
-    ['cancelEditBtn', cancelEdit],
+    ['cancelEditBtn', cancelEditGuarded],
     ['approveBtn', approveAll],
     ['approveSynopsisBtn', approveSynopsisOnly],
     ['regenerateBtn', regenerateProposal],
@@ -372,11 +379,16 @@ document.addEventListener('click', function (e) {
 document.addEventListener('keydown', function (e) {
   if (e.key === 'Escape') hideShortcuts();
   if (e.key !== 'Escape' || !state.editingField) return;
-  var editor = document.getElementById('synopsisEditor');
-  if (!editor) return;
-  var hasChanges = editor.value !== state.editingOriginal;
-  if (hasChanges && !confirm('Discard unsaved changes?')) return;
-  cancelEdit();
+  if (confirmDiscardEdits()) cancelEdit();
+});
+
+// ── Unsaved-edit leave guard (H3) ────────────────────────
+
+// Warn before closing/reloading the tab while unsaved edits are pending.
+window.addEventListener('beforeunload', function (e) {
+  if (!hasUnsavedEdits()) return;
+  e.preventDefault();
+  e.returnValue = ''; // standard cross-browser leave prompt
 });
 
 // ── Init ──────────────────────────────────────────────────

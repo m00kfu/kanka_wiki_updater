@@ -22,6 +22,7 @@ export const state = {
   treeState: { per_tab: {} }, // per-tab expand + last selection (stable ID)
   editingField: null, // 'synopsis' or 'name' for new entities
   editingOriginal: '', // original text when entering edit mode (for escape-to-cancel)
+  editingKey: null, // 'journal::entity' identity of the edited proposal — renderContent uses it to preserve live editor text across background re-renders (H3)
   diffViewMode: 'unified', // or 'side-by-side'
   currentSyncJob: null, // {job_id, status}
   syncEventSource: null, // EventSource reference for proper cleanup
