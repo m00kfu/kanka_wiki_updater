@@ -40,9 +40,9 @@
         <kbd title="Reject">r</kbd>
         <kbd title="Quit (close tab)">q</kbd>
       </span>
-      <button class="shortcut-toggle" id="shortcutToggle" title="Show all keyboard shortcuts">⌨ Shortcuts ▾</button>
+      <button class="shortcut-toggle" id="shortcutToggle" title="Show all keyboard shortcuts" aria-haspopup="true" aria-controls="shortcutsDropdown" aria-expanded="false">⌨ Shortcuts ▾</button>
     </div>
-    <div class="shortcuts-dropdown" id="shortcutsDropdown">
+    <div class="shortcuts-dropdown" id="shortcutsDropdown" role="group" aria-label="Keyboard shortcuts">
       <div class="shortcut-group">
         <span class="shortcut-label">Navigation</span>
         <kbd>n</kbd> next &nbsp; <kbd>p</kbd> prev
@@ -58,7 +58,11 @@
     </div>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <div class="loading-overlay" id="loadingOverlay">
+  <!-- M23: persistent SR-only live region for coarse sync announcements
+       (phase hints + completion banner). The container is never removed —
+       screen readers only announce changes inside an existing region. -->
+  <div id="srStatus" class="visually-hidden" role="status" aria-live="polite"></div>
+  <div class="loading-overlay" id="loadingOverlay" role="status">
     <div class="loading-spinner"></div>
     <div class="loading-text" id="loadingText">Loading...</div>
     <div class="loading-detail" id="loadingDetail"></div>

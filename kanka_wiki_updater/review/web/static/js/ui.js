@@ -3,6 +3,28 @@
 import { state } from './state.js';
 import { makeEl } from './util.js';
 
+// ── Screen-reader live region (M23) ────────────────────────
+
+// Persistent SR-only region (#srStatus in index.html): screen readers only
+// announce changes inside a region that already exists, so the container is
+// never removed/re-inserted. Clear-first re-announces identical messages;
+// the set is deferred to the next task tick so the two mutations are distinct
+// events (a same-tick clear+set can be coalesced or diffed away by some
+// screen readers). Rapid re-entries coalesce onto the latest message.
+var _announceTimer = null;
+
+export function announce(message) {
+  var region = document.getElementById('srStatus');
+  if (!region) return;
+  region.textContent = '';
+  if (_announceTimer) clearTimeout(_announceTimer);
+  var text = message == null ? '' : String(message);
+  _announceTimer = setTimeout(function () {
+    _announceTimer = null;
+    region.textContent = text;
+  }, 100);
+}
+
 // ── Toast notifications ───────────────────────────────────
 
 // Shared timer handle: a second showToast() call within the 7 s window must
@@ -55,7 +77,9 @@ export function showLoading(message, detail, pollStatus) {
           if (job.output_lines_count > 0) {
             statusText += ' — ' + job.output_lines_count + ' lines';
           }
-          if (detailEl) detailEl.textContent = statusText;
+          // Guard: setting an unchanged string still fires a mutation event
+          // inside the role="status" overlay → redundant SR announcements.
+          if (detailEl && detailEl.textContent !== statusText) detailEl.textContent = statusText;
         } else {
           clearInterval(_loadingRefreshInterval);
           _loadingRefreshInterval = null;
@@ -91,11 +115,17 @@ export function updateLoading(message, detail) {
 export function toggleShortcuts() {
   var dd = document.getElementById('shortcutsDropdown');
   dd.classList.toggle('visible');
+  // M23: mirror the open state on the toggle button for AT. The dropdown
+  // holds no focusable content, so focus stays on the toggle (no trap).
+  var btn = document.getElementById('shortcutToggle');
+  if (btn) btn.setAttribute('aria-expanded', dd.classList.contains('visible') ? 'true' : 'false');
 }
 
 export function hideShortcuts() {
   var dd = document.getElementById('shortcutsDropdown');
   if (dd) dd.classList.remove('visible');
+  var btn = document.getElementById('shortcutToggle');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
 }
 
 // ── Completion summary banner ─────────────────────────────
@@ -109,8 +139,9 @@ export function showCompletionSummary(total, done, skipped, errors, proposals) {
   if (skipped > 0) parts.push(skipped + ' skipped');
   if (errors > 0) parts.push(errors + ' error' + (errors === 1 ? '' : 's'));
 
+  var summaryText = 'Sync complete \u2014 ' + parts.join(', ');
   var banner = makeEl('div', 'sync-summary-banner');
-  banner.appendChild(makeEl('span', 'sync-summary-text', '\u2713 Sync complete \u2014 ' + parts.join(', ')));
+  banner.appendChild(makeEl('span', 'sync-summary-text', '\u2713 ' + summaryText));
   var reviewBtn = makeEl('button', 'btn btn-primary', 'Review New Proposals \u2192');
   reviewBtn.dataset.action = 'review-new';
   reviewBtn.style.cssText = 'margin-left:12px;';
@@ -122,6 +153,7 @@ export function showCompletionSummary(total, done, skipped, errors, proposals) {
   } else {
     content.insertBefore(banner, content.firstChild);
   }
+  announce(summaryText); // M23: coarse completion announcement (audit decision 3)
 }
 
 // ── Background sync indicator (header bar when pipeline runs) ──

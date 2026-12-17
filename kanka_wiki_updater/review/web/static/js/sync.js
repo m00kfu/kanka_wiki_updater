@@ -3,7 +3,7 @@
 // toggles, elapsed timer.
 import { apiCall } from './api.js';
 import { renderContent } from './review.js';
-import { hideLoading, showLoading, showToast, updateSyncIndicator } from './ui.js';
+import { announce, hideLoading, showLoading, showToast, updateSyncIndicator } from './ui.js';
 import { appendTextWithBreaks, makeEl, syncPhaseText } from './util.js';
 import { hooks, state } from './state.js';
 import { connectRevertStream, connectRetryStream, connectSyncStream, resetRevertUi } from './sync-stream.js';
@@ -30,17 +30,26 @@ function buildEntityCard(ent, journalName) {
   appendTextWithBreaks(card, ent.name);
 
   if (ent.error_message) {
-    var indicator = makeEl('span', 'error-indicator', '\u26a0');
+    // M23: native buttons with accessible labels — the indicator's label and
+    // aria-expanded mirror state.expandedErrors[key] (the source of truth
+    // that survives re-renders); toggleErrorDetail keeps them in sync.
+    var isExpanded = Boolean(state.expandedErrors[key]);
+    var indicator = makeEl('button', 'error-indicator', '\u26a0');
+    indicator.type = 'button';
     indicator.dataset.action = 'toggle-error';
     indicator.dataset.key = key;
+    indicator.setAttribute('aria-label', isExpanded ? 'Hide error details' : 'Show error details');
+    indicator.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
     card.appendChild(indicator);
     var detail = makeEl('div', 'error-detail');
-    detail.style.display = state.expandedErrors[key] ? 'block' : 'none';
+    detail.style.display = isExpanded ? 'block' : 'none';
     appendTextWithBreaks(detail, ent.error_message);
     detail.appendChild(document.createTextNode(' '));
-    var closeBtn = makeEl('span', 'error-close', '\u2717');
+    var closeBtn = makeEl('button', 'error-close', '\u2717');
+    closeBtn.type = 'button';
     closeBtn.dataset.action = 'close-error';
     closeBtn.dataset.key = key;
+    closeBtn.setAttribute('aria-label', 'Close error details');
     closeBtn.style.cssText = 'cursor:pointer;margin-left:8px;color:var(--text-dim);';
     detail.appendChild(closeBtn);
     card.appendChild(detail);
@@ -308,7 +317,10 @@ export function updateSyncEntityCard(journalName, entityName) {
 // No-op once entity cards have replaced the hint.
 export function updateSyncPhaseHint() {
   var hint = document.querySelector('.sync-empty-hint');
-  if (hint) hint.textContent = syncPhaseText(state.syncPhase);
+  if (!hint) return; // hint gone (entity cards rendered) — no announcement
+  var text = syncPhaseText(state.syncPhase);
+  hint.textContent = text;
+  announce(text); // M23: coarse phase-level announcement (audit decision 3)
 }
 
 // ── Applied changes / journal revert ───────────────────────
@@ -554,6 +566,9 @@ export function toggleErrorDetail(indicator) {
   detail.style.display = nowOpen ? 'block' : 'none';
   if (nowOpen) state.expandedErrors[key] = true;
   else delete state.expandedErrors[key];
+  // M23: keep the button's accessible state in sync with the expanded state.
+  indicator.setAttribute('aria-expanded', nowOpen ? 'true' : 'false');
+  indicator.setAttribute('aria-label', nowOpen ? 'Hide error details' : 'Show error details');
 }
 
 export function closeErrorDetail(key) {
@@ -565,6 +580,14 @@ export function closeErrorDetail(key) {
     if (cards[i].dataset.key === key) {
       var detail = cards[i].querySelector('.error-detail');
       if (detail) detail.style.display = 'none';
+      // M23: the close button disappears with the detail — return focus to
+      // the card's indicator button so keyboard users don't lose it to body.
+      var indicator = cards[i].querySelector('.error-indicator');
+      if (indicator) {
+        indicator.setAttribute('aria-expanded', 'false');
+        indicator.setAttribute('aria-label', 'Show error details');
+        indicator.focus();
+      }
       break;
     }
   }

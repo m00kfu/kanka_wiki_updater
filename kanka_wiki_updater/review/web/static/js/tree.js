@@ -104,6 +104,8 @@ export function renderSidebar() {
 
   var tabBar = makeEl('div', 'tab-bar');
   tabBar.id = 'tabBar';
+  tabBar.setAttribute('role', 'tablist');
+  tabBar.setAttribute('aria-label', 'Views');
   var tabs = [
     ['new', 'New'],
     ['reviewed', 'Reviewed'],
@@ -113,8 +115,37 @@ export function renderSidebar() {
     var tabBtn = makeEl('button', 'tab-btn ' + (state.currentTab === tabs[t][0] ? 'active' : 'inactive'), tabs[t][1]);
     tabBtn.dataset.tab = tabs[t][0];
     tabBtn.dataset.action = 'switch-tab';
+    tabBtn.id = 'tab-' + tabs[t][0];
+    tabBtn.setAttribute('role', 'tab');
+    tabBtn.setAttribute('aria-selected', state.currentTab === tabs[t][0] ? 'true' : 'false');
+    tabBtn.setAttribute('aria-controls', 'content'); // APG tabs pattern: the tab declares the panel it controls
+    tabBtn.type = 'button'; // consistent with the other M23 buttons; no <form> ancestor today, but stay safe
     tabBar.appendChild(tabBtn);
   }
+  // M23: arrow-key focus movement across the tab buttons (manual activation —
+  // Enter/Space activates natively; stray arrows must not trip switchTab's
+  // unsaved-edit confirm). The listener lives on the freshly built bar: it is
+  // discarded together with the element on the next render, so no re-wiring
+  // and no leak.
+  tabBar.addEventListener('keydown', function (e) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+    var btns = tabBar.querySelectorAll('.tab-btn');
+    var idx = -1;
+    for (var i = 0; i < btns.length; i++) {
+      if (btns[i] === document.activeElement) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx === -1) return;
+    e.preventDefault();
+    var next;
+    if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = btns.length - 1;
+    else if (e.key === 'ArrowRight') next = (idx + 1) % btns.length;
+    else next = (idx - 1 + btns.length) % btns.length;
+    btns[next].focus();
+  });
 
   var list = makeEl('div', 'sidebar-list');
 
@@ -160,22 +191,35 @@ export function renderSidebar() {
 
     var group = makeEl('div', 'tree-journal-group' + (isExpanded ? '' : ' collapsed'));
 
-    var header = makeEl('div', 'tree-journal-header');
+    // M23: the header is a native <button> (keyboard toggle target) inside a
+    // flex row wrapper; the batch-approve button is a SIBLING of the header —
+    // nested buttons are invalid HTML/ARIA. The toggle glyph comes solely from
+    // the CSS ::before rule (.tree-journal-header .group-toggle::before); the
+    // span carries no text (a second mechanism here double-rendered the glyph)
+    // and is aria-hidden — aria-expanded conveys the state to AT instead.
+    var row = makeEl('div', 'tree-journal-row');
+    var header = makeEl('button', 'tree-journal-header');
+    header.type = 'button';
     header.dataset.action = 'toggle-journal';
     header.dataset.journal = jName;
-    header.appendChild(makeEl('span', 'group-toggle', isExpanded ? '\u25bc' : '\u25b6'));
+    header.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
+    var toggleGlyph = makeEl('span', 'group-toggle');
+    toggleGlyph.setAttribute('aria-hidden', 'true');
+    header.appendChild(toggleGlyph);
     var nameSpan = makeEl('span', 'group-name');
     appendTextWithBreaks(nameSpan, jName);
     header.appendChild(nameSpan);
+    header.appendChild(makeEl('span', 'group-count', '(' + childIndices.length + ')'));
+    row.appendChild(header);
     if (state.currentTab === 'new' && pendingCount > 0) {
       var batchBtn = makeEl('button', 'btn btn-batch-approve', '\u2713 Approve all (' + pendingCount + ')');
       batchBtn.dataset.action = 'batch-approve';
       batchBtn.dataset.journal = jName;
       batchBtn.title = 'Approve all pending proposals for this journal';
-      header.appendChild(batchBtn);
+      batchBtn.type = 'button';
+      row.appendChild(batchBtn);
     }
-    header.appendChild(makeEl('span', 'group-count', '(' + childIndices.length + ')'));
-    group.appendChild(header);
+    group.appendChild(row);
 
     // Child proposals — only rendered when expanded
     if (isExpanded) {
@@ -193,6 +237,10 @@ export function renderSidebar() {
         );
         li.dataset.action = 'select-proposal';
         li.dataset.index = String(cIdx);
+        // M23: tab stop + Enter/Space activation (the delegated keydown in
+        // main.js synthesizes the click). aria-current marks the selection.
+        li.tabIndex = 0;
+        if (cIdx === state.selectedIndex) li.setAttribute('aria-current', 'true');
 
         var nameDiv = makeEl('div', 'name');
         nameDiv.appendChild(makeEl('span', 'badge ' + (isNew ? 'badge-new' : 'badge-upd'), isNew ? 'NEW' : 'UPD'));
@@ -234,8 +282,94 @@ export function renderSidebar() {
   var restoreScrollTop = lastRenderedTab === state.currentTab && prevList ? prevList.scrollTop : 0;
   lastRenderedTab = state.currentTab;
 
+  // M23: keyboard focus does not survive replaceChildren — capture the
+  // focused tab button / journal header / batch-approve button / proposal
+  // item and re-focus its rebuilt twin (same data-tab / data-journal /
+  // data-index). Linear scan on
+  // dataset: journal names may contain quotes, so no CSS-selector
+  // construction (cf. closeErrorDetail). If the target is gone (e.g. the
+  // group collapsed away), focus falls back to body naturally.
+  var prevActive = document.activeElement;
+  var refocusKind = null;
+  var refocusTab = null;
+  var refocusJournal = null;
+  var refocusIndex = null;
+  if (prevActive && sidebar.contains(prevActive)) {
+    if (prevActive.classList.contains('tab-btn')) {
+      // Enter-activating a tab re-renders the bar: keep focus on the twin so
+      // arrow-key roving continues to work after a switch.
+      refocusKind = 'tab';
+      refocusTab = prevActive.dataset.tab;
+    } else if (prevActive.classList.contains('tree-journal-header')) {
+      refocusKind = 'journal';
+      refocusJournal = prevActive.dataset.journal;
+    } else if (prevActive.classList.contains('btn-batch-approve')) {
+      // Enter on "Approve all" re-renders too — restore the twin button, or
+      // fall back to the journal header when nothing is left to approve.
+      refocusKind = 'batch';
+      refocusJournal = prevActive.dataset.journal;
+    } else if (prevActive.classList.contains('proposal-item')) {
+      refocusKind = 'proposal';
+      refocusIndex = prevActive.dataset.index;
+    }
+  }
+
   sidebar.replaceChildren(tabBar, list);
   list.scrollTop = restoreScrollTop;
+
+  if (refocusKind === 'tab') {
+    var tabBtns = tabBar.querySelectorAll('.tab-btn');
+    for (var ti = 0; ti < tabBtns.length; ti++) {
+      if (tabBtns[ti].dataset.tab === refocusTab) {
+        tabBtns[ti].focus();
+        break;
+      }
+    }
+  } else if (refocusKind === 'journal') {
+    var headers = list.querySelectorAll('.tree-journal-header');
+    for (var hi = 0; hi < headers.length; hi++) {
+      if (headers[hi].dataset.journal === refocusJournal) {
+        headers[hi].focus();
+        break;
+      }
+    }
+  } else if (refocusKind === 'batch') {
+    var batchTwin = null;
+    var batchBtns = list.querySelectorAll('.btn-batch-approve');
+    for (var bi = 0; bi < batchBtns.length; bi++) {
+      if (batchBtns[bi].dataset.journal === refocusJournal) {
+        batchTwin = batchBtns[bi];
+        break;
+      }
+    }
+    if (!batchTwin) {
+      // Button gone (nothing left to approve) — fall back to the journal header.
+      var hdrs = list.querySelectorAll('.tree-journal-header');
+      for (var hj = 0; hj < hdrs.length; hj++) {
+        if (hdrs[hj].dataset.journal === refocusJournal) {
+          batchTwin = hdrs[hj];
+          break;
+        }
+      }
+    }
+    if (batchTwin) batchTwin.focus();
+  } else if (refocusKind === 'proposal') {
+    var items = list.querySelectorAll('.proposal-item');
+    for (var ii = 0; ii < items.length; ii++) {
+      if (items[ii].dataset.index === refocusIndex) {
+        items[ii].focus();
+        break;
+      }
+    }
+  }
+
+  // M23: #content is the tab panel for the current view (renderSidebar runs
+  // on every tab change, so the labelledby stays in sync).
+  var contentEl = document.getElementById('content');
+  if (contentEl) {
+    contentEl.setAttribute('role', 'tabpanel');
+    contentEl.setAttribute('aria-labelledby', 'tab-' + state.currentTab);
+  }
 
   // M19: subsequent paints skip the entrance animation (see _firstSidebarPaint).
   _firstSidebarPaint = true;

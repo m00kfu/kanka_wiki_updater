@@ -295,6 +295,25 @@ document.addEventListener('click', function (e) {
   }
 });
 
+// ── Delegated Enter/Space activation (M23) ─────────────────
+//
+// Mirrors the click dispatcher above: one document-level listener feeds the
+// same data-action handlers, so keyboard-only users can operate focusable
+// non-buttons (proposal <li> items — journal headers, draft lines and error
+// controls are native <button>s and activate natively). el.click() reuses the
+// click dispatcher — zero duplicated action logic.
+
+document.addEventListener('keydown', function (e) {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  if (e.repeat) return; // key-repeat must not queue duplicate activations (cf. M12 hardening in the shortcut handler)
+  var el = e.target.closest && e.target.closest('[data-action]');
+  if (!el) return;
+  var tag = e.target.tagName; // native controls already activate on Enter/Space
+  if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'A') return;
+  e.preventDefault(); // Space would scroll the page
+  el.click(); // reuses the click dispatcher — no duplicated action logic
+});
+
 // Static action-bar / edit-banner buttons: wired once at startup (no inline
 // onclick in index.html).
 function wireStaticHandlers() {

@@ -438,6 +438,13 @@ textarea.synopsis-editor:focus {
   color: var(--text);
 }
 .btn:hover { opacity: 0.85; transform: translateY(-1px); }
+/* M23: keyboard focus ring + press feedback + disabled state. :disabled is
+   placed after :hover so it wins on equal specificity; the later
+   .btn-regen-entity:disabled rule still overrides it (same specificity,
+   later in the file). */
+.btn:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.btn:active { transform: translateY(0); }
+.btn:disabled { opacity: 0.5; cursor: default; transform: none; }
 .btn-secondary {
   color: var(--text-dim);
   border-style: dashed;
@@ -937,3 +944,71 @@ ul.journal-children .proposal-item.active {
   vertical-align: -1px;
 }
 .btn-regen-entity:disabled { opacity: 0.65; cursor: default; transform: none; }
+
+/* ── M23 accessibility pass ─────────────────────────────── */
+
+/* SR-only utility (standard clip pattern) — e.g. the #srStatus live region */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Journal header row: the header button flexes to fill; the batch-approve
+   sibling sits at the row's right end, clear of the count text */
+.tree-journal-row {
+  display: flex;
+  align-items: center;
+}
+/* flex-shrink:0 — the button keeps its size; the header (min-width:0 below)
+   absorbs the squeeze so the journal name ellipsizes instead */
+.tree-journal-row .btn-batch-approve { margin-left: 8px; flex-shrink: 0; }
+
+/* Header button chrome reset — keeps the .tree-journal-header layout rules
+   above (flex/gap/padding/color/transition/hover) */
+.tree-journal-header {
+  background: none;
+  border: none;
+  font-family: inherit;
+  text-align: left;
+  flex: 1;
+  /* M23: as a flex item the header's min-width:auto content floor would
+     push the batch-approve sibling out of the row on long journal names;
+     min-width:0 lets it shrink and .group-name ellipsize instead */
+  min-width: 0;
+}
+
+/* Draft-line button reset (font/padding come from .diff-line + inline style) */
+button.diff-line {
+  background: none;
+  border: none;
+  color: inherit;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* Error indicator/close are native buttons now — strip UA chrome */
+.error-indicator,
+.error-close {
+  background: none;
+  border: none;
+  font-family: inherit;
+}
+
+/* Row/inline focusables — inset outline so it isn't clipped by overflow */
+.tab-btn:focus-visible,
+.tree-journal-header:focus-visible,
+.proposal-item:focus-visible,
+.error-indicator:focus-visible,
+.error-close:focus-visible,
+button.diff-line:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: -2px;
+}

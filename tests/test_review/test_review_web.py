@@ -1,5 +1,6 @@
 """Tests for review_web.py — Flask app factory, API routes, data handling."""
 
+import re
 from unittest import mock as umock
 
 
@@ -1032,6 +1033,175 @@ class TestSidebarScrollPreservation:
         js = self._get_js(app_with_queue)
         assert 'lastRenderedTab' in js
         assert 'lastRenderedTab === state.currentTab' in js
+
+
+class TestAccessibility:
+    """M23 full accessibility pass — source-level assertions for the ARIA /
+    keyboard markup added across the frontend modules and index.html.
+
+    Mirrors the existing source-assertion pattern (TestNewlineEscaping): the
+    rendered DOM is built by the modules themselves, so asserting on module
+    source verifies the markup contract without a JS runtime.
+    """
+
+    def _get_html(self, app_with_queue):
+        resp = app_with_queue.get('/')
+        assert resp.status_code == 200
+        return resp.data.decode()
+
+    def _get_js(self, app_with_queue, name):
+        resp = app_with_queue.get('/static/js/' + name)
+        assert resp.status_code == 200, f'missing frontend module: {name}'
+        return resp.data.decode()
+
+    # ── index.html ────────────────────────────────────────
+
+    def test_shortcut_toggle_aria_trio(self, app_with_queue):
+        """#shortcutToggle exposes haspopup/controls/expanded state."""
+        html = self._get_html(app_with_queue)
+        tag = re.search(r'<button[^>]*id="shortcutToggle"[^>]*>', html)
+        assert tag, '#shortcutToggle button not found'
+        attrs = tag.group(0)
+        assert 'aria-haspopup="true"' in attrs
+        assert 'aria-controls="shortcutsDropdown"' in attrs
+        assert 'aria-expanded="false"' in attrs
+
+    def test_shortcuts_dropdown_group_role_and_label(self, app_with_queue):
+        """The dropdown is a labelled group (aria-label needs a role to surface)."""
+        html = self._get_html(app_with_queue)
+        tag = re.search(r'<div[^>]*id="shortcutsDropdown"[^>]*>', html)
+        assert tag, '#shortcutsDropdown not found'
+        attrs = tag.group(0)
+        assert 'role="group"' in attrs
+        assert 'aria-label="Keyboard shortcuts"' in attrs
+
+    def test_loading_overlay_status_role(self, app_with_queue):
+        """The overlay is a status region — announced only while visible."""
+        html = self._get_html(app_with_queue)
+        tag = re.search(r'<div[^>]*id="loadingOverlay"[^>]*>', html)
+        assert tag, '#loadingOverlay not found'
+        assert 'role="status"' in tag.group(0)
+
+    def test_sr_status_live_region(self, app_with_queue):
+        """Persistent SR-only region for coarse sync announcements."""
+        html = self._get_html(app_with_queue)
+        assert 'id="srStatus"' in html
+        assert 'class="visually-hidden"' in html
+        assert 'role="status"' in html
+        assert 'aria-live="polite"' in html
+
+    # ── tree.js ───────────────────────────────────────────
+
+    def test_tree_header_is_native_button_with_expanded(self, app_with_queue):
+        """Journal header is a <button> in a row wrapper; batch-approve is a sibling."""
+        js = self._get_js(app_with_queue, 'tree.js')
+        assert "makeEl('button', 'tree-journal-header')" in js
+        assert "makeEl('div', 'tree-journal-row')" in js
+        assert "header.setAttribute('aria-expanded', isExpanded ? 'true' : 'false')" in js
+        assert 'row.appendChild(batchBtn)' in js  # no nested buttons
+        assert "toggleGlyph.setAttribute('aria-hidden', 'true')" in js
+
+    def test_tree_proposal_items_are_tab_stops(self, app_with_queue):
+        """Proposal <li>s are focusable and mark the selection with aria-current."""
+        js = self._get_js(app_with_queue, 'tree.js')
+        assert 'li.tabIndex = 0' in js
+        assert "li.setAttribute('aria-current', 'true')" in js
+
+    def test_tree_focus_restoration_around_rebuild(self, app_with_queue):
+        """Focus target is captured before replaceChildren and re-focused after."""
+        js = self._get_js(app_with_queue, 'tree.js')
+        assert 'var prevActive = document.activeElement' in js
+        assert 'refocusKind' in js
+        assert js.index('var prevActive = document.activeElement') < js.index('sidebar.replaceChildren(tabBar, list)')
+        assert 'headers[hi].focus()' in js
+        assert 'items[ii].focus()' in js
+
+    def test_tree_tablist_semantics_and_arrow_navigation(self, app_with_queue):
+        """Tab bar is a tablist; arrows move focus between tabs (manual activation)."""
+        js = self._get_js(app_with_queue, 'tree.js')
+        assert "tabBar.setAttribute('role', 'tablist')" in js
+        assert "tabBar.setAttribute('aria-label', 'Views')" in js
+        assert "tabBtn.setAttribute('role', 'tab')" in js
+        assert 'aria-selected' in js
+        assert "'ArrowLeft'" in js and "'ArrowRight'" in js
+        assert "contentEl.setAttribute('role', 'tabpanel')" in js
+        assert "contentEl.setAttribute('aria-labelledby', 'tab-' + state.currentTab)" in js
+
+    # ── main.js ───────────────────────────────────────────
+
+    def test_delegated_enter_space_dispatch(self, app_with_queue):
+        """Enter/Space on focusable non-buttons synthesizes a click."""
+        js = self._get_js(app_with_queue, 'main.js')
+        assert "if (e.key !== 'Enter' && e.key !== ' ') return;" in js
+        assert 'el.click()' in js
+        # Native controls must be skipped (they activate on their own).
+        assert "tag === 'BUTTON'" in js
+
+    # ── ui.js ─────────────────────────────────────────────
+
+    def test_announce_export_and_clear_first(self, app_with_queue):
+        """announce() writes into the persistent #srStatus region, clear-first."""
+        js = self._get_js(app_with_queue, 'ui.js')
+        assert 'export function announce(message)' in js
+        assert "document.getElementById('srStatus')" in js
+        assert "region.textContent = '';" in js
+
+    def test_shortcuts_toggle_reflects_expanded_state(self, app_with_queue):
+        """toggleShortcuts/hideShortcuts keep aria-expanded in sync."""
+        js = self._get_js(app_with_queue, 'ui.js')
+        assert "btn.setAttribute('aria-expanded', dd.classList.contains('visible') ? 'true' : 'false')" in js
+        assert "btn.setAttribute('aria-expanded', 'false')" in js
+
+    def test_completion_summary_announced(self, app_with_queue):
+        """The completion banner line is announced via the live region."""
+        js = self._get_js(app_with_queue, 'ui.js')
+        assert 'announce(summaryText)' in js
+
+    # ── sync.js ───────────────────────────────────────────
+
+    def test_error_indicator_is_labeled_button(self, app_with_queue):
+        """Error ⚠/✗ controls are native buttons with accessible labels."""
+        js = self._get_js(app_with_queue, 'sync.js')
+        assert "makeEl('button', 'error-indicator'" in js
+        assert "makeEl('button', 'error-close'" in js
+        assert "indicator.setAttribute('aria-label', isExpanded ? 'Hide error details' : 'Show error details')" in js
+        assert "closeBtn.setAttribute('aria-label', 'Close error details')" in js
+
+    def test_toggle_error_detail_syncs_attributes(self, app_with_queue):
+        """toggleErrorDetail flips aria-expanded/aria-label after toggling."""
+        js = self._get_js(app_with_queue, 'sync.js')
+        assert "indicator.setAttribute('aria-expanded', nowOpen ? 'true' : 'false')" in js
+
+    def test_close_error_returns_focus_to_indicator(self, app_with_queue):
+        """Closing the detail re-focuses the indicator (close button vanishes)."""
+        js = self._get_js(app_with_queue, 'sync.js')
+        assert 'indicator.focus()' in js
+
+    def test_phase_hint_announced(self, app_with_queue):
+        """updateSyncPhaseHint announces the phase text it writes."""
+        js = self._get_js(app_with_queue, 'sync.js')
+        assert 'announce(text)' in js
+        assert 'import { announce,' in js
+
+    # ── review.js ─────────────────────────────────────────
+
+    def test_draft_line_is_button_with_describedby(self, app_with_queue):
+        """Draft line is a native button; the hint is referenced via aria-describedby."""
+        js = self._get_js(app_with_queue, 'review.js')
+        assert "makeEl('button', 'diff-line')" in js
+        assert "clickHint.id = 'draftEditHint'" in js
+        assert "draftLine.setAttribute('aria-describedby', 'draftEditHint')" in js
+
+    def test_relation_and_synopsis_inputs_labeled(self, app_with_queue):
+        """Placeholder-only inputs carry aria-labels."""
+        js = self._get_js(app_with_queue, 'review.js')
+        assert "typeInput.setAttribute('aria-label', 'Relation type for ' + displayOwner)" in js
+        assert "targetInput.setAttribute('aria-label', 'Target entity for ' + displayOwner)" in js
+        assert "newTarget.setAttribute('aria-label', 'Target entity name')" in js
+        assert "newAction.setAttribute('aria-label', 'Relation action')" in js
+        assert "newRelation.setAttribute('aria-label', 'Relation type')" in js
+        assert "newAttitude.setAttribute('aria-label', 'Attitude')" in js
+        assert "textarea.setAttribute('aria-label', 'Synopsis text')" in js
 
 
 # Frontend ES modules (audit item 17 C2): app.js was split into domain
@@ -2983,7 +3153,10 @@ class TestSyncPanelIncrementalUpdates:
         st = self._get_js(app_with_queue, 'state.js')
         assert 'expandedErrors: {}' in st
         js = self._get_js(app_with_queue, 'sync.js')
-        assert "detail.style.display = state.expandedErrors[key] ? 'block' : 'none';" in js
+        # M23: the indicator/close became buttons; the initial display still
+        # reads state.expandedErrors (now via the isExpanded local).
+        assert 'var isExpanded = Boolean(state.expandedErrors[key]);' in js
+        assert "detail.style.display = isExpanded ? 'block' : 'none';" in js
         assert 'if (nowOpen) state.expandedErrors[key] = true;' in js
         assert 'else delete state.expandedErrors[key];' in js
         # Toggle resolves the detail via the closest card; close iterates by key.

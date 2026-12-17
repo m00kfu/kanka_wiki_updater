@@ -295,13 +295,18 @@ export function renderContent() {
     var existingEditor = document.getElementById('synopsisEditor');
     var textarea = makeEl('textarea', 'synopsis-editor');
     textarea.id = 'synopsisEditor';
+    textarea.setAttribute('aria-label', 'Synopsis text'); // M23: placeholder-only input needs a label
     textarea.value = existingEditor && state.editingKey === editingKey
       ? existingEditor.value
       : stripHtml(currentText || '');
     diffContainer.appendChild(textarea);
   } else if (p.proposal_type === 'new_entity') {
     var hasDraft = !!(p.draft_entry && p.draft_entry.trim());
-    var draftLine = makeEl('div', 'diff-line');
+    // M23: native button — keyboard-operable edit target. The visible hint
+    // stays in the DOM and is referenced via aria-describedby so screen
+    // readers announce the draft text plus the edit affordance.
+    var draftLine = makeEl('button', 'diff-line');
+    draftLine.type = 'button';
     draftLine.style.cssText = 'cursor:pointer;padding:16px;min-height:60px;';
     draftLine.dataset.action = 'edit';
     draftLine.dataset.field = 'synopsis';
@@ -314,8 +319,10 @@ export function renderContent() {
       diffContainer.appendChild(genBtn);
     }
     var clickHint = makeEl('div', '', 'Click to edit');
+    clickHint.id = 'draftEditHint';
     clickHint.style.cssText = 'padding:4px 14px;font-size:11px;color:var(--text-dim)';
     diffContainer.appendChild(clickHint);
+    draftLine.setAttribute('aria-describedby', 'draftEditHint');
   } else if (state.diffViewMode === 'side-by-side') {
     diffContainer.appendChild(renderSideBySideDiff(p.previous_entry, p.proposed_entry));
   } else {
@@ -353,6 +360,7 @@ export function renderContent() {
       typeInput.dataset.index = String(rcIdx);
       typeInput.setAttribute('value', rc.relation || '');
       typeInput.setAttribute('list', 'relationTypeDatalist');
+      typeInput.setAttribute('aria-label', 'Relation type for ' + displayOwner); // M23
       targetSpan.appendChild(typeInput);
       if (rc._type_status === 'new_suggested') {
         var newBadge = makeEl('span', 'badge-new-type', 'NEW');
@@ -365,6 +373,7 @@ export function renderContent() {
       targetInput.dataset.index = String(rcIdx);
       targetInput.setAttribute('value', rc.target_name || '');
       targetInput.setAttribute('list', 'allEntityDatalist');
+      targetInput.setAttribute('aria-label', 'Target entity for ' + displayOwner); // M23
       targetSpan.appendChild(targetInput);
       relHeader.appendChild(targetSpan);
 
@@ -399,11 +408,13 @@ export function renderContent() {
     var newTarget = makeEl('input');
     newTarget.type = 'text';
     newTarget.id = 'newRelTarget';
+    newTarget.setAttribute('aria-label', 'Target entity name'); // M23
     newTarget.setAttribute('list', 'allEntityDatalist');
     newTarget.placeholder = 'Target name (select or type)';
     addForm.appendChild(newTarget);
     var newAction = makeEl('select');
     newAction.id = 'newRelAction';
+    newAction.setAttribute('aria-label', 'Relation action'); // M23
     var optCreate = makeEl('option', '', 'create');
     optCreate.value = 'create';
     var optUpdate = makeEl('option', '', 'update');
@@ -414,12 +425,14 @@ export function renderContent() {
     var newRelation = makeEl('input');
     newRelation.type = 'text';
     newRelation.id = 'newRelRelation';
+    newRelation.setAttribute('aria-label', 'Relation type'); // M23
     newRelation.setAttribute('list', 'relationTypeDatalist');
     newRelation.placeholder = 'Relation (e.g. ally)';
     addForm.appendChild(newRelation);
     var newAttitude = makeEl('input');
     newAttitude.type = 'text';
     newAttitude.id = 'newRelAttitude';
+    newAttitude.setAttribute('aria-label', 'Attitude'); // M23
     newAttitude.placeholder = 'Attitude';
     addForm.appendChild(newAttitude);
     var addBtn = makeEl('button');
