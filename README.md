@@ -36,11 +36,11 @@ anything is published back to the wiki.
 2. **Get your campaign ID**: visible in the campaign's URL,
    `kanka.io/w/<campaign_id>/...`.
 3. **In LM Studio**: load a model and start the local server
-   (Developer tab → Start Server). Note the port (default `1234`) and the
-   model identifier shown in LM Studio's server log — that's your
-   `LMSTUDIO_MODEL`.
-4. Copy `.env.example` to `.env` and fill in `KANKA_TOKEN`,
-   `KANKA_CAMPAIGN_ID`, and `LMSTUDIO_MODEL`.
+   (Developer tab → Start Server). The default port is `1234`, which is also
+   the default `LLM_BASE_URL`; leave `LLM_MODEL` empty to auto-detect the
+   loaded model from the server.
+4. Copy `.env.example` to `.env` and fill in `KANKA_TOKEN` and
+   `KANKA_CAMPAIGN_ID`.
 5. `pip install -r requirements.txt`
 
 ## Running
@@ -101,9 +101,11 @@ proposals as "Synopsis Only" (syncs just the synopsis without relation changes).
   fuzzy fallback in `core/mentions.py` catches plain-text name mentions but is
   intentionally conservative; tune `threshold` there if it's over- or
   under-matching.
-- **LLM provider**: defaults to LM Studio (local OpenAI-compatible server).
-  Set `LMSTUDIO_MODEL` for LM Studio, set `LLM_PROVIDER=strata` plus `STRATA_BASE_URL` (the `/v1` URL
-  Strata prints on startup) for a local Strata server, set `LLM_PROVIDER=gemini` plus
+- **LLM provider**: defaults to `local` — any local OpenAI-compatible server
+  (LM Studio, Strata, llama.cpp, ...). Set `LLM_BASE_URL` to the server's `/v1`
+  URL (default `http://localhost:1234/v1`), leave `LLM_MODEL` empty to
+  auto-detect the loaded model, and set `LLM_API_KEY` only if the server was
+  started with a key. Set `LLM_PROVIDER=gemini` plus
   `GEMINI_API_KEY` + `GEMINI_MODEL` in `.env` to use Google Gemini, or set
   `LLM_PROVIDER=opencode` plus `OPENCODE_API_KEY` (+ optional `OPENCODE_MODEL`) for OpenCode Zen.
   Provider logic lives in `llm/providers.py`. If you see JSON parsing failures, try a model that's

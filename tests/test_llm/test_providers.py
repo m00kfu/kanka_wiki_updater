@@ -11,8 +11,7 @@ from kanka_wiki_updater.llm.providers import (
     _log_usage,
     chat_json,
     gemini_chat,
-    lmstudio_chat,
-    strata_chat,
+    local_chat,
 )
 
 
@@ -271,37 +270,6 @@ class TestGeminiChat:
         assert 'finish_reason=length' in err
 
 
-class TestLmStudioChat:
-    """Tests for the LM Studio provider (unchanged behavior)."""
-
-    @patch('kanka_wiki_updater.llm.providers.requests.post')
-    def test_lmstudio_chat_success(self, mock_post):
-        """Successful LM Studio response returns parsed JSON."""
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            'choices': [
-                {
-                    'message': {'content': '{"updated_entry": "Test"}'},
-                    'finish_reason': 'stop',
-                }
-            ],
-        }
-        mock_post.return_value = mock_response
-
-        result = lmstudio_chat('system prompt', 'user prompt')
-        assert result == {'updated_entry': 'Test'}
-
-    @patch('kanka_wiki_updater.llm.providers.requests.post')
-    def test_lmstudio_chat_connection_error(self, mock_post):
-        """Connection failure raises a helpful LLMError (parity with strata)."""
-        import requests as requests_lib
-
-        mock_post.side_effect = requests_lib.exceptions.ConnectionError('connection refused')
-
-        with pytest.raises(LLMError, match='Could not connect to LM Studio'):
-            lmstudio_chat('system', 'user')
-
-
 class TestThinkingLevel:
     """LLM_THINKING_LEVEL maps to the OpenAI `reasoning_effort` request param."""
 
@@ -311,9 +279,13 @@ class TestThinkingLevel:
         import kanka_wiki_updater.core.config as config_mod
 
         self._orig = config_mod.LLM_THINKING_LEVEL
+        self._orig_model = config_mod.LLM_MODEL
         config_mod.LLM_THINKING_LEVEL = ''
+        # An explicit model keeps local_chat from hitting GET /v1/models.
+        config_mod.LLM_MODEL = 'test-model'
         yield
         config_mod.LLM_THINKING_LEVEL = self._orig
+        config_mod.LLM_MODEL = self._orig_model
 
     @staticmethod
     def _chat_response():
@@ -337,7 +309,7 @@ class TestThinkingLevel:
         config_mod.LLM_THINKING_LEVEL = level
         mock_post.return_value = self._chat_response()
 
-        lmstudio_chat('system', 'user')
+        local_chat('system', 'user')
         sent = mock_post.call_args.kwargs['json']
         assert sent['reasoning_effort'] == level
 
@@ -349,7 +321,7 @@ class TestThinkingLevel:
         config_mod.LLM_THINKING_LEVEL = 'off'
         mock_post.return_value = self._chat_response()
 
-        lmstudio_chat('system', 'user')
+        local_chat('system', 'user')
         sent = mock_post.call_args.kwargs['json']
         assert 'reasoning_effort' not in sent
 
@@ -358,7 +330,7 @@ class TestThinkingLevel:
         """Unset keeps requests byte-identical to pre-setting behaviour."""
         mock_post.return_value = self._chat_response()
 
-        lmstudio_chat('system', 'user')
+        local_chat('system', 'user')
         sent = mock_post.call_args.kwargs['json']
         assert 'reasoning_effort' not in sent
 
@@ -370,7 +342,7 @@ class TestThinkingLevel:
         config_mod.LLM_THINKING_LEVEL = 'medium'
         mock_post.return_value = self._chat_response()
 
-        lmstudio_chat('system', 'user')
+        local_chat('system', 'user')
         assert 'thinking=medium' in capsys.readouterr().err
 
     @patch('kanka_wiki_updater.llm.providers.requests.post')
@@ -378,7 +350,7 @@ class TestThinkingLevel:
         """Unset level logs as thinking=off."""
         mock_post.return_value = self._chat_response()
 
-        lmstudio_chat('system', 'user')
+        local_chat('system', 'user')
         assert 'thinking=off' in capsys.readouterr().err
 
     @patch('kanka_wiki_updater.llm.providers.requests.post')
@@ -410,28 +382,31 @@ class TestThinkingLevel:
         assert 'reasoning_effort' not in payload
 
 
-class TestStrataChat:
-    """Tests for the Strata provider (local OpenAI-compatible server)."""
+class TestLocalChat:
+    """Tests for the local OpenAI-compatible server provider (LM Studio, Strata, ...)."""
 
     @pytest.fixture(autouse=True)
-    def restore_strata_config(self):
+    def restore_local_config(self):
         import kanka_wiki_updater.core.config as config_mod
         import kanka_wiki_updater.llm.providers as llm_mod
 
-        self._orig_base = config_mod.STRATA_BASE_URL
-        self._orig_model = config_mod.STRATA_MODEL
-        self._orig_key = config_mod.STRATA_API_KEY
+        self._orig_base = config_mod.LLM_BASE_URL
+        self._orig_model = config_mod.LLM_MODEL
+        self._orig_key = config_mod.LLM_API_KEY
         self._orig_provider = config_mod.LLM_PROVIDER
-        # Isolate from the developer's .env: tests start keyless unless a test
-        # opts in (the fixture restores the real value on teardown).
-        config_mod.STRATA_API_KEY = ''
-        llm_mod._strata_model_cache.clear()
+        # Isolate from the developer's .env: tests start keyless with a fixed
+        # test base URL unless a test opts in (the fixture restores the real
+        # values on teardown).
+        config_mod.LLM_BASE_URL = 'http://test-local-server:1234/v1'
+        config_mod.LLM_MODEL = ''
+        config_mod.LLM_API_KEY = ''
+        llm_mod._local_model_cache.clear()
         yield
-        config_mod.STRATA_BASE_URL = self._orig_base
-        config_mod.STRATA_MODEL = self._orig_model
-        config_mod.STRATA_API_KEY = self._orig_key
+        config_mod.LLM_BASE_URL = self._orig_base
+        config_mod.LLM_MODEL = self._orig_model
+        config_mod.LLM_API_KEY = self._orig_key
         config_mod.LLM_PROVIDER = self._orig_provider
-        llm_mod._strata_model_cache.clear()
+        llm_mod._local_model_cache.clear()
 
     @staticmethod
     def _chat_response(content='{"updated_entry": "Test"}', finish_reason='stop'):
@@ -447,14 +422,14 @@ class TestStrataChat:
         return mock_response
 
     @patch('kanka_wiki_updater.llm.providers.requests.post')
-    def test_strata_chat_success_with_explicit_model(self, mock_post):
-        """Successful Strata response returns parsed JSON; no auth header when keyless."""
+    def test_local_chat_success_with_explicit_model(self, mock_post):
+        """Successful response returns parsed JSON; no auth header when keyless."""
         import kanka_wiki_updater.core.config as config_mod
 
-        config_mod.STRATA_MODEL = 'my-local-model'
+        config_mod.LLM_MODEL = 'my-local-model'
         mock_post.return_value = self._chat_response()
 
-        result = strata_chat('system prompt', 'user prompt')
+        result = local_chat('system prompt', 'user prompt')
         assert result == {'updated_entry': 'Test'}
 
         headers = mock_post.call_args.kwargs.get('headers') or {}
@@ -465,11 +440,11 @@ class TestStrataChat:
 
     @patch('kanka_wiki_updater.llm.providers.requests.get')
     @patch('kanka_wiki_updater.llm.providers.requests.post')
-    def test_strata_chat_autodetects_loaded_model(self, mock_post, mock_get):
-        """Without STRATA_MODEL, the loaded model is discovered via GET /v1/models."""
+    def test_local_chat_autodetects_loaded_model(self, mock_post, mock_get):
+        """Without LLM_MODEL, the loaded model is discovered via GET /v1/models."""
         import kanka_wiki_updater.core.config as config_mod
 
-        config_mod.STRATA_MODEL = ''
+        config_mod.LLM_MODEL = ''
         mock_get_response = MagicMock()
         mock_get_response.json.return_value = {
             'data': [
@@ -480,26 +455,26 @@ class TestStrataChat:
         mock_get.return_value = mock_get_response
         mock_post.return_value = self._chat_response(content='{"updated_entry": "Auto"}')
 
-        result = strata_chat('system', 'user')
+        result = local_chat('system', 'user')
         assert result == {'updated_entry': 'Auto'}
         assert mock_post.call_args.kwargs['json']['model'] == 'qwen-loaded-model'
 
         # Discovery is cached: a second call does not hit GET /v1/models again.
-        strata_chat('system', 'user')
+        local_chat('system', 'user')
         assert mock_get.call_count == 1
 
     @patch('kanka_wiki_updater.llm.providers.requests.get')
-    def test_strata_chat_autodetect_unreachable_server(self, mock_get):
+    def test_local_chat_autodetect_unreachable_server(self, mock_get):
         """Discovery failure raises a helpful LLMError."""
         import requests as requests_lib
 
         import kanka_wiki_updater.core.config as config_mod
 
-        config_mod.STRATA_MODEL = ''
+        config_mod.LLM_MODEL = ''
         mock_get.side_effect = requests_lib.exceptions.ConnectionError('connection refused')
 
-        with pytest.raises(LLMError, match='Could not reach the Strata server'):
-            strata_chat('system', 'user')
+        with pytest.raises(LLMError, match='Could not reach the local OpenAI-compatible server'):
+            local_chat('system', 'user')
 
     @staticmethod
     def _http_error_response(status_code):
@@ -514,86 +489,86 @@ class TestStrataChat:
         return mock_response
 
     @patch('kanka_wiki_updater.llm.providers.requests.get')
-    def test_strata_chat_autodetect_401_points_at_api_key(self, mock_get):
+    def test_local_chat_autodetect_401_points_at_api_key(self, mock_get):
         """A 401 during discovery is an auth problem, not a reachability one."""
         import kanka_wiki_updater.core.config as config_mod
 
-        config_mod.STRATA_MODEL = ''
+        config_mod.LLM_MODEL = ''
         mock_get.return_value = self._http_error_response(401)
 
-        with pytest.raises(LLMError, match='STRATA_API_KEY'):
-            strata_chat('system', 'user')
+        with pytest.raises(LLMError, match='LLM_API_KEY'):
+            local_chat('system', 'user')
 
     @patch('kanka_wiki_updater.llm.providers.requests.get')
-    def test_strata_chat_autodetect_500_reports_status(self, mock_get):
+    def test_local_chat_autodetect_500_reports_status(self, mock_get):
         """Other HTTP errors report the status code, not 'could not reach'."""
         import kanka_wiki_updater.core.config as config_mod
 
-        config_mod.STRATA_MODEL = ''
+        config_mod.LLM_MODEL = ''
         mock_get.return_value = self._http_error_response(500)
 
         with pytest.raises(LLMError, match='HTTP 500'):
-            strata_chat('system', 'user')
+            local_chat('system', 'user')
 
     @patch('kanka_wiki_updater.llm.providers.requests.get')
-    def test_strata_chat_autodetect_no_models(self, mock_get):
+    def test_local_chat_autodetect_no_models(self, mock_get):
         """Empty model list raises a helpful LLMError."""
         import kanka_wiki_updater.core.config as config_mod
 
-        config_mod.STRATA_MODEL = ''
+        config_mod.LLM_MODEL = ''
         mock_get_response = MagicMock()
         mock_get_response.json.return_value = {'data': []}
         mock_get.return_value = mock_get_response
 
         with pytest.raises(LLMError, match='returned no models'):
-            strata_chat('system', 'user')
+            local_chat('system', 'user')
 
     @patch('kanka_wiki_updater.llm.providers.requests.post')
-    def test_strata_chat_sends_bearer_auth_when_key_set(self, mock_post):
-        """STRATA_API_KEY is sent as a Bearer token."""
+    def test_local_chat_sends_bearer_auth_when_key_set(self, mock_post):
+        """LLM_API_KEY is sent as a Bearer token."""
         import kanka_wiki_updater.core.config as config_mod
 
-        config_mod.STRATA_MODEL = 'my-local-model'
-        config_mod.STRATA_API_KEY = 'secret-key'
+        config_mod.LLM_MODEL = 'my-local-model'
+        config_mod.LLM_API_KEY = 'secret-key'
         mock_post.return_value = self._chat_response(content='{"updated_entry": "Auth"}')
 
-        result = strata_chat('system', 'user')
+        result = local_chat('system', 'user')
         assert result == {'updated_entry': 'Auth'}
         headers = mock_post.call_args.kwargs.get('headers') or {}
         assert headers.get('Authorization') == 'Bearer secret-key'
 
     @patch('kanka_wiki_updater.llm.providers.requests.post')
-    def test_strata_chat_401_error(self, mock_post):
-        """A 401 response explains how to configure STRATA_API_KEY."""
+    def test_local_chat_401_error(self, mock_post):
+        """A 401 response explains how to configure LLM_API_KEY."""
         import kanka_wiki_updater.core.config as config_mod
 
-        config_mod.STRATA_MODEL = 'my-local-model'
+        config_mod.LLM_MODEL = 'my-local-model'
         mock_response = MagicMock()
         mock_response.status_code = 401
         mock_post.return_value = mock_response
 
-        with pytest.raises(LLMError, match='STRATA_API_KEY'):
-            strata_chat('system', 'user')
+        with pytest.raises(LLMError, match='LLM_API_KEY'):
+            local_chat('system', 'user')
 
     @patch('kanka_wiki_updater.llm.providers.requests.post')
-    def test_strata_chat_connection_error(self, mock_post):
+    def test_local_chat_connection_error(self, mock_post):
         """Connection failure raises a helpful LLMError."""
         import requests as requests_lib
 
         import kanka_wiki_updater.core.config as config_mod
 
-        config_mod.STRATA_MODEL = 'my-local-model'
+        config_mod.LLM_MODEL = 'my-local-model'
         mock_post.side_effect = requests_lib.exceptions.ConnectionError('connection refused')
 
-        with pytest.raises(LLMError, match='Could not connect to the Strata server'):
-            strata_chat('system', 'user')
+        with pytest.raises(LLMError, match='Could not connect to the local OpenAI-compatible server'):
+            local_chat('system', 'user')
 
     @patch('kanka_wiki_updater.llm.providers.requests.post')
-    def test_strata_chat_reasoning_model_empty_content(self, mock_post):
+    def test_local_chat_reasoning_model_empty_content(self, mock_post):
         """Reasoning-only output with finish_reason=stop raises a helpful error."""
         import kanka_wiki_updater.core.config as config_mod
 
-        config_mod.STRATA_MODEL = 'my-local-model'
+        config_mod.LLM_MODEL = 'my-local-model'
         mock_response = MagicMock()
         mock_response.json.return_value = {
             'choices': [
@@ -606,20 +581,20 @@ class TestStrataChat:
         mock_post.return_value = mock_response
 
         with pytest.raises(LLMError, match='reasoning text but no final answer'):
-            strata_chat('system', 'user')
+            local_chat('system', 'user')
 
     @patch('kanka_wiki_updater.llm.providers.requests.post')
-    def test_dispatcher_routes_to_strata(self, mock_post):
-        """chat_json dispatches to strata_chat when LLM_PROVIDER=strata."""
+    def test_dispatcher_routes_to_local(self, mock_post):
+        """chat_json dispatches to local_chat when LLM_PROVIDER=local."""
         import kanka_wiki_updater.core.config as config_mod
 
-        config_mod.LLM_PROVIDER = 'strata'
-        config_mod.STRATA_MODEL = 'my-local-model'
-        mock_post.return_value = self._chat_response(content='{"updated_entry": "Strata"}')
+        config_mod.LLM_PROVIDER = 'local'
+        config_mod.LLM_MODEL = 'my-local-model'
+        mock_post.return_value = self._chat_response(content='{"updated_entry": "Local"}')
 
         result = chat_json('system', 'user')
-        assert result == {'updated_entry': 'Strata'}
-        assert mock_post.call_args.args[0] == f'{config_mod.STRATA_BASE_URL}/chat/completions'
+        assert result == {'updated_entry': 'Local'}
+        assert mock_post.call_args.args[0] == f'{config_mod.LLM_BASE_URL}/chat/completions'
 
 
 class TestChatJsonDispatcher:
@@ -629,16 +604,20 @@ class TestChatJsonDispatcher:
     def restore_provider(self):
         import kanka_wiki_updater.core.config as config_mod
 
-        self._original = config_mod.LLM_PROVIDER
+        self._original_provider = config_mod.LLM_PROVIDER
+        self._original_model = config_mod.LLM_MODEL
+        # An explicit model keeps local_chat from hitting GET /v1/models.
+        config_mod.LLM_MODEL = 'test-model'
         yield
-        config_mod.LLM_PROVIDER = self._original
+        config_mod.LLM_PROVIDER = self._original_provider
+        config_mod.LLM_MODEL = self._original_model
 
     @patch('kanka_wiki_updater.llm.providers.requests.post')
-    def test_dispatcher_routes_to_lmstudio_by_default(self, mock_post):
-        """Default provider is LM Studio."""
+    def test_dispatcher_routes_to_local_by_default(self, mock_post):
+        """Default provider is the local OpenAI-compatible server."""
         import kanka_wiki_updater.core.config as config_mod
 
-        config_mod.LLM_PROVIDER = 'lmstudio'
+        config_mod.LLM_PROVIDER = 'local'
 
         mock_response = MagicMock()
         mock_response.json.return_value = {
@@ -685,7 +664,7 @@ class TestChatJsonDispatcher:
         """chat_json resolves the default temperature from config.LLM_TEMPERATURE."""
         import kanka_wiki_updater.core.config as config_mod
 
-        config_mod.LLM_PROVIDER = 'lmstudio'
+        config_mod.LLM_PROVIDER = 'local'
         mock_response = MagicMock()
         mock_response.json.return_value = {
             'choices': [
@@ -721,22 +700,22 @@ class TestConfigValidation:
             load_config(env)
         assert 'GEMINI_API_KEY' in str(exc_info.value)
 
-    def test_lmstudio_without_api_key_ok(self):
-        """LM Studio provider works without GEMINI_API_KEY."""
+    def test_local_provider_ok_without_api_keys(self):
+        """The local provider works without GEMINI_API_KEY/OPENCODE_API_KEY."""
         from kanka_wiki_updater.core.config import load_config
 
-        env = {**self._BASE, 'LLM_PROVIDER': 'lmstudio'}
+        env = {**self._BASE, 'LLM_PROVIDER': 'local'}
         cfg = load_config(env)
-        assert cfg.llm_provider == 'lmstudio'
+        assert cfg.llm_provider == 'local'
 
 
 class TestLogUsage:
     """Token-usage logging: must be informative and never break a call."""
 
     def test_openai_usage_format(self, capsys):
-        _log_usage('strata', 'm1', {'prompt_tokens': 10, 'completion_tokens': 20, 'total_tokens': 30}, 'stop')
+        _log_usage('local', 'm1', {'prompt_tokens': 10, 'completion_tokens': 20, 'total_tokens': 30}, 'stop')
         err = capsys.readouterr().err
-        assert '[llm] provider=strata model=m1' in err
+        assert '[llm] provider=local model=m1' in err
         assert 'prompt_tokens=10' in err
         assert 'completion_tokens=20' in err
         assert 'total_tokens=30' in err
@@ -750,7 +729,7 @@ class TestLogUsage:
         assert 'finish_reason=STOP' in err
 
     def test_missing_usage_does_not_raise(self, capsys):
-        _log_usage('lmstudio', 'm', None, None)
+        _log_usage('local', 'm', None, None)
         err = capsys.readouterr().err
         assert 'prompt_tokens=?' in err
         assert 'completion_tokens=?' in err

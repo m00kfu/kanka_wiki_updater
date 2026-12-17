@@ -74,7 +74,7 @@ class TestActiveMaxTokens:
         assert config.active_max_tokens() == 8192
 
     def test_non_gemini_uses_llm_max_tokens(self, monkeypatch):
-        monkeypatch.setattr(config, 'LLM_PROVIDER', 'lmstudio')
+        monkeypatch.setattr(config, 'LLM_PROVIDER', 'local')
         monkeypatch.setattr(config, 'GEMINI_MAX_TOKENS', 8192)
         monkeypatch.setattr(config, 'LLM_MAX_TOKENS', 4096)
         assert config.active_max_tokens() == 4096

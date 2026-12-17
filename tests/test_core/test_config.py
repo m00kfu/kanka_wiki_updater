@@ -27,8 +27,13 @@ class TestDefaults:
     def test_kanka_base_url_defaults(self):
         assert load_config(_env()).kanka_base_url == 'https://api.kanka.io/1.0/'
 
-    def test_lmstudio_base_url_defaults(self):
-        assert load_config(_env()).lmstudio_base_url == 'http://localhost:1234/v1'
+    def test_llm_base_url_defaults(self):
+        assert load_config(_env()).llm_base_url == 'http://localhost:1234/v1'
+
+    def test_llm_model_and_api_key_default_empty(self):
+        cfg = load_config(_env())
+        assert cfg.llm_model == ''
+        assert cfg.llm_api_key == ''
 
     def test_kanka_request_interval_defaults(self):
         assert load_config(_env()).kanka_request_interval == 2.1
@@ -104,8 +109,15 @@ class TestProviderValidation:
             load_config(_env(LLM_PROVIDER='opencode', OPENCODE_API_KEY=''))
         assert 'OPENCODE_API_KEY' in str(exc_info.value)
 
-    def test_lmstudio_ok_without_keys(self):
-        assert load_config(_env()).llm_provider == 'lmstudio'
+    def test_local_ok_without_keys(self):
+        assert load_config(_env()).llm_provider == 'local'
+
+    @pytest.mark.parametrize('legacy', ['lmstudio', 'strata'])
+    def test_legacy_provider_ids_raise_merge_hint(self, legacy):
+        with pytest.raises(ValueError) as exc_info:
+            load_config(_env(LLM_PROVIDER=legacy))
+        assert 'merged into' in str(exc_info.value)
+        assert 'local' in str(exc_info.value)
 
 
 class TestBatchLimit:
@@ -190,6 +202,15 @@ class TestDataDir:
 class TestCustomEnv:
     def test_custom_kanka_base_url(self):
         assert load_config(_env(KANKA_BASE_URL='http://localhost:8080')).kanka_base_url == 'http://localhost:8080'
+
+    def test_custom_llm_base_url(self):
+        cfg = load_config(_env(LLM_BASE_URL='http://localhost:8080/v1'))
+        assert cfg.llm_base_url == 'http://localhost:8080/v1'
+
+    def test_custom_llm_model_and_api_key(self):
+        cfg = load_config(_env(LLM_MODEL='my-model', LLM_API_KEY='secret'))
+        assert cfg.llm_model == 'my-model'
+        assert cfg.llm_api_key == 'secret'
 
     def test_custom_kanka_request_interval(self):
         cfg = load_config(_env(KANKA_REQUEST_INTERVAL='0.5'))

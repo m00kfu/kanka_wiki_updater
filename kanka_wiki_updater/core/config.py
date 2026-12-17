@@ -41,17 +41,13 @@ class Config:
     # spacing. 1 == pure fixed pacing (no bursting).
     kanka_burst_tokens: int = 10
 
-    # LM Studio's local server is OpenAI-compatible. Default port is 1234.
-    lmstudio_base_url: str = 'http://localhost:1234/v1'
-    lmstudio_model: str = 'local-model'
-
-    # Strata local server settings. Strata also exposes an OpenAI-compatible
-    # API. Only used when llm_provider == "strata".
-    strata_base_url: str = 'http://localhost:8080/v1'
+    # Local OpenAI-compatible server settings (LM Studio, Strata, llama.cpp,
+    # etc.). Only used when llm_provider == "local".
+    llm_base_url: str = 'http://localhost:1234/v1'
     # Empty string = auto-detect the loaded model from the server's GET /v1/models.
-    strata_model: str = ''
-    # Only needed when the Strata server was started with an API key.
-    strata_api_key: str = ''
+    llm_model: str = ''
+    # Only needed when the server was started with an API key.
+    llm_api_key: str = ''
 
     # Comma-separated journal types to ingest (e.g. "Session,One Shot,Draft").
     # Empty list = ingest ALL journal types without filtering.
@@ -65,16 +61,16 @@ class Config:
     # numbers (observed max x1.5-2) to size this setting.
     llm_max_tokens: int = 4096
 
-    # Default sampling temperature for the OpenAI-compatible providers (LM
-    # Studio, Strata, OpenCode Zen); Gemini uses gemini_temperature instead.
+    # Default sampling temperature for the OpenAI-compatible providers (the
+    # local server, OpenCode Zen); Gemini uses gemini_temperature instead.
     llm_temperature: float = 0.2
 
     # Thinking/reasoning effort for the LLM: one of "off", "minimal", "low",
     # "medium", "high" (case-insensitive). Empty string = unset, in which case
     # no thinking parameter is sent at all and the provider default applies.
-    # LM Studio / Strata / OpenCode Zen map this to the OpenAI-standard
-    # `reasoning_effort` request param; Gemini is exempt (keeps its own
-    # GEMINI_* settings, like temperature and max_tokens).
+    # The local OpenAI-compatible server and OpenCode Zen map this to the
+    # OpenAI-standard `reasoning_effort` request param; Gemini is exempt (keeps
+    # its own GEMINI_* settings, like temperature and max_tokens).
     llm_thinking_level: str = ''
 
     # How long to wait for one LLM response before giving up on it, in
@@ -84,9 +80,9 @@ class Config:
     # timeout errors consistently rather than occasionally.
     llm_timeout_seconds: int = 600
 
-    # Which LLM provider to use: "lmstudio" or "strata" (local OpenAI-compatible
-    # servers), "gemini" (Google API), or "opencode" (OpenCode Zen).
-    llm_provider: str = 'lmstudio'
+    # Which LLM provider to use: "local" (a local OpenAI-compatible server such
+    # as LM Studio or Strata), "gemini" (Google API), or "opencode" (OpenCode Zen).
+    llm_provider: str = 'local'
 
     # Gemini-specific settings. Only required when llm_provider == "gemini".
     gemini_api_key: str = ''
@@ -171,20 +167,31 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     raw_type = (env.get('SESSION_JOURNAL_TYPES') or env.get('SESSION_JOURNAL_TYPE') or '').strip()
     session_journal_types = [t.strip() for t in raw_type.split(',') if t.strip()]
 
-    llm_provider = env.get('LLM_PROVIDER', 'lmstudio')
+    llm_provider = env.get('LLM_PROVIDER', 'local')
     gemini_api_key = env.get('GEMINI_API_KEY', '')
     opencode_api_key = env.get('OPENCODE_API_KEY', '')
+
+    # Hard break: the old "lmstudio" and "strata" providers were merged into a
+    # single "local" provider. Fail fast on stale values instead of silently
+    # connecting to the default localhost:1234.
+    if llm_provider in ('lmstudio', 'strata'):
+        raise ValueError(
+            f'LLM_PROVIDER="{llm_provider}" no longer exists: the LM Studio and '
+            'Strata providers were merged into a single "local" provider. Set '
+            'LLM_PROVIDER=local and configure LLM_BASE_URL / LLM_MODEL / '
+            'LLM_API_KEY in .env.'
+        )
 
     # Validation: API keys required for cloud providers
     if llm_provider == 'gemini' and not gemini_api_key:
         raise ValueError(
             'LLM_PROVIDER is set to "gemini" but GEMINI_API_KEY is not set. '
-            'Add your Google AI Studio API key to .env or set LLM_PROVIDER=lmstudio.'
+            'Add your Google AI Studio API key to .env or set LLM_PROVIDER=local.'
         )
     if llm_provider == 'opencode' and not opencode_api_key:
         raise ValueError(
             'LLM_PROVIDER is set to "opencode" but OPENCODE_API_KEY is not set. '
-            'Add your OpenCode API key to .env or set LLM_PROVIDER=lmstudio.'
+            'Add your OpenCode API key to .env or set LLM_PROVIDER=local.'
         )
 
     # Whether to generate relation suggestions during synopsis generation.
@@ -220,11 +227,9 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         kanka_base_url=env.get('KANKA_BASE_URL', 'https://api.kanka.io/1.0/'),
         kanka_request_interval=_get_float(env, 'KANKA_REQUEST_INTERVAL', 2.1),
         kanka_burst_tokens=_get_int(env, 'KANKA_BURST_TOKENS', 10),
-        lmstudio_base_url=env.get('LMSTUDIO_BASE_URL', 'http://localhost:1234/v1'),
-        lmstudio_model=env.get('LMSTUDIO_MODEL', 'local-model'),
-        strata_base_url=env.get('STRATA_BASE_URL', 'http://localhost:8080/v1'),
-        strata_model=env.get('STRATA_MODEL', ''),
-        strata_api_key=env.get('STRATA_API_KEY', ''),
+        llm_base_url=env.get('LLM_BASE_URL', 'http://localhost:1234/v1'),
+        llm_model=env.get('LLM_MODEL', ''),
+        llm_api_key=env.get('LLM_API_KEY', ''),
         session_journal_types=session_journal_types,
         llm_max_tokens=_get_int(env, 'LLM_MAX_TOKENS', 4096),
         llm_temperature=_get_float(env, 'LLM_TEMPERATURE', 0.2),
@@ -257,11 +262,9 @@ KANKA_CAMPAIGN_ID = _config.kanka_campaign_id
 KANKA_BASE_URL = _config.kanka_base_url
 KANKA_REQUEST_INTERVAL = _config.kanka_request_interval
 KANKA_BURST_TOKENS = _config.kanka_burst_tokens
-LMSTUDIO_BASE_URL = _config.lmstudio_base_url
-LMSTUDIO_MODEL = _config.lmstudio_model
-STRATA_BASE_URL = _config.strata_base_url
-STRATA_MODEL = _config.strata_model
-STRATA_API_KEY = _config.strata_api_key
+LLM_BASE_URL = _config.llm_base_url
+LLM_MODEL = _config.llm_model
+LLM_API_KEY = _config.llm_api_key
 SESSION_JOURNAL_TYPES = _config.session_journal_types
 LLM_MAX_TOKENS = _config.llm_max_tokens
 LLM_TEMPERATURE = _config.llm_temperature

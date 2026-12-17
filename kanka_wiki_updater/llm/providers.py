@@ -1,10 +1,10 @@
 """
 LLM provider implementations for the Kanka wiki updater pipeline.
 
-Supports LM Studio and Strata (local OpenAI-compatible servers), Google Gemini
-via API, and OpenCode Zen (cloud OpenAI-compatible API). Provider-specific HTTP
-logic lives here; llm/client.py re-exports chat_json() so existing callers
-don't need to change their imports.
+Supports a local OpenAI-compatible server (LM Studio, Strata, llama.cpp, etc.),
+Google Gemini via API, and OpenCode Zen (cloud OpenAI-compatible API).
+Provider-specific HTTP logic lives here; llm/client.py re-exports chat_json()
+so existing callers don't need to change their imports.
 """
 
 import json
@@ -247,68 +247,36 @@ def _openai_chat(
     return _extract_json(content, finish_reason=finish_reason)
 
 
-def lmstudio_chat(system_prompt, user_prompt, temperature=None, max_tokens=None):
-    """Send a request to LM Studio's local OpenAI-compatible server."""
-    return _openai_chat(
-        'lmstudio',
-        system_prompt,
-        user_prompt,
-        url=f'{config.LMSTUDIO_BASE_URL}/chat/completions',
-        model=config.LMSTUDIO_MODEL,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        timeout_msg=(
-            f"LM Studio didn't respond within {config.LLM_TIMEOUT_SECONDS}s. This usually "
-            f'just means generation is legitimately slower than that on your hardware/model '
-            f'combo (especially with a large max_tokens or a reasoning model) -- raise '
-            f"LLM_TIMEOUT_SECONDS in your .env. If it's timing out on every single request "
-            f"rather than just occasionally, check LM Studio's own logs for how long a "
-            f'typical response is actually taking.'
-        ),
-        connection_msg=(
-            f'Could not connect to LM Studio at {config.LMSTUDIO_BASE_URL}. '
-            'Make sure LM Studio is running with its local server started, and that '
-            'LMSTUDIO_BASE_URL points at the server URL LM Studio shows (ending in /v1).'
-        ),
-        length_hint=(
-            "If this is a reasoning/'thinking' model, either switch to a "
-            "non-thinking/Instruct build, disable thinking in LM Studio's model "
-            'settings, lower LLM_THINKING_LEVEL in your .env, or raise '
-            'LLM_MAX_TOKENS in your .env.'
-        ),
-        reasoning_hint='It likely needs thinking disabled, or a stop sequence/template fix in LM Studio.',
-    )
-
-
-# Cache of auto-detected Strata model IDs, keyed by base URL, so discovery
+# Cache of auto-detected model IDs, keyed by base URL, so discovery
 # (GET /v1/models) happens at most once per server per process.
-_strata_model_cache: dict = {}
+_local_model_cache: dict = {}
 
 
-def _strata_headers():
-    """Build request headers for Strata, including optional Bearer auth."""
+def _local_headers():
+    """Build request headers for the local server, including optional Bearer auth."""
     headers = {}
-    if config.STRATA_API_KEY:
-        headers['Authorization'] = f'Bearer {config.STRATA_API_KEY}'
+    if config.LLM_API_KEY:
+        headers['Authorization'] = f'Bearer {config.LLM_API_KEY}'
     return headers
 
 
-def _resolve_strata_model():
-    """Determine the Strata model ID to use.
+def _resolve_local_model():
+    """Determine the model ID to use for the local OpenAI-compatible server.
 
-    Uses STRATA_MODEL when set; otherwise queries GET /v1/models and picks the
-    loaded model (Strata typically runs exactly one model per server). Results
-    are cached per base URL so discovery happens at most once per process.
+    Uses LLM_MODEL when set; otherwise queries GET /v1/models and picks the
+    loaded model (local servers typically run exactly one model per server).
+    Results are cached per base URL so discovery happens at most once per
+    process.
     """
-    if config.STRATA_MODEL:
-        return config.STRATA_MODEL
+    if config.LLM_MODEL:
+        return config.LLM_MODEL
 
-    cache_key = config.STRATA_BASE_URL
-    if cache_key in _strata_model_cache:
-        return _strata_model_cache[cache_key]
+    cache_key = config.LLM_BASE_URL
+    if cache_key in _local_model_cache:
+        return _local_model_cache[cache_key]
 
     try:
-        resp = requests.get(f'{config.STRATA_BASE_URL}/models', headers=_strata_headers(), timeout=10)
+        resp = requests.get(f'{config.LLM_BASE_URL}/models', headers=_local_headers(), timeout=10)
         resp.raise_for_status()
         models = resp.json().get('data', [])
     except requests.exceptions.HTTPError as e:
@@ -317,19 +285,18 @@ def _resolve_strata_model():
         status = e.response.status_code if e.response is not None else None
         if status in (401, 403):
             raise LLMError(
-                f'The Strata server at {config.STRATA_BASE_URL} rejected the API key '
-                f'({status}) while listing models. Check STRATA_API_KEY in .env -- if '
+                f'The local server at {config.LLM_BASE_URL} rejected the API key '
+                f'({status}) while listing models. Check LLM_API_KEY in .env -- if '
                 'the server was restarted with a different key, or the web app was '
                 'started before the last .env edit, restart it so it reloads the key.'
             ) from e
-        raise LLMError(
-            f'The Strata server at {config.STRATA_BASE_URL} returned HTTP {status} while listing models.'
-        ) from e
+        raise LLMError(f'The local server at {config.LLM_BASE_URL} returned HTTP {status} while listing models.') from e
     except requests.exceptions.RequestException as e:
         raise LLMError(
-            f'Could not reach the Strata server at {config.STRATA_BASE_URL} to discover the model ID. '
-            'Check that Strata is running and that STRATA_BASE_URL is correct, or set STRATA_MODEL '
-            'explicitly in .env to skip auto-detection.'
+            f'Could not reach the local OpenAI-compatible server at {config.LLM_BASE_URL} '
+            'to discover the model ID. Check that the server is running and that '
+            'LLM_BASE_URL is correct, or set LLM_MODEL explicitly in .env to skip '
+            'auto-detection.'
         ) from e
 
     if not isinstance(models, list):
@@ -338,59 +305,59 @@ def _resolve_strata_model():
     candidates = loaded or [m for m in models if isinstance(m, dict) and m.get('id')]
     if not candidates:
         raise LLMError(
-            f'Strata server at {config.STRATA_BASE_URL} returned no models. Load a model in Strata, '
-            'or set STRATA_MODEL explicitly in .env.'
+            f'The local server at {config.LLM_BASE_URL} returned no models. Load a model '
+            'on the server, or set LLM_MODEL explicitly in .env.'
         )
 
     model_id = candidates[0]['id']
-    _strata_model_cache[cache_key] = model_id
+    _local_model_cache[cache_key] = model_id
     return model_id
 
 
-def strata_chat(system_prompt, user_prompt, temperature=None, max_tokens=None):
-    """Send a request to a local Strata server (OpenAI-compatible API).
+def local_chat(system_prompt, user_prompt, temperature=None, max_tokens=None):
+    """Send a request to a local OpenAI-compatible server (LM Studio, Strata, etc.).
 
-    Strata runs one model tuned to the local hardware and serves it over an
-    OpenAI-compatible endpoint. The model ID is taken from STRATA_MODEL, or
-    auto-detected from GET /v1/models when unset. An API key is only sent when
-    STRATA_API_KEY is configured (keyless local servers are the norm).
+    The model ID is taken from LLM_MODEL, or auto-detected from GET /v1/models
+    when unset. An API key is only sent when LLM_API_KEY is configured (keyless
+    local servers are the norm).
     """
-    model = _resolve_strata_model()
+    model = _resolve_local_model()
     return _openai_chat(
-        'strata',
+        'local',
         system_prompt,
         user_prompt,
-        url=f'{config.STRATA_BASE_URL}/chat/completions',
-        headers=_strata_headers(),
+        url=f'{config.LLM_BASE_URL}/chat/completions',
+        headers=_local_headers(),
         model=model,
         temperature=temperature,
         max_tokens=max_tokens,
         timeout_msg=(
-            f"Strata didn't respond within {config.LLM_TIMEOUT_SECONDS}s. This usually "
-            f'just means generation is legitimately slower than that on your hardware/model '
-            f'combo (especially with a large max_tokens or a reasoning model) -- raise '
-            f"LLM_TIMEOUT_SECONDS in your .env. If it's timing out on every single request "
-            f"rather than just occasionally, check Strata's own logs for how long a "
-            f'typical response is actually taking.'
+            f"The local OpenAI-compatible server at {config.LLM_BASE_URL} didn't respond "
+            f'within {config.LLM_TIMEOUT_SECONDS}s. This usually just means generation is '
+            f'legitimately slower than that on your hardware/model combo (especially with '
+            f'a large max_tokens or a reasoning model) -- raise LLM_TIMEOUT_SECONDS in '
+            f"your .env. If it's timing out on every single request rather than just "
+            f"occasionally, check the server's own logs for how long a typical response "
+            f'is actually taking.'
         ),
         connection_msg=(
-            f'Could not connect to the Strata server at {config.STRATA_BASE_URL}. '
-            'Make sure Strata is running and that STRATA_BASE_URL points at its API '
-            'endpoint (the URL ending in /v1 printed by your Strata launch script).'
+            f'Could not connect to the local OpenAI-compatible server at {config.LLM_BASE_URL}. '
+            'Make sure the server is running and that LLM_BASE_URL points at its API endpoint '
+            "(the URL ending in /v1 it prints on startup, e.g. LM Studio's local server URL "
+            'or the one printed by your Strata launch script).'
         ),
         status_msgs={
             401: (
-                'Strata rejected the API key (401). If your server was started with an API key '
-                '(--api-key or STRATA_API_KEY on the server side), set the same value as '
-                'STRATA_API_KEY in your .env file.'
+                'The local server rejected the API key (401). If your server was started '
+                'with an API key (--api-key or similar), set the same value as LLM_API_KEY '
+                'in your .env file.'
             ),
         },
         length_hint=(
-            "If this is a reasoning/'thinking' model, raise LLM_MAX_TOKENS in "
-            "your .env, lower LLM_THINKING_LEVEL, or disable thinking in Strata's "
-            'model settings.'
+            "If this is a reasoning/'thinking' model, raise LLM_MAX_TOKENS in your .env, "
+            'lower LLM_THINKING_LEVEL, or disable thinking in the model settings on the server.'
         ),
-        reasoning_hint='It likely needs thinking disabled, or a stop sequence/template fix in Strata.',
+        reasoning_hint='It likely needs thinking disabled, or a stop sequence/template fix on the server.',
     )
 
 
@@ -507,8 +474,7 @@ def gemini_chat(system_prompt, user_prompt, temperature=None, max_tokens=None):
 
 
 _PROVIDER_FUNCS = {
-    'lmstudio': lmstudio_chat,
-    'strata': strata_chat,
+    'local': local_chat,
     'opencode': opencode_chat,
     'gemini': gemini_chat,
 }
@@ -517,10 +483,11 @@ _PROVIDER_FUNCS = {
 def chat_json(system_prompt, user_prompt, temperature=None, max_tokens=None):
     """Route a chat request to the configured provider and extract JSON.
 
-    This is the only function callers should import -- it dispatches to LM
-    Studio, Strata, Gemini, or OpenCode Zen based on LLM_PROVIDER in config.
+    This is the only function callers should import -- it dispatches to the
+    local OpenAI-compatible server, Gemini, or OpenCode Zen based on
+    LLM_PROVIDER in config.
     """
-    provider = config.LLM_PROVIDER if config.LLM_PROVIDER in _PROVIDER_FUNCS else 'lmstudio'
+    provider = config.LLM_PROVIDER if config.LLM_PROVIDER in _PROVIDER_FUNCS else 'local'
     if temperature is None:
         temperature = config.GEMINI_TEMPERATURE if provider == 'gemini' else config.LLM_TEMPERATURE
     if max_tokens is None:
