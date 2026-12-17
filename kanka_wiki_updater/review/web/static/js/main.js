@@ -321,6 +321,10 @@ document.addEventListener('keydown', function (e) {
   // Ignore browser/command shortcuts (Ctrl/Cmd+A select-all must NOT approve a
   // proposal to the live wiki, Cmd/Ctrl+R reload must NOT reject, etc.).
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  // Ignore OS key-repeat (audit M12 hardening): a held destructive key (r/a/s/g)
+  // queues repeat events while a native confirm() is open — answering "Cancel"
+  // would re-fire the shortcut and spam the dialog. Also stops runaway n/p.
+  if (e.repeat) return;
 
   switch (e.key.toLowerCase()) {
     case 'n': {

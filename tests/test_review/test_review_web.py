@@ -928,6 +928,82 @@ class TestUnsavedEditGuard:
         assert "e.returnValue = ''" in js
 
 
+class TestDestructiveActionGuards:
+    """Frontend source assertions for UI audit M12/M13 (fix-order item 11):
+    reject and relation-delete confirm before the mutating POST, reject pairs
+    its loading overlay and catches chain failures, and deleteRelation
+    resolves the relation safely against a refreshed queue."""
+
+    def _get_js(self, app_with_queue, name):
+        """Fetch a frontend module's source through the Flask static route."""
+        resp = app_with_queue.get('/static/js/' + name)
+        assert resp.status_code == 200, f'missing frontend module: {name}'
+        return resp.data.decode()
+
+    @staticmethod
+    def _fn_body(js, start_marker, end_marker):
+        """Extract one function's source between two markers."""
+        start = js.index(start_marker)
+        end = js.index(end_marker, start)
+        return js[start:end]
+
+    def test_reject_current_confirms_before_locking(self, app_with_queue):
+        """M12: r/Reject confirms with the entity name BEFORE beginApply —
+        a declined confirm must not touch the apply lock."""
+        js = self._get_js(app_with_queue, 'actions.js')
+        body = self._fn_body(js, 'export async function rejectCurrent()', 'function _advance(')
+        confirm_at = body.index("if (!confirm('Reject the proposal for")
+        lock_at = body.index('if (!beginApply()) return;')
+        assert confirm_at < lock_at
+        assert 'p.entity_name' in body  # the confirm text names the entity
+
+    def test_reject_current_pairs_loading_and_catches(self, app_with_queue):
+        """M12: showLoading/hideLoading are paired (the old stray hide that
+        could kill an unrelated overlay is gone) and the apiCall chain has
+        a .catch so a throw inside .then can't become an unhandled rejection."""
+        js = self._get_js(app_with_queue, 'actions.js')
+        body = self._fn_body(js, 'export async function rejectCurrent()', 'function _advance(')
+        assert "showLoading('Rejecting proposal...'" in body
+        assert body.count('hideLoading()') == 2  # .then + .catch pair
+        assert '.catch(function () {' in body
+
+    def test_reject_current_toast_is_warning(self, app_with_queue):
+        """A rejected proposal is a normal outcome — warning styling, not
+        error (audit: red 'Rejected' compounded M12's misclick risk)."""
+        js = self._get_js(app_with_queue, 'actions.js')
+        body = self._fn_body(js, 'export async function rejectCurrent()', 'function _advance(')
+        assert "showToast('Rejected', 'warning')" in body
+        assert "showToast('Rejected', 'error')" not in body
+
+    def test_delete_relation_null_guards_the_row(self, app_with_queue):
+        """M13: relation_changes may shrink between render and click —
+        resolve the row safely and toast instead of throwing."""
+        js = self._get_js(app_with_queue, 'actions.js')
+        body = self._fn_body(js, 'export async function deleteRelation(', '// ── Truncation regeneration')
+        assert 'p.relation_changes && p.relation_changes[idx]' in body
+        assert 'This relation no longer exists' in body
+        # The unguarded dereference must stay gone.
+        assert 'var rel = p.relation_changes[idx];' not in body
+
+    def test_delete_relation_confirms_before_posting(self, app_with_queue):
+        """M13: the destructive delete confirms with the row's details
+        (owner -- type --> target) before the API call."""
+        js = self._get_js(app_with_queue, 'actions.js')
+        body = self._fn_body(js, 'export async function deleteRelation(', '// ── Truncation regeneration')
+        confirm_at = body.index("if (!confirm('Delete relation")
+        post_at = body.index("apiCall('/api/proposals/' + pid + '/relation'")
+        assert confirm_at < post_at
+        # The confirm text mirrors the relation row: relation type + target.
+        assert 'rel.relation' in body
+        assert 'rel.target_name' in body
+
+    def test_keydown_ignores_os_auto_repeat(self, app_with_queue):
+        """M12 hardening: held-key repeat events must not re-fire shortcuts
+        (confirm spam while a native dialog is open; runaway n/p navigation)."""
+        js = self._get_js(app_with_queue, 'main.js')
+        assert 'if (e.repeat) return;' in js
+
+
 class TestSidebarScrollPreservation:
     """renderSidebar() must preserve the sidebar list scroll position across
     re-renders (the list element is rebuilt on every render, so scrollTop

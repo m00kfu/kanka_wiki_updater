@@ -354,6 +354,12 @@ export async function rejectCurrent() {
     showToast('No proposal selected.', 'error');
     return;
   }
+  // M12: reject is one keypress (r) away and destructive — confirm first,
+  // before the apply lock (a declined confirm must not touch it), mirroring
+  // regenerateProposal's guard order.
+  var p = proposals[state.selectedIndex];
+  var pName = p && p.entity_name ? p.entity_name : 'this proposal';
+  if (!confirm('Reject the proposal for "' + pName + '"?')) return;
   // In-flight guard: the overlay blocks clicks but not the keyboard, so r
   // re-fires while a slow status POST is in flight (shared with batch approve).
   if (!beginApply()) return;
@@ -364,6 +370,10 @@ export async function rejectCurrent() {
       showToast('Could not save your edits — action aborted.', 'error');
       return; // finally releases the apply lock
     }
+    // M12: paired loading overlay. The old code hid the overlay with no
+    // matching show — a stray hide that could kill an unrelated overlay
+    // (e.g. selectProposal's placeholder-resolution one).
+    showLoading('Rejecting proposal...', 'Marking the proposal as rejected in the review queue.');
     await apiCall('/api/proposals/' + pid + '/status', 'POST', { status: 'rejected' })
       .then(async function (data) {
         hideLoading();
@@ -385,7 +395,12 @@ export async function rejectCurrent() {
         }
         _advance(oldIndex);
         saveTreeState(); // persist current expand state alongside new proposal data
-        showToast('Rejected', 'error');
+        // A rejected proposal is a normal outcome, not a failure — warning
+        // styling (audit: red "Rejected" compounded M12's misclick risk).
+        showToast('Rejected', 'warning');
+      })
+      .catch(function () {
+        hideLoading();
       });
   } finally {
     endApply();
@@ -575,7 +590,22 @@ export async function deleteRelation(idx) {
     return;
   }
   var p = proposals[state.selectedIndex];
-  var rel = p.relation_changes[idx];
+  if (!p) {
+    showToast('No proposal selected.', 'error');
+    return;
+  }
+  // M13: the pane may render against an older queue snapshot — a
+  // loadProposals() refresh between render and click can shrink (or replace)
+  // relation_changes, so resolve the row safely instead of dereferencing it.
+  var rel = p.relation_changes && p.relation_changes[idx];
+  if (!rel) {
+    showToast('This relation no longer exists — the queue may have refreshed.', 'error');
+    return;
+  }
+  // M13: destructive and single-click — confirm with the relation row's
+  // details (owner -- type --> target) before sending the delete.
+  var relOwner = rel.owner_name || p.entity_name;
+  if (!confirm('Delete relation "' + relOwner + ' -- ' + rel.relation + ' --> ' + rel.target_name + '"?')) return;
   var result = await apiCall('/api/proposals/' + pid + '/relation', 'POST', {
     action: 'delete',
     target_name: rel.target_name,
