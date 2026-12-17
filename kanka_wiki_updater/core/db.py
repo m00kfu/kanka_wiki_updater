@@ -63,11 +63,11 @@ CREATE TABLE IF NOT EXISTS sync_entity_results (
 def db_path(data_dir: str | None = None) -> str:
     """Return the absolute path to the SQLite database file.
 
-    *data_dir* defaults to ``config.DATA_DIR``.  The directory is created
-    if it does not exist yet.
+    *data_dir* defaults to ``config.DATA_DIR``.  Pure path resolution: the
+    directory is **not** created here — :func:`connect` creates the parent
+    directory when it actually opens a connection.
     """
     base = data_dir if data_dir is not None else config.DATA_DIR
-    os.makedirs(base, exist_ok=True)
     return os.path.join(base, 'kanka_wiki_updater.db')
 
 
@@ -85,8 +85,9 @@ def connect(path: str | None = None):
     :func:`db_path` (``{config.DATA_DIR}/kanka_wiki_updater.db``).  The
     thread-local pool is keyed by resolved path, so one thread may hold
     connections to several databases at once.  An explicit *path* is used
-    as-is — the parent directory must already exist (call :func:`init_db`
-    first, which creates it).
+    as-is; the parent directory is created if missing (same as for the
+    default-resolved path), so no prior :func:`init_db` call is needed for
+    directory creation.
 
     First call creates and configures the connection; subsequent calls in the
     same thread return the cached instance.  Use as a context manager::
@@ -102,6 +103,7 @@ def connect(path: str | None = None):
     """
     if path is None:
         path = db_path()
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
     if not hasattr(_local, 'connections'):
         _local.connections = {}
     if path in _local.connections:
@@ -147,13 +149,9 @@ def init_db(path: str | None = None):
     """Create all tables and seed the schema_version meta row.
 
     *path* is a full database-file path; ``None`` (the default) resolves to
-    :func:`db_path`.  The parent directory of an explicit *path* is created
-    if missing.
+    :func:`db_path`.  The parent directory of the database file is created
+    if missing (handled by :func:`connect` via the transaction).
     """
-    if path is not None:
-        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
-    else:
-        os.makedirs(config.DATA_DIR, exist_ok=True)
     with transaction(path) as conn:
         conn.executescript(SCHEMA)
         conn.execute(

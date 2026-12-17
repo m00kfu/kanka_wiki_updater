@@ -7,9 +7,8 @@ from ``llm.client``.
 """
 
 from .providers import (
-    JSON_BLOCK_RE,
     LLMError,
     chat_json,
 )
 
-__all__ = ['JSON_BLOCK_RE', 'LLMError', 'chat_json']
+__all__ = ['LLMError', 'chat_json']

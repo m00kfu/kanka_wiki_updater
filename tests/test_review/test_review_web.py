@@ -307,7 +307,7 @@ class TestApiProposalEdit:
         queue = _load_queue_from_file()
         queue[1]['_llm_error'] = 'Connection refused'
         queue[1]['proposed_entry'] = ''
-        state.save_queue(queue)
+        state.save_queue({'proposals': queue})
 
         resp = app_with_queue.post(
             '/api/proposals/pid-1/edit',
@@ -325,7 +325,7 @@ class TestApiProposalEdit:
         queue = _load_queue_from_file()
         queue[1]['_llm_error'] = 'Connection refused'
         queue[1]['proposed_entry'] = ''
-        state.save_queue(queue)
+        state.save_queue({'proposals': queue})
 
         resp = app_with_queue.post(
             '/api/proposals/pid-1/edit',
@@ -814,7 +814,7 @@ class TestNewlineEscaping:
             client = app.test_client()
 
             # Queue goes into the temp data dir (DB path derives from DATA_DIR at call time).
-            state.save_queue(queue)
+            state.save_queue({'proposals': queue})
 
             resp = client.get('/')
             assert resp.status_code == 200
@@ -1016,7 +1016,7 @@ class TestApiProposalRegenerate:
 
         from kanka_wiki_updater.core import state
 
-        state.save_queue(queue)
+        state.save_queue({'proposals': queue})
 
         mock_journal = _types.SimpleNamespace(id=789, name='Test', date='', created_at='', entry='<p>Old synopsis.</p>')
 
@@ -1087,7 +1087,7 @@ class TestApiProposalRegenerate:
 
         from kanka_wiki_updater.core import state
 
-        state.save_queue(queue)
+        state.save_queue({'proposals': queue})
 
         from unittest import mock as umock
 
@@ -1111,7 +1111,7 @@ class TestApiProposalRegenerate:
 
         from kanka_wiki_updater.core import state
 
-        state.save_queue(queue)
+        state.save_queue({'proposals': queue})
 
         mock_journal = _types.SimpleNamespace(id=789, name='Test', date='', created_at='', entry='<p>Old synopsis.</p>')
 
@@ -1153,7 +1153,7 @@ class TestApiProposalRegenerate:
 
         from kanka_wiki_updater.core import state
 
-        state.save_queue(queue)
+        state.save_queue({'proposals': queue})
 
         mock_journal = _types.SimpleNamespace(id=789, name='Test', date='', created_at='', entry='<p>Old synopsis.</p>')
 
@@ -1197,7 +1197,7 @@ class TestApiProposalRegenerate:
 
         from kanka_wiki_updater.core import state
 
-        state.save_queue(queue)
+        state.save_queue({'proposals': queue})
 
         mock_journal = _types.SimpleNamespace(id=789, name='Test', date='', created_at='', entry='<p>Old synopsis.</p>')
 
@@ -1243,7 +1243,7 @@ class TestApiProposalRegenerate:
 
         from kanka_wiki_updater.core import state
 
-        state.save_queue(queue)
+        state.save_queue({'proposals': queue})
 
         mock_journal = _types.SimpleNamespace(
             id=789, entity_id=123456, name='Session 5', date='', created_at='', entry='<p>Old synopsis.</p>'
@@ -1292,7 +1292,7 @@ class TestApiProposalRegenerate:
 
         from kanka_wiki_updater.core import state
 
-        state.save_queue(queue)
+        state.save_queue({'proposals': queue})
 
         mock_journal = _types.SimpleNamespace(
             id=789, entity_id=123456, name='Session 5', date='', created_at='', entry='<p>Old synopsis.</p>'
@@ -1349,7 +1349,7 @@ class TestApiProposalRegenerate:
 
         from kanka_wiki_updater.core import state
 
-        state.save_queue(queue)
+        state.save_queue({'proposals': queue})
 
         mock_journal = _types.SimpleNamespace(
             id=789, name='Session 5', date='', created_at='', entry='<p>Old synopsis.</p>'
@@ -1399,7 +1399,7 @@ class TestRegenerateApiErrors:
 
         from kanka_wiki_updater.core import state
 
-        state.save_queue(queue)
+        state.save_queue({'proposals': queue})
 
         mock_client = umock.MagicMock()
         mock_client.get_journal.side_effect = Exception('Connection refused')
@@ -1423,7 +1423,7 @@ class TestRegenerateApiErrors:
 
         from kanka_wiki_updater.core import state
 
-        state.save_queue(queue)
+        state.save_queue({'proposals': queue})
 
         mock_client = umock.MagicMock()
         # No _journal_id — returns 400 early before any API call
@@ -1445,7 +1445,7 @@ class TestRegenerateApiErrors:
 
         from kanka_wiki_updater.core import state
 
-        state.save_queue(queue)
+        state.save_queue({'proposals': queue})
 
         mock_journal = _types.SimpleNamespace(id=789, name='Test', date='', created_at='', entry='<p>Old synopsis.</p>')
 
@@ -2376,21 +2376,23 @@ class TestProposalIdAddressing:
         from kanka_wiki_updater.core import state as state_mod
 
         state_mod.save_queue(
-            [
-                {
-                    'proposal_type': 'update',
-                    'entity_name': 'Legacy Guy',
-                    'entity_kind': 'character',
-                    'entity_id': 7,
-                    'entity_local_id': 7,
-                    'proposed_entry': '<p>New.</p>',
-                    'previous_entry': '<p>Old.</p>',
-                    'source_journal': 'Session 1',
-                    '_journal_id': 1,
-                    'relation_changes': [],
-                    'status': 'pending',
-                },
-            ]
+            {
+                'proposals': [
+                    {
+                        'proposal_type': 'update',
+                        'entity_name': 'Legacy Guy',
+                        'entity_kind': 'character',
+                        'entity_id': 7,
+                        'entity_local_id': 7,
+                        'proposed_entry': '<p>New.</p>',
+                        'previous_entry': '<p>Old.</p>',
+                        'source_journal': 'Session 1',
+                        '_journal_id': 1,
+                        'relation_changes': [],
+                        'status': 'pending',
+                    },
+                ]
+            }
         )
 
         first = app_with_queue.get('/api/proposals').get_json()

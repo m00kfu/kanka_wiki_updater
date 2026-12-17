@@ -1,13 +1,13 @@
-"""Tests for the sync placeholder bug fix (proposals disappearing on click).
+"""Journal identity flowing through sync events, frontend matching, and queue persistence.
 
 Covers:
-- U1a: SSE proposal_pushed events include real journal name in 'journal' field
-- U1b: entity_progress events include journal_name
-- U2a: Frontend selectProposal matches by name + resolved journal
-- U2b: Frontend renderContent resolves placeholders with correct journal
-- U3:  Selection restore works when saved ID used placeholder journal
-- U4a: Backend save_queue uses queue lock (no lost updates)
-- U4b: Atomic writes prevent torn reads during concurrent access
+- SSE proposal_pushed events include real journal name in 'journal' field
+- entity_progress events include journal_name
+- Frontend selectProposal matches by name + resolved journal
+- Frontend renderContent resolves placeholders with correct journal
+- Selection restore works when saved ID used placeholder journal
+- Backend save_queue uses queue lock (no lost updates)
+- Atomic writes prevent torn reads during concurrent access
 """
 
 import json

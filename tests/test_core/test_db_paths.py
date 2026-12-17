@@ -31,18 +31,35 @@ def test_db_path_default_uses_config_data_dir(tmp_path):
     assert db.db_path() == os.path.join(str(tmp_path), 'kanka_wiki_updater.db')
 
 
-def test_db_path_default_creates_directory(tmp_path, monkeypatch):
+def test_db_path_default_is_pure(tmp_path, monkeypatch):
+    """db_path() only resolves: it must NOT create the directory."""
     missing = tmp_path / 'nested' / 'data'
     monkeypatch.setattr(config, 'DATA_DIR', str(missing))
-    db.db_path()
-    assert missing.is_dir()
+    result = db.db_path()
+    assert result == os.path.join(str(missing), 'kanka_wiki_updater.db')
+    assert not missing.exists()
 
 
 def test_db_path_explicit_data_dir(tmp_path):
     target = tmp_path / 'custom'
     result = db.db_path(str(target))
     assert result == os.path.join(str(target), 'kanka_wiki_updater.db')
-    assert target.is_dir()
+    assert not target.exists()  # pure resolution — no side effects
+
+
+def test_connect_creates_missing_parent_dir_default(tmp_path, monkeypatch):
+    """connect() ensures the parent dir exists for the default-resolved path."""
+    missing = tmp_path / 'nested' / 'data'
+    monkeypatch.setattr(config, 'DATA_DIR', str(missing))
+    db.connect()
+    assert missing.is_dir()
+
+
+def test_connect_creates_missing_parent_dir_explicit(tmp_path):
+    """connect() also creates the parent dir for explicit paths."""
+    path = tmp_path / 'deep' / 'nested' / 'db.sqlite3'
+    db.connect(str(path))
+    assert (tmp_path / 'deep' / 'nested').is_dir()
 
 
 # ---------------------------------------------------------------------------

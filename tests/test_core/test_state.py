@@ -52,7 +52,7 @@ def test_save_and_load_queue_roundtrip(state_db):
         {'proposal_id': 'a1', 'proposal_type': 'update', 'entity_name': 'Alice'},
         {'proposal_id': 'b2', 'proposal_type': 'new_entity', 'entity_name': 'Bob'},
     ]
-    state.save_queue(items)
+    state.save_queue({'proposals': items})
     result = state.load_queue()
     assert isinstance(result, dict)
     assert result['proposals'] == items
@@ -61,7 +61,7 @@ def test_save_and_load_queue_roundtrip(state_db):
 def test_load_queue_backfills_missing_proposal_ids(state_db):
     """Legacy rows without proposal_id get one generated, persisted, and
     stable across subsequent loads (migrate-on-first-read)."""
-    state.save_queue([{'proposal_type': 'update', 'entity_name': 'Alice'}])
+    state.save_queue({'proposals': [{'proposal_type': 'update', 'entity_name': 'Alice'}]})
     result = state.load_queue()
     pid = result['proposals'][0]['proposal_id']
     assert isinstance(pid, str) and len(pid) == 32
@@ -69,23 +69,36 @@ def test_load_queue_backfills_missing_proposal_ids(state_db):
     result2 = state.load_queue()
     assert result2['proposals'][0]['proposal_id'] == pid
     # Existing IDs are never overwritten.
-    state.save_queue([{'proposal_id': 'keep-me', 'entity_name': 'Bob'}])
+    state.save_queue({'proposals': [{'proposal_id': 'keep-me', 'entity_name': 'Bob'}]})
     assert state.load_queue()['proposals'][0]['proposal_id'] == 'keep-me'
 
 
-def test_save_queue_wraps_plain_list_preserving_tree_state(state_db):
+def test_queue_manager_save_queue_wraps_plain_list_preserving_tree_state(state_db):
+    """The review-layer shim wraps plain lists and preserves tree_state.
+
+    state.save_queue is wrapped-dict only; the list-wrapping behaviour
+    lives in queue_manager.save_queue (the documented review-layer API).
+    """
+    from kanka_wiki_updater.review import queue_manager
+
     # First write a tree_state
     wrapped = {
         'proposals': [{'id': 1}],
         '_tree_state': {'per_tab': {'new': {'expanded': ['x'], 'selected_id': None}, 'reviewed': {}, 'sync': {}}},
     }
-    state.save_queue(wrapped)
+    queue_manager.save_queue(wrapped)
 
     # Now write a plain list — tree_state should be preserved
-    state.save_queue([{'id': 2, 'proposal_id': 'p2'}])
-    result = state.load_queue()
+    queue_manager.save_queue([{'id': 2, 'proposal_id': 'p2'}])
+    result = queue_manager.load_queue()
     assert result['proposals'] == [{'id': 2, 'proposal_id': 'p2'}]
     assert 'per_tab' in result['_tree_state']
+
+
+def test_save_queue_rejects_plain_list(state_db):
+    """Plain lists fail loudly — the wrap lives in queue_manager.save_queue."""
+    with pytest.raises(TypeError):
+        state.save_queue([{'id': 1}])
 
 
 def test_save_queue_accepts_wrapped_format(state_db):
@@ -102,7 +115,7 @@ def test_save_queue_accepts_wrapped_format(state_db):
 
 
 def test_append_to_queue_adds_items(state_db):
-    state.save_queue([{'id': 1}])
+    state.save_queue({'proposals': [{'id': 1}]})
     state.append_to_queue([{'id': 2}, {'id': 3}])
     result = state.load_queue()
     assert len(result['proposals']) == 3
@@ -111,7 +124,7 @@ def test_append_to_queue_adds_items(state_db):
 
 
 def test_append_to_queue_empty_list(state_db):
-    state.save_queue([{'id': 1}])
+    state.save_queue({'proposals': [{'id': 1}]})
     state.append_to_queue([])
     result = state.load_queue()
     assert len(result['proposals']) == 1
@@ -129,7 +142,7 @@ def test_order_preserved_after_appends(state_db):
 
 
 def test_update_queue_modifier_mutates_and_persists(state_db):
-    state.save_queue([{'id': 1}])
+    state.save_queue({'proposals': [{'id': 1}]})
 
     def _remove_first(data):
         data['proposals'].pop(0)

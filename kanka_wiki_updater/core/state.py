@@ -158,12 +158,20 @@ def update_queue(modifier):
 
 
 def save_queue(data):
-    """Persist *data* to the database.
+    """Persist the wrapped queue format ``{proposals: [...], _tree_state: {...}}``.
 
-    Accepts either the new wrapped format { proposals: [...], _tree_state: {...} }
-    or a plain list for backward compatibility (legacy callers).
-    When called with a plain list, existing _tree_state is preserved.
+    Wrapped-dict only: pass the shape :func:`load_queue` returns.  Plain
+    lists are no longer accepted (the review layer's
+    :func:`queue_manager.save_queue` wraps them first), so non-dict input
+    fails loudly instead of silently persisting a malformed queue.
+    When ``_tree_state`` is absent, the currently stored tree state is
+    preserved.
     """
+    if not isinstance(data, dict):
+        raise TypeError(
+            f'save_queue expects the wrapped dict format '
+            f"{{'proposals': [...], '_tree_state': ...}}, got {type(data).__name__}"
+        )
     with db.transaction() as conn:
         # Load current tree_state if we have one
         ts_row = conn.execute('SELECT state FROM tree_state WHERE id = 1').fetchone()
@@ -171,10 +179,8 @@ def save_queue(data):
         if ts_row and ts_row['state']:
             current_ts = json.loads(ts_row['state'])
 
-        final_data = {'proposals': data, '_tree_state': current_ts} if isinstance(data, list) else data
-
-        _save_proposals(conn, final_data.get('proposals', []))
-        _save_tree_state(conn, final_data.get('_tree_state', current_ts))
+        _save_proposals(conn, data.get('proposals', []))
+        _save_tree_state(conn, data.get('_tree_state', current_ts))
 
 
 def append_to_queue(items):
@@ -238,17 +244,17 @@ def log_applied_batch(entries):
 def get_last_applied_batch():
     """The most recent not-yet-reverted batch, or None."""
     with db.connect() as conn:
-        rows = conn.execute(
-            'SELECT run_id, entries, reverted FROM applied_batches ORDER BY created_at DESC, run_id DESC'
-        ).fetchall()
-        for row in rows:
-            if not row['reverted']:
-                return {
-                    'run_id': row['run_id'],
-                    'entries': json.loads(row['entries']),
-                    'reverted': bool(row['reverted']),
-                }
-    return None
+        row = conn.execute(
+            'SELECT run_id, entries, reverted FROM applied_batches '
+            'WHERE reverted = 0 ORDER BY created_at DESC, run_id DESC LIMIT 1'
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            'run_id': row['run_id'],
+            'entries': json.loads(row['entries']),
+            'reverted': bool(row['reverted']),
+        }
 
 
 def get_applied_batches(include_reverted=False):

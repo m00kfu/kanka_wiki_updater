@@ -177,8 +177,15 @@ def _openai_chat(
 
     Each wrapper supplies its own URL, headers, model, and operator-facing
     message strings; this function carries the POST, usage logging, and
-    empty-content handling exactly once.
+    empty-content handling exactly once. ``temperature=None`` / ``max_tokens=None``
+    fall back to ``config.LLM_TEMPERATURE`` / ``config.LLM_MAX_TOKENS`` (an
+    explicit ``0`` is honoured as-is).
     """
+    if temperature is None:
+        temperature = config.LLM_TEMPERATURE
+    if max_tokens is None:
+        max_tokens = config.LLM_MAX_TOKENS
+
     post_kwargs = {}
     if headers is not None:
         post_kwargs['headers'] = headers
@@ -186,7 +193,7 @@ def _openai_chat(
     payload = {
         'model': model,
         'temperature': temperature,
-        'max_tokens': max_tokens or config.LLM_MAX_TOKENS,
+        'max_tokens': max_tokens,
         'messages': [
             {'role': 'system', 'content': system_prompt},
             {'role': 'user', 'content': user_prompt},
@@ -228,7 +235,7 @@ def _openai_chat(
         if finish_reason == 'length':
             raise LLMError(
                 'Model returned no content -- it hit the token limit '
-                f'(max_tokens={max_tokens or config.LLM_MAX_TOKENS}) before producing an '
+                f'(max_tokens={max_tokens}) before producing an '
                 f'answer. {length_hint}'
             )
         if reasoning:
@@ -240,7 +247,7 @@ def _openai_chat(
     return _extract_json(content, finish_reason=finish_reason)
 
 
-def lmstudio_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
+def lmstudio_chat(system_prompt, user_prompt, temperature=None, max_tokens=None):
     """Send a request to LM Studio's local OpenAI-compatible server."""
     return _openai_chat(
         'lmstudio',
@@ -340,7 +347,7 @@ def _resolve_strata_model():
     return model_id
 
 
-def strata_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
+def strata_chat(system_prompt, user_prompt, temperature=None, max_tokens=None):
     """Send a request to a local Strata server (OpenAI-compatible API).
 
     Strata runs one model tuned to the local hardware and serves it over an
@@ -387,7 +394,7 @@ def strata_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
     )
 
 
-def opencode_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
+def opencode_chat(system_prompt, user_prompt, temperature=None, max_tokens=None):
     """Send a request to OpenCode Zen's OpenAI-compatible API."""
     api_key = config.OPENCODE_API_KEY
 
@@ -416,13 +423,18 @@ def opencode_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
     )
 
 
-def gemini_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
+def gemini_chat(system_prompt, user_prompt, temperature=None, max_tokens=None):
     """Send a request to Google Gemini's generative language API."""
     api_key = config.GEMINI_API_KEY
     model = config.GEMINI_MODEL
 
     if not api_key:
         raise LLMError('GEMINI_API_KEY is not set. Get an API key from Google AI Studio and add it to your .env file.')
+
+    if temperature is None:
+        temperature = config.GEMINI_TEMPERATURE
+    if max_tokens is None:
+        max_tokens = config.GEMINI_MAX_TOKENS
 
     # Map system prompt to Gemini's system_instruction format
     payload = {
@@ -431,7 +443,7 @@ def gemini_chat(system_prompt, user_prompt, temperature=0.2, max_tokens=None):
         ],
         'generationConfig': {
             'temperature': temperature,
-            'maxOutputTokens': max_tokens or config.GEMINI_MAX_TOKENS,
+            'maxOutputTokens': max_tokens,
         },
     }
 
