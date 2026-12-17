@@ -35,6 +35,7 @@ export const state = {
   similarTypesSet: new Set(), // union of all similar_types from enrichment
   syncEntities: {}, // key: "journal_name::entity_name" → {name, journal_name, status, error_message}
   syncJournalOrder: [], // ordered array of journal names for rendering group order
+  expandedErrors: {}, // key: "journal::entity" → true when the sync error detail is expanded (M18: survives panel re-renders)
   applyInFlight: false, // guard: one slow apply-path action at a time (beginApply/endApply)
   proposalsLoadInFlight: false, // coalescing guard for loadProposals (M1)
   proposalsReloadQueued: false, // trailing reload owed after an overlapping call
@@ -53,6 +54,8 @@ export const hooks = {
   stopElapsedTimer: null,
   loadSkippedEntities: null,
   loadAppliedJournals: null,
+  updateSyncEntityCard: null, // in-place entity-card patch (M18: no full rebuild per SSE event)
+  updateSyncPhaseHint: null, // in-place phase-hint text update (M18)
 };
 
 // ── Pure selectors ────────────────────────────────────────

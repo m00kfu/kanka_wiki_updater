@@ -34,6 +34,8 @@ import {
   setBadgeContent,
   stopElapsedTimer,
   toggleErrorDetail,
+  updateSyncEntityCard,
+  updateSyncPhaseHint,
 } from './sync.js';
 import { applyDefaultExpandState, beginProposalsLoad, endProposalsLoad, getCurrentExpanded, getCurrentSelectedId, getVisibleIndices, hooks, proposals, state } from './state.js';
 import { applyServerTreeState, flushTreeState, renderSidebar, saveTreeState, toggleJournalGroup, updateStats } from './tree.js';
@@ -279,7 +281,7 @@ document.addEventListener('click', function (e) {
       toggleErrorDetail(el);
       break;
     case 'close-error':
-      closeErrorDetail(ds.err);
+      closeErrorDetail(ds.key);
       break;
     case 'revert-journal':
       revertJournal(ds.key);
@@ -406,6 +408,8 @@ hooks.setBadgeContent = setBadgeContent;
 hooks.stopElapsedTimer = stopElapsedTimer;
 hooks.loadSkippedEntities = loadSkippedEntities;
 hooks.loadAppliedJournals = loadAppliedJournals;
+hooks.updateSyncEntityCard = updateSyncEntityCard;
+hooks.updateSyncPhaseHint = updateSyncPhaseHint;
 
 async function initApp() {
   wireStaticHandlers();

@@ -128,7 +128,9 @@ export function connectSyncStream(jobId) {
       break;
     }
 
-    hooks.renderSyncContent();
+    // M18: patch just this entity's card in place instead of rebuilding the
+    // whole panel — keeps scroll position, expanded errors, and siblings.
+    hooks.updateSyncEntityCard(data.journal_name, data.name);
   });
 
   // Live proposal insertion — proposals appear in "New" tab as they're queued
@@ -251,7 +253,9 @@ export function connectSyncStream(jobId) {
     }
     if (!data || !data.phase) return;
     state.syncPhase = { phase: data.phase, detail: data.detail || null };
-    hooks.renderSyncContent();
+    // M18: in-place hint text update — phase frames fire during long LLM
+    // waits, and a full rebuild there would also lose the scroll position.
+    hooks.updateSyncPhaseHint();
   });
 
   // Stream end — the payload tells us whether the job is really done or the
@@ -378,7 +382,8 @@ export function connectRetryStream(jobId) {
       status: data.status || 'processing',
       error_message: data.error_message || null,
     };
-    hooks.renderSyncContent();
+    // M18: in-place card patch (same incremental path as the main stream).
+    hooks.updateSyncEntityCard(data.journal_name, data.name);
   });
 
   state.retryEventSource.addEventListener('proposal_pushed', function (e) {

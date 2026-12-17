@@ -821,8 +821,10 @@ kbd {
   from { opacity: 0; transform: translateY(8px); }
   to   { opacity: 1; transform: translateY(0); }
 }
-.proposal-item    { animation: fadeUp .2s ease both; }
-.diff-container   { animation: fadeUp .25s ease both; }
+/* M19: the .animate-in class is added by the renderers on first paint only
+   (tree.js / review.js first-paint flags) — later re-renders skip it. */
+.proposal-item.animate-in { animation: fadeUp .2s ease both; }
+.diff-container.animate-in { animation: fadeUp .25s ease both; }
 
 /* ── Collapsible tree sidebar styles ─────────────────── */
 

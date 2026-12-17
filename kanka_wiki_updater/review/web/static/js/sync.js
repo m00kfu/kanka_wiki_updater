@@ -13,6 +13,64 @@ export function setBadgeContent(badge, statusText) {
   badge.replaceChildren(makeEl('span', 'badge-dot'), document.createTextNode(' ' + statusText));
 }
 
+// M18: entity cards are keyed by "journal::entity" (the same key format as
+// state.syncEntities) so updateSyncEntityCard can patch a card in place
+// without random DOM ids. Error-detail expansion lives in
+// state.expandedErrors, keyed the same way, and survives re-renders.
+function entityKey(journalName, entityName) {
+  return journalName + '::' + entityName;
+}
+
+function buildEntityCard(ent, journalName) {
+  var key = entityKey(journalName, ent.name);
+  var iconMap = { pending: '\u25cb', processing: '\u21bb', done: '\u2713', skipped: '\u21b6', error: '\u2717' };
+  var card = makeEl('div', 'entity-card status-' + ent.status);
+  card.dataset.key = key;
+  card.appendChild(makeEl('span', 'entity-icon', iconMap[ent.status] || '\u25cb'));
+  appendTextWithBreaks(card, ent.name);
+
+  if (ent.error_message) {
+    var indicator = makeEl('span', 'error-indicator', '\u26a0');
+    indicator.dataset.action = 'toggle-error';
+    indicator.dataset.key = key;
+    card.appendChild(indicator);
+    var detail = makeEl('div', 'error-detail');
+    detail.style.display = state.expandedErrors[key] ? 'block' : 'none';
+    appendTextWithBreaks(detail, ent.error_message);
+    detail.appendChild(document.createTextNode(' '));
+    var closeBtn = makeEl('span', 'error-close', '\u2717');
+    closeBtn.dataset.action = 'close-error';
+    closeBtn.dataset.key = key;
+    closeBtn.style.cssText = 'cursor:pointer;margin-left:8px;color:var(--text-dim);';
+    detail.appendChild(closeBtn);
+    card.appendChild(detail);
+  }
+
+  // Show re-sync button for entities with errors
+  if (ent.error_message && ent.status === 'error') {
+    card.appendChild(document.createTextNode(' '));
+    var entRetryBtn = makeEl('button', 'btn btn-retry-entity', '\u21bb');
+    entRetryBtn.dataset.action = 'retry-journal';
+    entRetryBtn.dataset.journal = journalName;
+    entRetryBtn.title = 'Re-run sync for this journal';
+    card.appendChild(entRetryBtn);
+  }
+
+  return card;
+}
+
+// M18: full re-renders must not yank the reader's scroll position —
+// .sync-progress-container is the scroller (height:100%; overflow-y:auto).
+// Capture the old container's scrollTop before the swap and restore it on
+// the new container (the browser clamps when the content is shorter).
+// Mirrors the sidebar pattern in tree.js.
+function replaceContent(content, container) {
+  var prev = content.querySelector('.sync-progress-container');
+  var prevScrollTop = prev ? prev.scrollTop : 0;
+  content.replaceChildren(container);
+  container.scrollTop = prevScrollTop;
+}
+
 function renderSyncContent(content) {
   if (state.currentTab !== 'sync') return;
   var jobStatus = state.currentSyncJob ? state.currentSyncJob.status : 'idle';
@@ -60,7 +118,7 @@ function renderSyncContent(content) {
     container.appendChild(idleHint);
     container.appendChild(skippedEntitiesSection());
     container.appendChild(appliedChangesSection());
-    content.replaceChildren(container);
+    replaceContent(content, container);
     return;
   }
 
@@ -102,6 +160,7 @@ function renderSyncContent(content) {
     }
 
     var journalGroup = makeEl('div', 'journal-group');
+    journalGroup.dataset.journal = journalName;
     var groupHeader = makeEl('div', 'journal-group-header');
     groupHeader.appendChild(document.createTextNode('\ud83d\udccb '));
     appendTextWithBreaks(groupHeader, journalName);
@@ -124,42 +183,7 @@ function renderSyncContent(content) {
 
     var cards = makeEl('div', 'entity-cards');
     for (var e = 0; e < entities.length; e++) {
-      var ent = entities[e];
-      var iconMap = { pending: '\u25cb', processing: '\u21bb', done: '\u2713', skipped: '\u21b6', error: '\u2717' };
-      var card = makeEl('div', 'entity-card status-' + ent.status);
-      card.appendChild(makeEl('span', 'entity-icon', iconMap[ent.status] || '\u25cb'));
-      appendTextWithBreaks(card, ent.name);
-
-      if (ent.error_message) {
-        var errId = 'err-' + Math.random().toString(36).substr(2, 8);
-        var indicator = makeEl('span', 'error-indicator', '\u26a0');
-        indicator.dataset.errorId = errId;
-        indicator.dataset.action = 'toggle-error';
-        card.appendChild(indicator);
-        var detail = makeEl('div', 'error-detail');
-        detail.id = errId;
-        detail.style.display = 'none';
-        appendTextWithBreaks(detail, ent.error_message);
-        detail.appendChild(document.createTextNode(' '));
-        var closeBtn = makeEl('span', 'error-close', '\u2717');
-        closeBtn.dataset.action = 'close-error';
-        closeBtn.dataset.err = errId;
-        closeBtn.style.cssText = 'cursor:pointer;margin-left:8px;color:var(--text-dim);';
-        detail.appendChild(closeBtn);
-        card.appendChild(detail);
-      }
-
-      // Show re-sync button for entities with errors
-      if (ent.error_message && ent.status === 'error') {
-        card.appendChild(document.createTextNode(' '));
-        var entRetryBtn = makeEl('button', 'btn btn-retry-entity', '\u21bb');
-        entRetryBtn.dataset.action = 'retry-journal';
-        entRetryBtn.dataset.journal = journalName;
-        entRetryBtn.title = 'Re-run sync for this journal';
-        card.appendChild(entRetryBtn);
-      }
-
-      cards.appendChild(card);
+      cards.appendChild(buildEntityCard(entities[e], journalName));
     }
     journalGroup.appendChild(cards);
     container.appendChild(journalGroup);
@@ -174,9 +198,14 @@ function renderSyncContent(content) {
   container.appendChild(skippedEntitiesSection());
   container.appendChild(appliedChangesSection());
 
-  content.replaceChildren(container);
+  replaceContent(content, container);
 
-  // Update count summary
+  updateCountSummary();
+}
+
+// M18: the header count line ("N entities, M done, K skipped") — shared by
+// the full render and the in-place entity-card patch.
+function updateCountSummary() {
   var totalCount = 0,
     totalDone = 0,
     totalSkipped = 0;
@@ -194,6 +223,92 @@ function renderSyncContent(content) {
     if (totalSkipped > 0) parts.push(totalSkipped + ' skipped');
     summaryEl.textContent = parts.join(', ');
   }
+}
+
+// M18: in-place entity-card patch for entity_progress frames — replaces only
+// the changed card, leaving scroll position, expanded errors, and sibling
+// cards untouched. Structural changes (first entity of a journal group, or
+// the panel not rendered yet) fall back to a full render; those are rare
+// next to the per-entity event stream.
+export function updateSyncEntityCard(journalName, entityName) {
+  if (state.currentTab !== 'sync') return;
+  var content = document.getElementById('content');
+  if (!content) return;
+  var key = entityKey(journalName, entityName);
+  var ent = state.syncEntities[key];
+  if (!ent) return;
+
+  // Locate the journal group and the existing card in the live DOM.
+  var groups = content.querySelectorAll('.journal-group');
+  var group = null;
+  for (var i = 0; i < groups.length; i++) {
+    if (groups[i].dataset.journal === journalName) {
+      group = groups[i];
+      break;
+    }
+  }
+  var oldCard = null;
+  if (group) {
+    var cards = group.querySelectorAll('.entity-card');
+    for (var c = 0; c < cards.length; c++) {
+      if (cards[c].dataset.key === key) {
+        oldCard = cards[c];
+        break;
+      }
+    }
+  }
+
+  if (!group || !oldCard) {
+    renderSyncContent(content); // structural change — full rebuild
+    return;
+  }
+
+  // Patch the card in place; everything else (and the scroll position) stays.
+  oldCard.parentNode.replaceChild(buildEntityCard(ent, journalName), oldCard);
+
+  // Refresh this group's progress count; add the Re-sync header button once
+  // the journal shows errors (never removed mid-triage).
+  var entities = [];
+  for (var k in state.syncEntities) {
+    if (!state.syncEntities[k]._meta && state.syncEntities[k].journal_name === journalName) {
+      entities.push(state.syncEntities[k]);
+    }
+  }
+  var doneCount = 0;
+  for (var d = 0; d < entities.length; d++) {
+    if (entities[d].status === 'done') doneCount++;
+  }
+  var progressEl = group.querySelector('.group-progress');
+  if (progressEl) {
+    progressEl.textContent =
+      '(' + entities.length + ' entity' + (entities.length !== 1 ? 'ies' : '') + ', ' + doneCount + '/' + entities.length + ' done)';
+  }
+  var hasError = false;
+  for (var h = 0; h < entities.length; h++) {
+    if (entities[h].error_message && entities[h].status === 'error') {
+      hasError = true;
+      break;
+    }
+  }
+  var groupHeader = group.querySelector('.journal-group-header');
+  if (groupHeader && hasError && !groupHeader.querySelector('.btn-retry-journal')) {
+    groupHeader.appendChild(document.createTextNode(' '));
+    var retryBtn = makeEl('button', 'btn btn-retry-journal', '\u21bb Re-sync');
+    retryBtn.dataset.action = 'retry-journal';
+    retryBtn.dataset.journal = journalName;
+    retryBtn.title = 'Re-run sync for this journal';
+    groupHeader.appendChild(retryBtn);
+  }
+
+  updateCountSummary();
+}
+
+// M18: in-place phase-hint text update — phase frames fire during long LLM
+// waits, and a full rebuild there would also lose the scroll position.
+// No-op once entity cards have replaced the hint.
+export function updateSyncPhaseHint() {
+  var hint = document.querySelector('.sync-empty-hint');
+  if (hint) hint.textContent = syncPhaseText(state.syncPhase);
 }
 
 // ── Applied changes / journal revert ───────────────────────
@@ -423,18 +538,36 @@ export async function revertJournal(journalKey) {
 }
 
 // ── Inline error expand/collapse ──────────────────────────
+//
+// M18: errors are addressed by the deterministic "journal::entity" key
+// (dataset.key on the indicator / close button) instead of random DOM ids,
+// and the expanded state lives in state.expandedErrors so it survives panel
+// re-renders (buildEntityCard reads it when rebuilding a card).
 
 export function toggleErrorDetail(indicator) {
-  var errId = indicator.getAttribute('data-error-id');
-  var detail = document.getElementById(errId);
-  if (detail) {
-    detail.style.display = detail.style.display === 'none' ? 'block' : 'none';
-  }
+  var card = indicator.closest('.entity-card');
+  if (!card) return;
+  var detail = card.querySelector('.error-detail');
+  if (!detail) return;
+  var key = indicator.dataset.key;
+  var nowOpen = detail.style.display === 'none';
+  detail.style.display = nowOpen ? 'block' : 'none';
+  if (nowOpen) state.expandedErrors[key] = true;
+  else delete state.expandedErrors[key];
 }
 
-export function closeErrorDetail(errId) {
-  var detail = document.getElementById(errId);
-  if (detail) detail.style.display = 'none';
+export function closeErrorDetail(key) {
+  if (key) delete state.expandedErrors[key];
+  // Entity names may contain spaces/quotes — iterate cards by dataset.key
+  // rather than building a CSS selector (card count is small; linear scan).
+  var cards = document.querySelectorAll('.entity-card');
+  for (var i = 0; i < cards.length; i++) {
+    if (cards[i].dataset.key === key) {
+      var detail = cards[i].querySelector('.error-detail');
+      if (detail) detail.style.display = 'none';
+      break;
+    }
+  }
 }
 
 // ── Elapsed time timer (setInterval, runs continuously) ───

@@ -52,6 +52,11 @@ function renderResolvingCard(entityName) {
   content.replaceChildren(card);
 }
 
+// M19: the diff container's entrance animation (fadeUp) runs on its first
+// build only — selection changes and background re-renders rebuild the
+// element and would otherwise replay it (flicker on every navigation).
+var _firstDiffPaint = false;
+
 export function renderContent() {
   var content = document.getElementById('content');
   if (state.selectedIndex === null || state.selectedIndex >= proposals.length) {
@@ -278,7 +283,8 @@ export function renderContent() {
   }
   diffSection.appendChild(h3);
 
-  var diffContainer = makeEl('div', 'diff-container');
+  var diffContainer = makeEl('div', 'diff-container' + (_firstDiffPaint ? '' : ' animate-in'));
+  _firstDiffPaint = true;
   if (state.editingField === 'synopsis') {
     var currentText = p.proposal_type === 'new_entity' ? p.draft_entry : p.proposed_entry;
     // H3: preserve the live editor value when this re-render is for the SAME

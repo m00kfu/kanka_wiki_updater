@@ -2951,3 +2951,131 @@ class TestApiEntitiesSkipLogging:
         assert resp.status_code == 200
         assert resp.get_json()['entities'] == [{'id': 1, 'name': 'Bob'}]
         assert 'Skipping entity kind location: rate limited' in caplog.text
+
+
+class TestSyncPanelIncrementalUpdates:
+    """Frontend source assertions for audit item 13 (M18): the sync panel
+    updates incrementally on SSE entity/phase events instead of rebuilding on
+    every frame, error details use deterministic keys with persistent
+    expansion state, and the remaining full rebuilds preserve scroll."""
+
+    def _get_js(self, app_with_queue, name):
+        resp = app_with_queue.get('/static/js/' + name)
+        assert resp.status_code == 200, f'missing frontend module: {name}'
+        return resp.data.decode()
+
+    def test_entity_cards_built_with_deterministic_keys(self, app_with_queue):
+        """buildEntityCard keys cards/indicators/close buttons by
+        'journal::entity' instead of random DOM ids."""
+        js = self._get_js(app_with_queue, 'sync.js')
+        assert 'function buildEntityCard(ent, journalName)' in js
+        assert 'card.dataset.key = key;' in js
+        assert 'indicator.dataset.key = key;' in js
+        assert 'closeBtn.dataset.key = key;' in js
+        assert 'journalGroup.dataset.journal = journalName;' in js
+        # The random-id era must stay gone.
+        assert 'Math.random' not in js
+        assert 'data-error-id' not in js
+
+    def test_error_expansion_state_persists_across_renders(self, app_with_queue):
+        """state.expandedErrors drives the initial display and is written by
+        the toggle; close clears it."""
+        st = self._get_js(app_with_queue, 'state.js')
+        assert 'expandedErrors: {}' in st
+        js = self._get_js(app_with_queue, 'sync.js')
+        assert "detail.style.display = state.expandedErrors[key] ? 'block' : 'none';" in js
+        assert 'if (nowOpen) state.expandedErrors[key] = true;' in js
+        assert 'else delete state.expandedErrors[key];' in js
+        # Toggle resolves the detail via the closest card; close iterates by key.
+        assert "indicator.closest('.entity-card')" in js
+        assert 'cards[i].dataset.key === key' in js
+
+    def test_entity_progress_patches_card_in_place(self, app_with_queue):
+        """M18: both entity_progress handlers call the incremental patch
+        hook; the patcher replaces one card and falls back to a full render
+        only for structural changes."""
+        stream = self._get_js(app_with_queue, 'sync-stream.js')
+        assert stream.count('hooks.updateSyncEntityCard(data.journal_name, data.name);') == 2
+        js = self._get_js(app_with_queue, 'sync.js')
+        assert 'export function updateSyncEntityCard(journalName, entityName)' in js
+        assert 'oldCard.parentNode.replaceChild(buildEntityCard(ent, journalName), oldCard);' in js
+        assert 'renderSyncContent(content); // structural change' in js
+        assert 'function updateCountSummary()' in js
+        assert 'export function updateSyncPhaseHint()' in js
+
+    def test_phase_hint_updated_in_place(self, app_with_queue):
+        """M18: the main-stream sync_phase handler updates the hint text
+        without a full rebuild; the retry stream keeps its overlay path."""
+        stream = self._get_js(app_with_queue, 'sync-stream.js')
+        start = stream.index("addEventListener('sync_phase'")
+        phase_main = stream[start : stream.index('});', start)]
+        assert 'hooks.updateSyncPhaseHint();' in phase_main
+        assert 'hooks.renderSyncContent();' not in phase_main
+        assert stream.count('hooks.updateSyncPhaseHint();') == 1
+        # Retry stream keeps its loading-overlay phase path.
+        assert 'updateLoading(undefined, syncPhaseText(state.syncPhase));' in stream
+
+    def test_full_renders_preserve_scroll(self, app_with_queue):
+        """M18: remaining full rebuilds capture/restore the progress
+        container's scrollTop; both call sites route through the helper."""
+        js = self._get_js(app_with_queue, 'sync.js')
+        assert 'function replaceContent(content, container)' in js
+        helper = js[js.index('function replaceContent(content, container)') :]
+        helper = helper[: helper.index('function renderSyncContent(content) {')]
+        assert 'prev.scrollTop' in helper
+        assert helper.index('prev.scrollTop') < helper.index('content.replaceChildren(container)')
+        assert 'container.scrollTop = prevScrollTop;' in helper
+        # Both render paths (idle + main) use the helper; the raw swap only
+        # lives inside it.
+        assert js.count('replaceContent(content, container);') == 2
+        assert js.count('content.replaceChildren(container)') == 1
+
+    def test_dispatcher_and_hooks_wired(self, app_with_queue):
+        """main.js passes the deterministic key to closeErrorDetail and
+        wires the two new incremental-update hooks."""
+        js = self._get_js(app_with_queue, 'main.js')
+        assert 'closeErrorDetail(ds.key);' in js
+        assert 'hooks.updateSyncEntityCard = updateSyncEntityCard;' in js
+        assert 'hooks.updateSyncPhaseHint = updateSyncPhaseHint;' in js
+        st = self._get_js(app_with_queue, 'state.js')
+        assert 'updateSyncEntityCard: null' in st
+        assert 'updateSyncPhaseHint: null' in st
+
+
+class TestFirstPaintAnimation:
+    """Frontend source assertions for audit item 13 (M19): the fadeUp
+    entrance animation is scoped to first paint via an .animate-in class —
+    sidebar list items and the diff container no longer replay it on every
+    re-render."""
+
+    def _get_js(self, app_with_queue, name):
+        resp = app_with_queue.get('/static/js/' + name)
+        assert resp.status_code == 200, f'missing frontend module: {name}'
+        return resp.data.decode()
+
+    def test_css_scopes_animation_to_animate_in_class(self, app_with_queue):
+        resp = app_with_queue.get('/static/css/style.css')
+        assert resp.status_code == 200
+        css = resp.data.decode()
+        assert '@keyframes fadeUp' in css
+        assert '.proposal-item.animate-in { animation: fadeUp .2s ease both; }' in css
+        assert '.diff-container.animate-in { animation: fadeUp .25s ease both; }' in css
+        # The bare-selector animation rules must stay gone (the base
+        # .proposal-item / .diff-container layout rules are unaffected).
+        assert '.proposal-item    { animation' not in css
+        assert '.diff-container   { animation' not in css
+
+    def test_sidebar_animation_first_paint_only(self, app_with_queue):
+        js = self._get_js(app_with_queue, 'tree.js')
+        assert 'var _firstSidebarPaint = false;' in js
+        assert "(_firstSidebarPaint ? '' : ' animate-in')" in js
+        # The flag flips after the sidebar is rebuilt (end of renderSidebar).
+        assert js.index('sidebar.replaceChildren(tabBar, list)') < js.index('_firstSidebarPaint = true;')
+
+    def test_diff_animation_first_paint_only(self, app_with_queue):
+        js = self._get_js(app_with_queue, 'review.js')
+        assert 'var _firstDiffPaint = false;' in js
+        assert "makeEl('div', 'diff-container' + (_firstDiffPaint ? '' : ' animate-in'))" in js
+        # The flag flips at the diff-container build site — early-return
+        # paths (empty state, other tabs) produce no container and keep it false.
+        assert js.index("var diffContainer = makeEl('div', 'diff-container'") < js.index('_firstDiffPaint = true;')

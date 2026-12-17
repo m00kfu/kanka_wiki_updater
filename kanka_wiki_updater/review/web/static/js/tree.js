@@ -13,6 +13,10 @@ var saveTreeTimeout = null;
 var pendingSave = null;
 // Last tab rendered into the sidebar — used to reset scroll on tab switches.
 var lastRenderedTab = null;
+// M19: the entrance animation (fadeUp) runs on the first sidebar paint only
+// — later re-renders (selection changes, n/p navigation, tab switches)
+// rebuild every <li> and would otherwise replay it.
+var _firstSidebarPaint = false;
 
 function postTreeState(save) {
   return apiCall('/api/tree-state', 'POST', {
@@ -180,7 +184,13 @@ export function renderSidebar() {
         var cIdx = childIndices[ci];
         var p = proposals[cIdx];
         var isNew = p.proposal_type === 'new_entity';
-        var li = makeEl('li', 'proposal-item' + (cIdx === state.selectedIndex ? ' active' : '') + (p._sync_placeholder ? ' sync-placeholder' : ''));
+        var li = makeEl(
+          'li',
+          'proposal-item' +
+            (cIdx === state.selectedIndex ? ' active' : '') +
+            (p._sync_placeholder ? ' sync-placeholder' : '') +
+            (_firstSidebarPaint ? '' : ' animate-in'),
+        );
         li.dataset.action = 'select-proposal';
         li.dataset.index = String(cIdx);
 
@@ -226,4 +236,7 @@ export function renderSidebar() {
 
   sidebar.replaceChildren(tabBar, list);
   list.scrollTop = restoreScrollTop;
+
+  // M19: subsequent paints skip the entrance animation (see _firstSidebarPaint).
+  _firstSidebarPaint = true;
 }
