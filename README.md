@@ -1,136 +1,175 @@
 # Kanka Wiki Updater
 
-Reads new session-note journals from your Kanka campaign, asks a local LLM
-(via LM Studio, Strata, Google Gemini, or OpenCode Zen) to propose updated character/location synopses and
-relationship changes, and queues those proposals for you to review before
-anything is published back to the wiki.
+Reads new session-note journals from your [Kanka](https://kanka.io) campaign and asks an LLM to
+draft updated synopses for every character, location, and organization mentioned in them.
+Proposals are queued for human review in a web UI — **nothing is published to the wiki without
+your approval**, and everything that is applied can be undone.
+
+## Features
+
+- **Synopsis proposals** for every entity mentioned in each new session journal, drafted from the
+  journal text plus the entity's current Kanka entry.
+- **New-entity suggestions** — proper nouns mentioned in a session note that don't match anything
+  existing (characters, locations, organizations, creatures) are proposed for creation.
+- **Three-tab web review UI** — New (pending proposals), Reviewed (history + diffs), Sync (run the
+  pipeline from the browser).
+- **Journal-tree grouping** in the New tab, with a one-click **batch approve** per journal.
+- **Inline editing**, unified/side-by-side diff views, and a **regenerate** button that re-runs a
+  proposal through the LLM with a doubled token budget.
+- **Live sync streaming** — server-sent events with per-entity progress, startup-phase hints,
+  cancel support, and per-journal retry.
+- **Journal-granularity undo** — revert one journal's changes from the CLI or the web UI, with live
+  progress, cross-journal conflict warnings, and automatic re-sync of the reverted journal.
+- **Citation-preserving undo** — the verbatim pre-change text (including `[journal:N|...]`
+  citation tags) is recorded, so reverting restores citations exactly.
+- **Polite API usage** — a shared token bucket paces Kanka requests and lets bursts of calls fire
+  back-to-back before settling to the normal interval.
+- **Multiple LLM providers** — any local OpenAI-compatible server (LM Studio, llama.cpp, ...),
+  Google Gemini, or OpenCode Zen.
+- **Synopsis-only by default** — the tool focuses on synopsis and entity maintenance.
+
+## Quick start
+
+1. **Get a Kanka API token**: Kanka profile → API → Create New Token (tokens last ~364 days).
+2. **Get your campaign ID**: it's in the campaign URL, `kanka.io/w/<campaign_id>/...`.
+3. **Have an LLM ready**: the default provider is `local` — any OpenAI-compatible server works
+   (in LM Studio: load a model, Developer tab → Start Server, default port `1234`). Gemini and
+   OpenCode Zen are also supported (see Configuration below).
+4. **Configure**:
+
+   ```bash
+   cp .env.example .env
+   # fill in KANKA_TOKEN and KANKA_CAMPAIGN_ID — everything else is optional
+   ```
+
+5. **Install and run**:
+
+   ```bash
+   pip install -r requirements.txt
+   python -m kanka_wiki_updater.review.web    # web UI at http://127.0.0.1:5555
+   ```
+
+   Or install as a package for the CLI entry point:
+
+   ```bash
+   pip install -e .
+   kanka-wiki-updater revert    # and other commands
+   ```
+
+## Using it
+
+Run the tool after each game session:
+
+1. Open the web UI and go to the **Sync** tab → **Run sync**. It fetches journals updated since
+   the last run (tracked in the database), so it's safe to run repeatedly. New journals are
+   processed one at a time with live progress; you can cancel mid-run or retry a single journal.
+2. Switch to the **New** tab to review. Proposals are grouped by journal in a sidebar tree;
+   new-entity suggestions come first (approving one makes it available for later proposals in the
+   same session). For each proposal you can edit the text inline, approve it, reject it, or
+   regenerate it. **Approving applies the change to Kanka immediately.** Each journal group has a
+   batch-approve button that applies all of that journal's proposals at once.
+3. The **Reviewed** tab shows applied and rejected proposals with diff views (unified or
+   side-by-side) so you can see exactly what changed.
+
+Keyboard shortcuts (outside text fields): `n`/`p` navigate proposals, `e` edit, `a` approve,
+`s` approve synopsis only, `g` regenerate, `r` reject, `esc` cancel, `q` close the tab. The
+**⌨ Shortcuts** button in the header lists them all.
+
+## Undo & safety
+
+Every applied change is logged, and undo comes in three scopes:
+
+```bash
+python -m kanka_wiki_updater.cli revert                    # undo the most recent unreverted batch
+python -m kanka_wiki_updater.cli revert --journal "2026-07-25 - Too Many Cooks"   # undo one journal's changes
+python -m kanka_wiki_updater.cli reset -y                  # nuclear undo to the first recorded state
+```
+
+- **Journal revert** undoes *every* unreverted change from one journal (newest batch first),
+  deletes that journal's queued proposals, and un-marks it as processed — so the next sync
+  regenerates genuinely fresh proposals for it.
+- **Conflict warnings**: if reverting one journal would roll an entity back over changes applied by
+  a *newer* unreverted batch, the UI warns you first (the most recent journal never warns).
+- **Live progress**: journal reverts stream per-entry progress as they run.
+- **Citations survive**: applied entries record the verbatim pre-change Kanka text alongside the
+  citation-stripped version, so undo restores `[journal:N|...]` citation tags intact.
+- The web UI's Sync tab has an **Applied changes** panel that offers the same journal-granularity
+  revert without touching the CLI.
+
+Undo won't redo something already reverted — see the docstring at the top of
+`kanka_wiki_updater/cli/revert.py` for the exact rules and limitations.
 
 ## How it works
 
-1. `kanka_wiki_updater/sync/ingest_journal.py` fetches journals updated since the last run, figures
-   out which characters/locations each one mentions (via Kanka's
-   `[entity:N]` link syntax, with a fuzzy name-match fallback for plain
-   prose mentions), and asks the LLM to propose an updated synopsis +
-   relationship changes for each one mentioned. Proposals are stored in the
-   SQLite database in the data directory (default:
-   `~/.local/share/kanka_wiki_updater/kanka_wiki_updater.db`, configurable via `DATA_DIR`)
-   — **nothing is sent to Kanka yet**.
-2. `kanka_wiki_updater/review/web/` serves the review UI (template + static assets under `review/web/templates/` and `review/web/static/`) where you can
-   approve, reject, or edit them inline. New-entity suggestions
-   (proper nouns mentioned in a session note that don't match any existing
-   character/location) are reviewed first, so approving one makes it
-   available as a relation target for proposals reviewed right after it.
-   Approved changes are PATCHed/POSTed to Kanka immediately.
-3. `kanka_wiki_updater/cli/revert.py` undoes applied changes in reverse order — restoring synopses, undoing relation
-   create/update/delete actions, and deleting any newly-created entity (after first undoing anything that pointed at it).
-   By default it undoes the single most recent unreverted batch; with `--journal <id-or-title>` it undoes *every*
-   unreverted change from one journal, deletes that journal's queued proposals, and un-marks the journal as processed
-   so the next sync regenerates genuinely fresh proposals for it.
-4. `kanka_wiki_updater/cli/reset_to_first.py` performs a nuclear undo: resets all entities back to their
-   earliest recorded `previous_entry`, preserving the verbatim `previous_entry_full` so citation tags survive.
-
-## Setup
-
-1. **Get a Kanka API token**: Kanka profile → API → Create New Token.
-   Tokens last ~364 days.
-2. **Get your campaign ID**: visible in the campaign's URL,
-   `kanka.io/w/<campaign_id>/...`.
-3. **In LM Studio**: load a model and start the local server
-   (Developer tab → Start Server). The default port is `1234`, which is also
-   the default `LLM_BASE_URL`; leave `LLM_MODEL` empty to auto-detect the
-   loaded model from the server.
-4. Copy `.env.example` to `.env` and fill in `KANKA_TOKEN` and
-   `KANKA_CAMPAIGN_ID`.
-5. `pip install -r requirements.txt`
-
-## Running
-
-From the project root:
-
-```bash
-python -m kanka_wiki_updater.review.web       # web-based review UI at http://127.0.0.1:5555 (includes sync trigger)
-python -m kanka_wiki_updater.cli revert       # undo the most recent review run, if needed
-python -m kanka_wiki_updater.cli revert --journal "2026-07-25 - Too Many Cooks"   # undo one journal's changes + re-sync it
-python -m kanka_wiki_updater.cli reset -y     # nuclear undo to first recorded state (auto-confirms)
+```
+journals
+   │
+   ▼
+ingest ──▶ entity resolution ──▶ LLM synopsis drafting
+   │
+   ▼
+proposals queue (SQLite)          ← nothing reaches Kanka from here
+   │
+   ▼
+review web UI (approve / reject / edit)
+   │
+   ▼
+apply to Kanka ──▶ applied-log ──▶ revert / reset
 ```
 
-Or install the package and use the CLI entry point:
+1. **Ingest** (`kanka_wiki_updater/sync/ingest_journal.py`) fetches journals newer than the sync
+   cursor and identifies which entities each one mentions — via Kanka's `[entity:N]` link syntax,
+   with a conservative fuzzy name-match fallback for plain prose mentions
+   (`kanka_wiki_updater/core/mentions.py`).
+2. **Draft** — for each mentioned entity, the LLM proposes an updated synopsis built from the
+   journal text and the entity's current entry (`kanka_wiki_updater/sync/synopsis_generator.py`).
+   Journals are processed in in-fiction date order so synopses build chronologically.
+3. **Queue** — proposals are stored in the SQLite database at
+   `{DATA_DIR}/kanka_wiki_updater.db` (default `~/.local/share/kanka_wiki_updater/`, configurable
+   via `DATA_DIR`). Nothing touches Kanka yet.
+4. **Review & apply** — the web UI (`kanka_wiki_updater/review/web/`) is the only way proposals
+   reach Kanka: approvals are applied immediately via `kanka_wiki_updater/sync/sync_engine.py`;
+   rejections are just logged.
+5. **Undo** — `kanka_wiki_updater/cli/revert.py` and `kanka_wiki_updater/cli/reset_to_first.py`
+   reverse applied changes in reverse order using the applied-log.
+
+The frontend is bundler-less ES modules under `review/web/static/js/`; backend routes are split
+into blueprint modules. For the full module map, data model, and design constraints see
+[ARCHITECTURE.md](ARCHITECTURE.md) and [AGENTS.md](AGENTS.md).
+
+## Configuration
+
+Copy `.env.example` to `.env` and fill in the two required variables: `KANKA_TOKEN` and
+`KANKA_CAMPAIGN_ID`. Everything else — journal type filters, batch limits, throttling knobs, LLM
+tuning, data directory — is optional and documented with defaults in
+[`.env.example`](.env.example), which is the authoritative reference.
+
+**LLM providers**: the default is `local` — point `LLM_BASE_URL` at any OpenAI-compatible server
+and leave `LLM_MODEL` empty to auto-detect the loaded model. Set `LLM_PROVIDER=gemini` (with
+`GEMINI_API_KEY` + `GEMINI_MODEL`) for Google Gemini, or `LLM_PROVIDER=opencode` (with
+`OPENCODE_API_KEY`) for OpenCode Zen. If you see JSON parsing failures, try a model with better
+structured-output capability or lower the temperature. Every LLM call logs real token usage to
+stderr (`[llm] provider=... prompt_tokens=... completion_tokens=... finish_reason=...`) — use it
+to size the max-tokens setting; `finish_reason=length` means the cap is too low.
+
+## Notes
+
+- **Session notes location**: this assumes session notes are Kanka **Journal** entities (the normal
+  place for them — Kanka even has a built-in "Session" journal type). If yours live elsewhere
+  (Posts, Notes, ...), `get_journals` in `kanka_wiki_updater/core/kanka_client.py` is the place to
+  adapt, and `SESSION_JOURNAL_TYPES` in `.env` filters which journal types are ingested.
+- **Entity resolution** works best if you use Kanka's `@mention` linking when writing session
+  notes — that gives exact, unambiguous matches. The fuzzy fallback is intentionally conservative;
+  tune its threshold in `kanka_wiki_updater/core/mentions.py` if it over- or under-matches.
+- **Rate limits**: Kanka allows ~30 requests/minute (~90/minute for subscribers). The client paces
+  requests with a shared token bucket by default; adjust the interval/burst settings in `.env` if
+  you're under either limit.
+
+## Development
 
 ```bash
-pip install -e .
-kanka-wiki-updater revert
-kanka-wiki-updater reset
+pytest                 # Python test suite (tests/ mirrors the package layout)
+bun test               # frontend pure-logic tests (tests/js/)
+ruff check .           # lint
+ruff format .          # format
 ```
-
-Run `review.web` after each session — click **Sync** in the Sync tab to fetch new journals,
-generate proposals, and queue them for review. It only looks at journals updated since the last run
-(tracked in the database's `meta` table), so it's safe to run repeatedly without
-reprocessing old notes.
-
-The web review UI (`review.web`) offers a three-tab interface:
-- **New** — journal-tree grouping; new-entity suggestions reviewed first (so approving one makes it available as a relation target for subsequent proposals), then pending updates
-- **Reviewed** — applied and rejected proposals, with diff view (unified or side-by-side)
-- **Sync** — run the sync pipeline from the browser with live SSE output streaming, per-entity progress tracking, cancel support, per-journal retry, and an **Applied changes** panel for journal-granularity revert (with cross-journal conflict warnings)
-
-Keyboard shortcuts: `n`/`p` navigate proposals, `e` edit synopsis, `a` approve all, `s` approve synopsis only, `r` reject, `g` regenerate, `q` close tab.
-
-If a review run published something you didn't mean to (or you just want
-to compare before/after), revert will show you exactly what changed and ask for
-confirmation before undoing it. The default scope is the most recent unreverted
-batch; `--journal` (or the Sync tab's Applied changes panel) reverts every
-unreverted change from one journal and queues it for a fresh re-sync. It won't
-redo something already reverted — see the docstring at
-the top of `revert.py` for the exact rules and limitations.
-
-The web review UI includes a **regenerate** button on truncated or uncertain
-proposals that re-runs them through the LLM with double the token budget,
-giving the model a second chance to produce a complete response. You can also
-toggle between unified and side-by-side diff views for update proposals, edit
-relation types inline (with autocomplete against known types), and approve
-proposals as "Synopsis Only" (syncs just the synopsis without relation changes).
-
-## Notes & things worth tuning
-
-- **Session notes location**: this assumes session notes are Kanka
-  **Journal** entities, which is the normal place for them (Kanka even has
-  a built-in "Session" journal type). If yours live somewhere else (Posts
-  on a "Sessions" entity, Notes, etc.), `get_journals` in `core/kanka_client.py`
-  is the place to adapt.
-- **Entity resolution**: works best if you use Kanka's `@mention` linking
-  when writing session notes — that gives exact, unambiguous matches. The
-  fuzzy fallback in `core/mentions.py` catches plain-text name mentions but is
-  intentionally conservative; tune `threshold` there if it's over- or
-  under-matching.
-- **LLM provider**: defaults to `local` — any local OpenAI-compatible server
-  (LM Studio, Strata, llama.cpp, ...). Set `LLM_BASE_URL` to the server's `/v1`
-  URL (default `http://localhost:1234/v1`), leave `LLM_MODEL` empty to
-  auto-detect the loaded model, and set `LLM_API_KEY` only if the server was
-  started with a key. Set `LLM_PROVIDER=gemini` plus
-  `GEMINI_API_KEY` + `GEMINI_MODEL` in `.env` to use Google Gemini, or set
-  `LLM_PROVIDER=opencode` plus `OPENCODE_API_KEY` (+ optional `OPENCODE_MODEL`) for OpenCode Zen.
-  Provider logic lives in `llm/providers.py`. If you see JSON parsing failures, try a model that's
-  better at structured output, or lower `temperature`. The web UI also supports regenerating truncated proposals (click the regenerate button to re-run through the LLM with 2× token budget).
-  Every LLM call logs its real token usage to stderr (`[llm] provider=... prompt_tokens=... completion_tokens=... finish_reason=...`) — use it to size `LLM_MAX_TOKENS`.
-- **Sync cancellation**: during a sync run from the web UI, click "Cancel" to stop processing
-  further journals. In-flight LLM calls will complete but subsequent journals won't start.
-- **Relation types**: the project ships with a built-in list of common
-  relation labels (`sync/relation_types.py`). On first run it seeds these
-  from defaults; approved new types are persisted in the database's
-  `known_relation_types` table and used for fuzzy matching when the LLM
-  proposes an unfamiliar label. The review UI highlights unknown types with
-  suggestions.
-- **Synopsis-only mode**: synopsis-only is the default; set
-  `GENERATE_RELATIONS=true` in `.env` to also extract relation changes.
-- **Starting attitudes**: `sync/default_attitudes.py` provides suggested
-  starting attitude values (−80 to +85) per relation type, which guide the
-  LLM when creating brand-new relations. You can edit this file to adjust
-  baselines for your campaign.
-- **Rate limits**: Kanka allows 30 requests/minute (90/minute for
-  subscribers). The client throttles to ~1 request every 2.1 seconds by
-  default — lower `KANKA_REQUEST_INTERVAL` in `.env` if you're a subscriber
-  and want more speed.
-- **Nothing auto-publishes.** If you eventually trust it enough to skip the
-  review step, you could wire the sync proposals straight into the
-  apply logic in `sync_engine.apply_proposal()` — but I'd watch it across a few real sessions
-  first, since LLMs will occasionally invent a connection that "sounds
-  right" but isn't actually in the notes.
