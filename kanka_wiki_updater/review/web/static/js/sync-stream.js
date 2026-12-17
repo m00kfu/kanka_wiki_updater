@@ -485,10 +485,11 @@ function _giveUpRetry() {
 //
 // The revert job streams typed frames on the shared /api/sync/output
 // endpoint: 'revert_progress' (per-entry start/done), 'revert_result'
-// (final result dict), plus the generic 'end' frame.  Progress renders
-// inside the loading overlay; the summary toast and panel refresh happen
-// in _finalizeRevert.  Progress state is module-level (not per-connection
-// closures) so idle-timeout reconnects keep the rendered list intact.
+// (final result dict), plus the generic 'end' frame.  Progress shows on
+// the loading overlay's detail line (current entry only); the summary
+// toast and panel refresh happen in _finalizeRevert.  Stream state is
+// module-level (not per-connection closures) so idle-timeout reconnects
+// keep the overlay text intact.
 
 // Cap on consecutive idle-timeout reconnects that deliver no live events
 // (same scale as the sync stream — a slow entry with many relation changes
@@ -496,59 +497,22 @@ function _giveUpRetry() {
 var _REVERT_RECONNECT_LIMIT = 200;
 
 var _revertEventSource = null;
-var _revertRows = []; // per-entry rows, indexed by payload index-1
-var _revertTotal = 0;
 var _revertReconnects = 0;
 var _revertFinished = false;
 var _revertResult = null;
 var _revertLastError = '';
 
-// Create (or fetch) the progress list element inside the loading overlay.
-function _revertProgressList() {
-  var list = document.getElementById('loadingProgressList');
-  if (!list) {
-    list = document.createElement('div');
-    list.id = 'loadingProgressList';
-    list.className = 'loading-progress-list';
-    var overlay = document.getElementById('loadingOverlay');
-    var detail = document.getElementById('loadingDetail');
-    if (overlay && detail && detail.nextSibling) overlay.insertBefore(list, detail.nextSibling);
-    else if (overlay) overlay.appendChild(list);
-  }
-  return list;
-}
-
-function _renderRevertProgress() {
-  var list = _revertProgressList();
-  if (!list) return;
-  while (list.firstChild) list.removeChild(list.firstChild);
-  for (var i = 0; i < _revertRows.length; i++) {
-    var r = _revertRows[i];
-    if (!r) continue;
-    var mark = r.status === 'done' ? '\u2713' : r.status === 'failed' ? '\u2717' : '\u2026';
-    var row = document.createElement('div');
-    row.className = 'loading-progress-item loading-progress-' + r.status;
-    row.textContent = mark + '  ' + r.name + (r.kind ? ' (' + r.kind + ')' : '');
-    list.appendChild(row);
-  }
-  list.scrollTop = list.scrollHeight; // keep the newest entry visible
-}
-
 // Reset per-revert module state.  Called by revertJournal before starting a
-// new stream so a previous run's flags/rows can't suppress the new one.
+// new stream so a previous run's flags can't suppress the new one.
 export function resetRevertUi() {
   if (_revertEventSource) {
     _revertEventSource.close();
     _revertEventSource = null;
   }
-  _revertRows = [];
-  _revertTotal = 0;
   _revertReconnects = 0;
   _revertFinished = false;
   _revertResult = null;
   _revertLastError = '';
-  var list = document.getElementById('loadingProgressList');
-  if (list) list.remove();
 }
 
 function _finalizeRevert(status) {
@@ -558,8 +522,6 @@ function _finalizeRevert(status) {
     _revertEventSource.close();
     _revertEventSource = null;
   }
-  var list = document.getElementById('loadingProgressList');
-  if (list) list.remove();
   hideLoading();
 
   if (_revertResult) {
@@ -600,30 +562,18 @@ export function connectRevertStream(jobId) {
       return;
     }
     if (!data || typeof data.index !== 'number' || typeof data.total !== 'number') return;
-    _revertTotal = data.total;
-    var idx = data.index - 1;
-    while (_revertRows.length < idx) _revertRows.push(null); // lost-frame gap guard
     if (data.phase === 'entry_start') {
-      _revertRows[idx] = { name: data.entity_name || '?', kind: data.kind || '', status: 'running' };
       updateLoading(
         undefined,
         'Reverting ' + data.index + '/' + data.total + ': ' + (data.entity_name || '?') + '\u2026'
       );
     } else if (data.phase === 'entry_done') {
-      _revertRows[idx] = {
-        name: data.entity_name || '?',
-        kind: data.kind || '',
-        status: data.ok === false ? 'failed' : 'done',
-      };
       var mark = data.ok === false ? '\u2717' : '\u2713';
       updateLoading(
         undefined,
         'Reverted ' + data.index + '/' + data.total + ' \u2014 ' + (data.entity_name || '?') + ' ' + mark
       );
-    } else {
-      return;
     }
-    _renderRevertProgress();
   });
 
   _revertEventSource.addEventListener('revert_result', function (e) {
