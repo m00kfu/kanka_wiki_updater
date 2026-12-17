@@ -364,11 +364,13 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
     cbs = merge_callbacks(callbacks)
 
     # --- Phase 1: Build entity index ----------------------------------------
+    cbs['sync_phase']('indexing', None)
     logger.info('Building character/location index...')
     index = build_entity_index(client)
     name_to_id = {data['name']: eid for eid, data in index.items()}
 
     last_sync = state.get_last_sync()
+    cbs['sync_phase']('fetching_journals', {'since': last_sync})
     logger.info('Fetching journals since: %s', last_sync or '(beginning -- full history)')
     journals = client.get_journals(since=last_sync, journal_types=config.SESSION_JOURNAL_TYPES or None)
     logger.info('Fetched %d journal(s) from Kanka.', len(journals))
@@ -400,6 +402,7 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
     total_journals_processed = 0
     total_entities_processed = 0
 
+    cbs['sync_phase']('discovered', {'total': len(to_process)})
     cbs['sync_started'](len(to_process), None)
 
     for i, journal in enumerate(to_process, start=1):
@@ -408,6 +411,7 @@ def run_ingest(client=None, callbacks=None, limit=None, cancelled_event=None):
             logger.info('\nSync cancelled by user after processing %d journal(s).', total_journals_processed)
             break
 
+        cbs['sync_phase']('journal', {'index': i, 'total': len(to_process), 'name': journal.get('name', '')})
         t0 = time.time()
         result = _process_journal(
             journal,
@@ -494,6 +498,7 @@ def run_single_journal(client, journal_name, callbacks=None, cancelled_event=Non
     """
     cbs = merge_callbacks(callbacks)
 
+    cbs['sync_phase']('indexing', None)
     logger.info('Building character/location index...')
     index = build_entity_index(client)
     # Known-entity names for new-entity dedup: the index is keyed by entity
@@ -507,6 +512,7 @@ def run_single_journal(client, journal_name, callbacks=None, cancelled_event=Non
     journal_data = None
     # No `since` filter: the sync cursor may already have advanced past this
     # journal, and a retry must still find it.
+    cbs['sync_phase']('fetching_journals', {'since': None})
     for j in client.get_journals(journal_types=config.SESSION_JOURNAL_TYPES or None):
         if j.get('name') == journal_name:
             journal_data = j
@@ -515,6 +521,7 @@ def run_single_journal(client, journal_name, callbacks=None, cancelled_event=Non
     if journal_data is None:
         raise RuntimeError(f'Journal not found: {journal_name}')
 
+    cbs['sync_phase']('journal', {'index': 1, 'total': 1, 'name': journal_name})
     logger.info("Re-processing journal '%s'", journal_name)
     return _process_journal(
         journal_data,

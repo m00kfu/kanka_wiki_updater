@@ -24,6 +24,7 @@ Usage
         'journal_completed':    lambda j, n_ent, n_sug: ...,
         'sync_started':         lambda total_j, est_e: ...,
         'sync_completed':       lambda total_prop, total_new: ...,
+        'sync_phase':           lambda phase, detail: ...,
         'journal_entities_discovered': lambda j, names: ...,
     })
 
@@ -58,6 +59,11 @@ class IngestCallbacks(TypedDict):
     sync_started: Callable[[int, int | None], None]
     # (total_proposals, total_new_entities)
     sync_completed: Callable[[int, int], None]
+    # (phase, detail) — startup/progress phase marker (e.g. 'indexing',
+    # 'fetching_journals', 'discovered', 'journal').  ``detail`` is a
+    # phase-specific dict or None; see the web UI's syncPhaseText for the
+    # known phase/detail shapes.
+    sync_phase: Callable[[str, dict | None], None]
     # (journal_name, entity_names)
     journal_entities_discovered: Callable[[str, list[str]], None]
 
@@ -72,6 +78,7 @@ def default_callbacks() -> IngestCallbacks:
         'journal_completed': lambda journal_name, entities_processed, suggestions_count: None,
         'sync_started': lambda total_journals, total_entities_estimate: None,
         'sync_completed': lambda total_proposals, total_new_entities: None,
+        'sync_phase': lambda phase, detail: None,
         'journal_entities_discovered': lambda journal_name, entity_names: None,
     }
 
@@ -106,6 +113,9 @@ EVENT_PROPOSAL_PUSHED = 'proposal_pushed'
 EVENT_STATUS_CHANGE = 'status_change'
 EVENT_SYNC_START = 'sync_start'
 EVENT_SYNC_COMPLETE = 'sync_complete'
+# Startup/progress phase marker emitted while no entity cards exist yet
+# (e.g. 'indexing', 'fetching_journals', 'discovered', 'journal').
+EVENT_SYNC_PHASE = 'sync_phase'
 # Journal-revert job progress (emitted by the revert web route's worker):
 # 'revert_progress' carries per-entry start/done payloads, 'revert_result'
 # the final revert_journal result dict.

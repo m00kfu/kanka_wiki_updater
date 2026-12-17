@@ -46,7 +46,7 @@ def _seed_job(job_id, status, buffer=None, progress=None, error=None):
 
 
 class TestDefaultCallbacks:
-    """Verify all 8 event type keys exist and are callable no-ops."""
+    """Verify all 9 event type keys exist and are callable no-ops."""
 
     def test_all_event_keys_present(self):
         from kanka_wiki_updater.sync.sync_events import default_callbacks
@@ -59,6 +59,7 @@ class TestDefaultCallbacks:
             'new_entity_suggestion',
             'journal_completed',
             'sync_started',
+            'sync_phase',
             'sync_completed',
             'journal_entities_discovered',
         }
@@ -96,6 +97,10 @@ class TestDefaultCallbacks:
         # sync_started(total_journals, total_entities_estimate)
         assert cbs['sync_started'](5, None) is None
         assert cbs['sync_started'](0, 3) is None
+
+        # sync_phase(phase, detail)
+        assert cbs['sync_phase']('indexing', None) is None
+        assert cbs['sync_phase']('journal', {'index': 1, 'total': 2, 'name': 'X'}) is None
 
         # sync_completed(total_proposals, total_new_entities)
         assert cbs['sync_completed'](10, 2) is None
@@ -583,6 +588,158 @@ class TestSSECallbackEmitter:
         data = json.loads(line.split('\n')[1][6:])
         assert data['status'] == 'completed'
 
+    def test_emitter_sync_phase_event(self, app_with_queue):
+        from kanka_wiki_updater.review.web import EVENT_SYNC_PHASE, _SSECallbackEmitter, sse
+
+        job_id = 'test-phase-job'
+        buffer = []
+        sse._sync_buffers[job_id] = buffer
+
+        emitter = _SSECallbackEmitter(job_id)
+        emitter.sync_phase('journal', {'index': 1, 'total': 3, 'name': 'Session 1'})
+
+        assert len(buffer) == 1
+        line = buffer[0]
+        assert f'event: {EVENT_SYNC_PHASE}' in line
+        data = json.loads(line.split('\n')[1][6:])
+        assert data['phase'] == 'journal'
+        assert data['detail'] == {'index': 1, 'total': 3, 'name': 'Session 1'}
+
+    def test_emitter_sync_phase_null_detail(self, app_with_queue):
+        from kanka_wiki_updater.review.web import EVENT_SYNC_PHASE, _SSECallbackEmitter, sse
+
+        job_id = 'test-phase-null-job'
+        buffer = []
+        sse._sync_buffers[job_id] = buffer
+
+        emitter = _SSECallbackEmitter(job_id)
+        emitter.sync_phase('indexing')
+
+        assert len(buffer) == 1
+        assert f'event: {EVENT_SYNC_PHASE}' in buffer[0]
+        data = json.loads(buffer[0].split('\n')[1][6:])
+        assert data == {'phase': 'indexing', 'detail': None}
+
+
+# ============================================================================
+# Sync startup-phase emission (sync_phase callbacks from the ingest core)
+# ============================================================================
+
+
+class TestIngestPhaseEmission:
+    """run_ingest / run_single_journal emit sync_phase markers in a stable
+    order, each per-journal marker immediately before its processing call.
+
+    The ingest core is mocked down to the callback boundaries: entity index,
+    state cursor/processed-ids, relation tracker, and _process_journal are
+    all patched so only the callback sequence is under test.
+    """
+
+    @staticmethod
+    def _patch_ingest(monkeypatch):
+        from kanka_wiki_updater.sync import ingest_journal as ij
+
+        monkeypatch.setattr(ij, 'build_entity_index', lambda client: {})
+        monkeypatch.setattr(ij.state, 'get_last_sync', lambda: None)
+        monkeypatch.setattr(ij.state, 'get_processed_journal_ids', lambda: set())
+        monkeypatch.setattr(ij.state, 'mark_journal_processed', lambda jid, title=None: None)
+        monkeypatch.setattr(ij.state, 'set_last_sync', lambda ts: None)
+
+        class _Tracker:
+            def load(self):
+                pass
+
+        monkeypatch.setattr(ij, 'RelationTypeTracker', _Tracker)
+        return ij
+
+    @staticmethod
+    def _phase_recorder(log):
+        def _phase(phase, detail):
+            log.append(('phase', phase, detail))
+
+        return _phase
+
+    def test_run_ingest_phase_order(self, monkeypatch):
+        ij = self._patch_ingest(monkeypatch)
+
+        journals = [
+            {'id': 2, 'name': 'Session B', 'updated_at': '2026-02-02T00:00:00', 'created_at': '2026-01-02T00:00:00'},
+            {'id': 1, 'name': 'Session A', 'updated_at': '2026-01-01T00:00:00', 'created_at': '2025-12-02T00:00:00'},
+        ]
+        client = umock.Mock()
+        client.get_journals.return_value = journals
+
+        log = []
+        monkeypatch.setattr(
+            ij,
+            '_process_journal',
+            lambda journal, index, known_names, cbs, tracker, cancelled_event=None, label=None: (
+                log.append(('process', journal['id']))
+                or {'updates_queued': 0, 'new_entities': 0, 'has_units': False, 'cancelled': False}
+            ),
+        )
+
+        summary = ij.run_ingest(
+            client=client,
+            callbacks={
+                'sync_phase': self._phase_recorder(log),
+                'sync_started': lambda total, est: log.append(('started', total)),
+                'sync_completed': lambda p, n: log.append(('completed', p, n)),
+            },
+        )
+        assert summary['journals_processed'] == 2
+
+        phases = [(e[1], e[2]) for e in log if e[0] == 'phase']
+        assert phases == [
+            ('indexing', None),
+            ('fetching_journals', {'since': None}),
+            ('discovered', {'total': 2}),
+            ('journal', {'index': 1, 'total': 2, 'name': 'Session A'}),  # oldest-first sort
+            ('journal', {'index': 2, 'total': 2, 'name': 'Session B'}),
+        ]
+        # Every per-journal marker is emitted immediately before processing
+        # that journal — the UI shows "Processing journal i/N" while the
+        # (long) LLM call runs.
+        for i, entry in enumerate(log):
+            if entry[0] == 'phase' and entry[1] == 'journal':
+                assert log[i + 1][0] == 'process', f'journal phase at {i} not followed by processing'
+        assert [e[1] for e in log if e[0] == 'process'] == [1, 2]
+        assert ('started', 2) in log
+        assert log[-1][0] == 'completed'
+
+    def test_run_single_journal_phase_order(self, monkeypatch):
+        ij = self._patch_ingest(monkeypatch)
+
+        client = umock.Mock()
+        client.get_journals.return_value = [
+            {'id': 9, 'name': 'Other Journal'},
+            {'id': 1, 'name': 'Target Journal'},
+        ]
+
+        log = []
+        monkeypatch.setattr(
+            ij,
+            '_process_journal',
+            lambda journal, index, known_names, cbs, tracker, cancelled_event=None, label=None: (
+                log.append(('process', journal['id']))
+                or {'updates_queued': 0, 'new_entities': 0, 'has_units': False, 'cancelled': False}
+            ),
+        )
+
+        ij.run_single_journal(
+            client,
+            'Target Journal',
+            callbacks={'sync_phase': self._phase_recorder(log)},
+        )
+
+        phases = [(e[1], e[2]) for e in log if e[0] == 'phase']
+        assert phases == [
+            ('indexing', None),
+            ('fetching_journals', {'since': None}),  # retry ignores the sync cursor
+            ('journal', {'index': 1, 'total': 1, 'name': 'Target Journal'}),
+        ]
+        assert [e[1] for e in log if e[0] == 'process'] == [1]  # found by name, not position
+
 
 class TestWebSyncCallbacks:
     """Test that web sync callbacks correctly wire to SSE emission."""
@@ -788,6 +945,7 @@ VALID_CALLBACK_KEYS = frozenset(
         'new_entity_suggestion',
         'journal_completed',
         'sync_started',
+        'sync_phase',
         'sync_completed',
         'journal_entities_discovered',
     ]

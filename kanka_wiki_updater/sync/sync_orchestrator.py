@@ -160,6 +160,21 @@ def set_entity_status(job_id, key, status, **extra):
         progress[key] = entry
 
 
+def set_job_phase(job_id, phase, detail=None):
+    """Record the current startup/progress phase on the job record.
+
+    The web layer uses this so the status-poll fallback can show the same
+    phase text the SSE ``sync_phase`` frames carry (e.g. while the entity
+    index is still being built).  Unknown job IDs are ignored — mirrors
+    :func:`set_entity_status`.
+    """
+    job = _jobs.get(job_id)
+    if job is None:
+        return
+    with _lock:
+        job['phase'] = {'phase': phase, 'detail': detail}
+
+
 # ── Public API ──────────────────────────────────────────────────────────────
 
 
@@ -189,6 +204,7 @@ def create_job(id_prefix='sync'):
             'started_at': None,
             'finished_at': None,
             'progress': {},
+            'phase': None,
             'error': None,
             'result': None,
             'cancel_event': threading.Event(),
@@ -342,9 +358,11 @@ def get_job_status(job_id):
     Returns
     -------
     dict or None
-        ``{'job_id', 'status', 'started_at', 'finished_at', 'progress', 'error',
-        'result'}`` or ``None`` if the job does not exist.  ``result`` holds
-        the worker body's return value (``None`` until the job completes).
+        ``{'job_id', 'status', 'started_at', 'finished_at', 'progress', 'phase',
+        'error', 'result'}`` or ``None`` if the job does not exist.
+        ``result`` holds the worker body's return value (``None`` until the
+        job completes); ``phase`` is the latest ``{'phase', 'detail'}`` marker
+        (``None`` until one is set).
     """
     with _lock:
         job = _jobs.get(job_id)
@@ -356,6 +374,7 @@ def get_job_status(job_id):
             'started_at': job.get('started_at'),
             'finished_at': job.get('finished_at'),
             'progress': dict(job.get('progress', {})),
+            'phase': job.get('phase'),
             'error': job.get('error'),
             'result': job.get('result'),
         }
@@ -368,7 +387,7 @@ def list_jobs():
     -------
     list[dict]
         Each entry has ``job_id``, ``status``, ``started_at``,
-        ``finished_at``, ``error``, ``result`` (no progress data).
+        ``finished_at``, ``phase``, ``error``, ``result`` (no progress data).
     """
     with _lock:
         return [
@@ -377,6 +396,7 @@ def list_jobs():
                 'status': job['status'],
                 'started_at': job.get('started_at'),
                 'finished_at': job.get('finished_at'),
+                'phase': job.get('phase'),
                 'error': job.get('error'),
                 'result': job.get('result'),
             }

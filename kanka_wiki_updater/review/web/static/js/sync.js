@@ -4,7 +4,7 @@
 import { apiCall } from './api.js';
 import { renderContent } from './review.js';
 import { hideLoading, showLoading, showToast } from './ui.js';
-import { appendTextWithBreaks, makeEl } from './util.js';
+import { appendTextWithBreaks, makeEl, syncPhaseText } from './util.js';
 import { hooks, state } from './state.js';
 import { connectRevertStream, connectRetryStream, connectSyncStream, resetRevertUi } from './sync-stream.js';
 
@@ -166,8 +166,9 @@ function renderSyncContent(content) {
   }
 
   // If there are no entities yet but sync is running, show a loading hint
+  // driven by the latest sync_phase marker (falls back to the legacy text).
   if (order.length === 0) {
-    container.appendChild(makeEl('div', 'sync-empty-hint', 'Waiting for first entities...'));
+    container.appendChild(makeEl('div', 'sync-empty-hint', syncPhaseText(state.syncPhase)));
   }
 
   container.appendChild(skippedEntitiesSection());
@@ -477,6 +478,7 @@ export async function retryJournal(journalName) {
   }
 
   showLoading('Re-syncing journal...', 'Processing: ' + journalName);
+  state.syncPhase = null; // fresh retry: phase text starts from the first frame
 
   var result = await apiCall('/api/sync/retry-journal', 'POST', { journal: journalName });
   if (!result || !result.job_id) {
@@ -542,6 +544,7 @@ export async function runSync() {
   // Clear previous sync state
   state.syncEntities = {};
   state.syncJournalOrder = [];
+  state.syncPhase = null; // fresh run: no phase until the first sync_phase frame
 
   var result = await apiCall('/api/sync/run', 'POST');
   if (!result || !result.job_id) return;

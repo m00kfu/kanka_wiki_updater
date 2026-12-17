@@ -6,6 +6,7 @@
 import { apiCall } from './api.js';
 import { renderSidebar, updateStats } from './tree.js';
 import { hideLoading, showCompletionSummary, showLoading, showToast, updateLoading } from './ui.js';
+import { syncPhaseText } from './util.js';
 import { hooks, proposals, state } from './state.js';
 
 // ── Sync SSE stream lifecycle ──────────────────────────────
@@ -41,6 +42,9 @@ export function connectSyncStream(jobId) {
         var job = _findStatusJob(data, state.currentSyncJob.job_id);
         if (!job) return;
         state.currentSyncJob.status = job.status;
+        // Restore the phase hint from the job record — frames already
+        // delivered don't replay, so the poll fallback needs its own source.
+        if (job.phase) state.syncPhase = job.phase;
         hooks.renderSyncContent();
         if (job.status in { completed: 1, error: 1, cancelled: 1 }) {
           // Job finished while disconnected — finalize so the New tab picks
@@ -198,6 +202,22 @@ export function connectSyncStream(jobId) {
     }
   });
 
+  // Startup/progress phase events — hint text while no entity cards exist
+  // yet (indexing / fetching / discovered / per-journal).  Also drives the
+  // badge-area hint re-render so the text updates live.
+  state.syncEventSource.addEventListener('sync_phase', function (e) {
+    state.syncReconnects = 0; // live event: reset the idle-reconnect guard
+    var data;
+    try {
+      data = JSON.parse(e.data);
+    } catch (_) {
+      return;
+    }
+    if (!data || !data.phase) return;
+    state.syncPhase = { phase: data.phase, detail: data.detail || null };
+    hooks.renderSyncContent();
+  });
+
   // Stream end — the payload tells us whether the job is really done or the
   // stream just hit its idle timeout while the job keeps running.
   state.syncEventSource.addEventListener('end', function (e) {
@@ -249,6 +269,7 @@ function _pollSyncStatusUntilDone(jobId) {
           return;
         }
         state.currentSyncJob.status = job.status;
+        if (job.phase) state.syncPhase = job.phase; // keep the hint text fresh
         hooks.renderSyncContent();
       })
       .catch(function () {
@@ -331,6 +352,21 @@ export function connectRetryStream(jobId) {
     hooks.loadProposals();
   });
 
+  state.retryEventSource.addEventListener('sync_phase', function (e) {
+    state.retryReconnects = 0; // live event: reset the idle-reconnect guard
+    var data;
+    try {
+      data = JSON.parse(e.data);
+    } catch (_) {
+      return;
+    }
+    if (!data || !data.phase) return;
+    state.syncPhase = { phase: data.phase, detail: data.detail || null };
+    // Retry shows the loading overlay, not the panel hint — update the
+    // overlay detail line instead.
+    updateLoading(undefined, syncPhaseText(state.syncPhase));
+  });
+
   state.retryEventSource.addEventListener('status_change', function (e) {
     var data;
     try {
@@ -404,6 +440,10 @@ export function connectRetryStream(jobId) {
         if (job && (job.status === 'completed' || job.status === 'error' || job.status === 'cancelled')) {
           _finalizeRetry();
         } else if (state.retryReconnects <= _RETRY_RECONNECT_LIMIT) {
+          if (job && job.phase) {
+            state.syncPhase = job.phase;
+            updateLoading(undefined, syncPhaseText(state.syncPhase));
+          }
           state.retryReconnects++;
           setTimeout(function () {
             if (state.retryEventSource) return;

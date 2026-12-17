@@ -29,6 +29,7 @@ from kanka_wiki_updater.sync.sync_events import EVENT_ENTITY_PROGRESS as EVENT_E
 from kanka_wiki_updater.sync.sync_events import EVENT_PROPOSAL_PUSHED as EVENT_PROPOSAL_PUSHED
 from kanka_wiki_updater.sync.sync_events import EVENT_STATUS_CHANGE as EVENT_STATUS_CHANGE
 from kanka_wiki_updater.sync.sync_events import EVENT_SYNC_COMPLETE as EVENT_SYNC_COMPLETE
+from kanka_wiki_updater.sync.sync_events import EVENT_SYNC_PHASE as EVENT_SYNC_PHASE
 from kanka_wiki_updater.sync.sync_events import EVENT_SYNC_START as EVENT_SYNC_START
 
 

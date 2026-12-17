@@ -288,6 +288,42 @@ class TestSetEntityStatus:
         so.set_entity_status('nonexistent', ('J', 'E'), 'pending')  # no error
 
 
+# ── set_job_phase (sync startup phases) ─────────────────────────────────────
+
+
+class TestSetJobPhase:
+    """set_job_phase records the current phase on the job record.
+
+    The web status-poll fallback reads ``phase`` back from get_job_status /
+    list_jobs so reconnects can restore the hint text without SSE frames.
+    """
+
+    def test_new_job_has_no_phase(self, so):
+        job_id = so.create_job()
+        assert so.get_job_status(job_id)['phase'] is None
+
+    def test_set_job_phase_updates_record(self, so):
+        job_id = so.create_job()
+        so.set_job_phase(job_id, 'indexing', None)
+        st = so.get_job_status(job_id)
+        assert st['phase'] == {'phase': 'indexing', 'detail': None}
+
+    def test_set_job_phase_overwrites_with_detail(self, so):
+        job_id = so.create_job()
+        so.set_job_phase(job_id, 'journal', {'index': 2, 'total': 5, 'name': 'Session 2'})
+        st = so.get_job_status(job_id)
+        assert st['phase'] == {'phase': 'journal', 'detail': {'index': 2, 'total': 5, 'name': 'Session 2'}}
+
+    def test_phase_exposed_in_list_jobs(self, so):
+        job_id = so.create_job()
+        so.set_job_phase(job_id, 'fetching_journals', {'since': None})
+        entry = next(j for j in so.list_jobs() if j['job_id'] == job_id)
+        assert entry['phase'] == {'phase': 'fetching_journals', 'detail': {'since': None}}
+
+    def test_unknown_job_is_safe_noop(self, so):
+        so.set_job_phase('no-such-job', 'indexing')  # must not raise
+
+
 # ── Thread safety (U1) ────────────────────────────────────────────────────
 
 

@@ -25,6 +25,7 @@ from kanka_wiki_updater.sync.sync_events import (
     EVENT_ENTITY_PROGRESS,
     EVENT_PROPOSAL_PUSHED,
     EVENT_STATUS_CHANGE,
+    EVENT_SYNC_PHASE,
 )
 
 _sync_buffers: dict[str, deque] = {}
@@ -88,6 +89,13 @@ class _SSECallbackEmitter:
     def status_change(self, status):
         """Emit a top-level status_change event."""
         self._append(EVENT_STATUS_CHANGE, {'status': status})
+
+    def sync_phase(self, phase, detail=None):
+        """Emit a sync_phase event — startup/progress marker while no entity
+        cards exist yet (e.g. 'indexing', 'fetching_journals', 'discovered',
+        'journal').  *detail* is a phase-specific dict or None.
+        """
+        self._append(EVENT_SYNC_PHASE, {'phase': phase, 'detail': detail})
 
 
 def attach_buffer(job_id):

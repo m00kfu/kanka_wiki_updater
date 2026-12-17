@@ -36,3 +36,35 @@ export function stripHtml(html) {
 export function isSafeJournalUrl(url) {
   return Boolean(url) && url.indexOf('https://') === 0;
 }
+
+// Human-readable hint for a sync startup/progress phase marker — the
+// {phase, detail} object emitted by the backend 'sync_phase' SSE event (or
+// the job record's 'phase' field used by the poll fallback).  Returns the
+// legacy placeholder text when no phase is known yet.
+export function syncPhaseText(phaseState) {
+  var phase = phaseState && phaseState.phase;
+  var detail = (phaseState && phaseState.detail) || {};
+  switch (phase) {
+    case 'indexing':
+      return 'Building entity index\u2026';
+    case 'fetching_journals':
+      return detail.since ? 'Fetching journals since ' + detail.since + '\u2026' : 'Fetching journals\u2026';
+    case 'discovered':
+      var total = typeof detail.total === 'number' ? detail.total : 0;
+      return 'Found ' + total + ' journal' + (total !== 1 ? 's' : '') + ' to process\u2026';
+    case 'journal':
+      if (typeof detail.index === 'number' && typeof detail.total === 'number') {
+        return (
+          'Processing journal ' +
+          detail.index +
+          '/' +
+          detail.total +
+          (detail.name ? ': ' + detail.name : '') +
+          '\u2026'
+        );
+      }
+      return detail.name ? 'Processing ' + detail.name + '\u2026' : 'Processing journal\u2026';
+    default:
+      return 'Waiting for first entities...';
+  }
+}

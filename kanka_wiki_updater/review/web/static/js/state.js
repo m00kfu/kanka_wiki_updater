@@ -28,6 +28,7 @@ export const state = {
   syncEventSource: null, // EventSource reference for proper cleanup
   syncEnded: false, // guard: prevent auto-reconnect after 'end' event
   syncReconnects: 0, // consecutive idle-timeout reconnects without live events
+  syncPhase: null, // latest sync_phase marker {phase, detail} → startup hint text
   retryReconnects: 0, // same guard for the journal-retry stream
   retryEventSource: null, // EventSource for journal retry SSE
   knownRelationTypes: [], // global cache for autocomplete

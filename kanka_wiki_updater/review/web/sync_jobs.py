@@ -122,6 +122,13 @@ def _make_ingest_callbacks(job_id, run_id):
     def on_sync_started(total_journals, total_entities_estimate):
         emitter.status_change('running')
 
+    def on_sync_phase(phase, detail):
+        # Record on the job record so the status-poll fallback (and
+        # reconnects, which don't replay already-delivered frames) can
+        # restore the phase text, then stream the frame to live clients.
+        sync_orchestrator.set_job_phase(job_id, phase, detail)
+        emitter.sync_phase(phase, detail)
+
     def on_sync_completed(total_proposals, total_new_entities):
         """No-op: terminal job status is owned by the orchestrator."""
 
@@ -133,6 +140,7 @@ def _make_ingest_callbacks(job_id, run_id):
             'new_entity_suggestion': on_new_entity_suggestion,
             'journal_completed': on_journal_completed,
             'sync_started': on_sync_started,
+            'sync_phase': on_sync_phase,
             'journal_entities_discovered': on_journal_entities_discovered,
             'sync_completed': on_sync_completed,
         }
