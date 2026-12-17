@@ -560,6 +560,104 @@ class TestSyncOutputEndFrames:
         assert data['active'] is False
 
 
+class TestSyncStreamProgressDedup:
+    """M14: entity_progress transitions delivered through the emitter must not
+    also be replayed from orchestrator progress state.
+
+    sync_jobs.py calls BOTH set_entity_status(...) and emitter.entity_progress(...)
+    for every transition, so the same transition exists twice: once as a
+    serialized buffer frame, once in the orchestrator progress dict.  The
+    generator drains buffer frames and marks their (journal_name, name) keys as
+    seen, so the replay loop skips them — each transition is delivered exactly
+    once per client.  Replay is still needed for entries set directly (tests)
+    or whose frames were lost, so the recovery path must keep working.
+    """
+
+    _JOB = 'sync-dedup'
+
+    @staticmethod
+    def _seed():
+        """Seed a fake running orchestrator job + SSE buffer (no thread)."""
+        import threading
+        import time
+        from collections import deque
+
+        from kanka_wiki_updater.review.web import sse
+        from kanka_wiki_updater.sync import sync_orchestrator as so
+
+        so._jobs[TestSyncStreamProgressDedup._JOB] = {
+            'status': 'running',
+            'started_at': time.time(),
+            'finished_at': None,
+            'progress': {},
+            'error': None,
+            'cancel_event': threading.Event(),
+            '_registered_at': time.time(),
+        }
+        sse._sync_buffers[TestSyncStreamProgressDedup._JOB] = deque()
+        return sse, so
+
+    def _drive(self, app_with_queue, monkeypatch):
+        """Drive the SSE generator to completion (idle timeout 0) and return
+        the list of yielded frames."""
+        from kanka_wiki_updater.review.web import sse
+
+        monkeypatch.setattr(sse, '_SSE_IDLE_TIMEOUT', 0)
+        app = app_with_queue.application
+        with app.test_request_context(f'/api/sync/output?job_id={self._JOB}'):
+            resp = app.view_functions['sync.sync_output']()
+            return list(resp.response)
+
+    @staticmethod
+    def _progress_frames(frames):
+        return [f for f in frames if f.startswith('event: entity_progress')]
+
+    def test_buffered_transition_delivered_once(self, app_with_queue, monkeypatch):
+        """A transition present in BOTH the buffer and orchestrator progress
+        is delivered exactly once (the buffer frame wins; replay skips it)."""
+        import json
+
+        sse, so = self._seed()
+        so.set_entity_status(self._JOB, ('Journal A', 'Alice'), 'done')
+        payload = {'status': 'done', 'name': 'Alice', 'journal_name': 'Journal A'}
+        sse._sync_buffers[self._JOB].append('event: entity_progress\ndata: ' + json.dumps(payload) + '\n\n')
+
+        frames = self._drive(app_with_queue, monkeypatch)
+        progress_frames = self._progress_frames(frames)
+        assert len(progress_frames) == 1
+        assert json.loads(progress_frames[0].split('data: ', 1)[1]) == payload
+
+    def test_orchestrator_only_entry_still_replayed(self, app_with_queue, monkeypatch):
+        """Recovery path preserved: a progress entry with NO buffered frame
+        (direct set_entity_status call, or frame lost on a previous
+        connection) is still replayed to the client."""
+        import json
+
+        _, so = self._seed()
+        so.set_entity_status(self._JOB, ('Journal B', 'Bob'), 'error', error_message='boom')
+
+        frames = self._drive(app_with_queue, monkeypatch)
+        progress_frames = self._progress_frames(frames)
+        assert len(progress_frames) == 1
+        data = json.loads(progress_frames[0].split('data: ', 1)[1])
+        assert data['name'] == 'Bob'
+        assert data['journal_name'] == 'Journal B'
+        assert data['error_message'] == 'boom'
+
+    def test_progress_key_helper_ignores_other_frames(self):
+        """_progress_key_from_frame marks only entity_progress frames that
+        carry both name and journal_name — other frame types (and the
+        journal-complete marker) yield None."""
+        from kanka_wiki_updater.review.web.sse import _progress_key_from_frame
+
+        full = 'event: entity_progress\ndata: {"name": "A", "journal_name": "J"}\n\n'
+        assert _progress_key_from_frame(full) == ('J', 'A')
+        assert _progress_key_from_frame('event: entity_progress\ndata: {"status": "done"}\n\n') is None
+        assert _progress_key_from_frame('event: status_change\ndata: {"status": "completed"}\n\n') is None
+        assert _progress_key_from_frame('event: end\ndata: {"status": "running"}\n\n') is None
+        assert _progress_key_from_frame('garbage') is None
+
+
 class TestSyncJobRegistry:
     """M9: sync routes share the orchestrator's single job registry."""
 
@@ -1066,6 +1164,88 @@ class TestTreeStateSources:
         js = self._get_js(app_with_queue, 'sync-stream.js')
         assert "ensureTabState('new')" in js
         assert 'state.treeState.per_tab.new && Array.isArray' not in js
+
+
+class TestSSELifecycleSources:
+    """Frontend source assertions for audit item 10 (SSE lifecycle cleanup).
+
+    sync-stream.js / sync.js are checked for the close-before-open guard,
+    retry terminal-status propagation, poll-handle tracking, the deferred
+    state wipe on run failure, and the retry running-sync guard.  Both
+    modules are fetched individually (sync-stream.js is not in JS_MODULES).
+    """
+
+    def _get_js(self, app_with_queue, name):
+        resp = app_with_queue.get('/static/js/' + name)
+        assert resp.status_code == 200, f'missing frontend module: {name}'
+        return resp.data.decode()
+
+    def test_close_before_open_in_connect_sync_stream(self, app_with_queue):
+        """M2: connectSyncStream closes any live previous stream (and kills
+        the overflow poller) BEFORE opening a new EventSource."""
+        js = self._get_js(app_with_queue, 'sync-stream.js')
+        fn = js[js.index('export function connectSyncStream(jobId) {') :]
+        head = fn[: fn.index('state.syncEventSource = new EventSource(')]
+        assert 'state.syncEventSource.close();' in head
+        assert '_clearSyncPoll();' in head
+
+    def test_retry_finalize_propagates_terminal_status(self, app_with_queue):
+        """M3: _finalizeRetry toasts per terminal status; the retry end and
+        poll paths pass the job's real outcome; 'cancelled' stops the timer
+        and updates the badge."""
+        js = self._get_js(app_with_queue, 'sync-stream.js')
+        assert 'function _finalizeRetry(status, error)' in js
+        assert "showToast('Journal re-sync failed'" in js
+        assert "showToast('Journal re-sync cancelled'" in js
+        assert "showToast('Journal re-sync complete'" in js
+        assert '_finalizeRetry(endStatus, endData.error);' in js  # end handler
+        assert '_finalizeRetry(job.status, job.error);' in js  # poll fallback
+        # Retry status_change terminal branch includes cancelled (the main
+        # stream handler uses the `in { ... }` form, so this is unique).
+        assert "data.status === 'completed' || data.status === 'error' || data.status === 'cancelled'" in js
+
+    def test_poll_handles_tracked_and_cleared(self, app_with_queue):
+        """M4: both fallback pollers store their interval handle; every
+        finalize/reset path clears it; raw clearInterval stays confined to
+        the two helpers."""
+        js = self._get_js(app_with_queue, 'sync-stream.js')
+        assert 'var _syncPollHandle = null;' in js
+        assert 'var _revertPollHandle = null;' in js
+        assert '_syncPollHandle = setInterval(function ()' in js
+        assert '_revertPollHandle = setInterval(function ()' in js
+        assert js.count('clearInterval(') == 2  # only inside _clearSyncPoll/_clearRevertPoll
+        # connect head, poll start, poll terminal, _finalizeSync (sync) /
+        # resetRevertUi, _finalizeRevert, poll start, poll terminal (revert).
+        assert js.count('_clearSyncPoll();') == 4
+        assert js.count('_clearRevertPoll();') == 4
+
+    def test_find_status_job_exact_by_default(self, app_with_queue):
+        """M4: _findStatusJob exact-matches by default; only the sync onerror
+        path opts into the newest-job fallback; vanished job records
+        short-circuit instead of reconnect-looping."""
+        js = self._get_js(app_with_queue, 'sync-stream.js')
+        assert 'function _findStatusJob(data, jobId, allowNewest)' in js
+        assert js.count('_findStatusJob(data, state.currentSyncJob.job_id, true)') == 1
+        assert '_findStatusJob(data, jobId, true)' not in js
+        assert 'unrecoverable; give up' in js  # retry onerror -> _giveUpRetry
+        assert 'unrecoverable; finalize as' in js  # revert onerror -> _finalizeRevert('error')
+
+    def test_run_sync_wipes_state_after_start_check(self, app_with_queue):
+        """M6: runSync clears the previous run's state only AFTER the start
+        request succeeded — a failed start leaves the UI untouched."""
+        js = self._get_js(app_with_queue, 'sync.js')
+        fn = js[js.index('export async function runSync()') :]
+        assert fn.index('if (!result || !result.job_id) return;') < fn.index('state.syncEntities = {};')
+        assert 'Clear previous sync state only AFTER the run actually started (M6)' in js
+
+    def test_retry_journal_guarded_against_running_sync(self, app_with_queue):
+        """M7: retryJournal refuses to start a re-sync while the main sync
+        is still running — before the confirm dialog."""
+        js = self._get_js(app_with_queue, 'sync.js')
+        retry = js[js.index('export async function retryJournal(journalName) {') :]
+        retry = retry[: retry.index('// ── Sync pipeline runner')]
+        assert retry.index("state.currentSyncJob.status === 'running'") < retry.index('if (!confirm(')
+        assert 'wait for it to finish before re-syncing a journal' in retry
 
 
 class TestStatusWithSync:

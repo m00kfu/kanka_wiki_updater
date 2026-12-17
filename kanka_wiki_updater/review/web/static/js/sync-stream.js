@@ -11,13 +11,38 @@ import { ensureTabState, hooks, proposals, state } from './state.js';
 
 // ── Sync SSE stream lifecycle ──────────────────────────────
 
-// Find a job in a /api/sync/status payload by id (falls back to newest job).
-function _findStatusJob(data, jobId) {
+// Poll-handle tracking (audit item 10 / M4): the fallback pollers store their
+// interval handle so every finalize path can kill a stale poller — a poller
+// from a cancelled or superseded run must never finalize a newer run.
+var _syncPollHandle = null;
+var _revertPollHandle = null;
+
+function _clearSyncPoll() {
+  if (_syncPollHandle !== null) {
+    clearInterval(_syncPollHandle);
+    _syncPollHandle = null;
+  }
+}
+
+function _clearRevertPoll() {
+  if (_revertPollHandle !== null) {
+    clearInterval(_revertPollHandle);
+    _revertPollHandle = null;
+  }
+}
+
+// Find a job in a /api/sync/status payload by id.  Exact match by default;
+// pass allowNewest=true to fall back to the newest job when the searched id
+// is gone from the payload.  Only the sync onerror path may do that (its
+// fallback keeps best-effort recovery for a job id the UI still tracks);
+// the retry and revert paths treat a vanished job record as unrecoverable.
+function _findStatusJob(data, jobId, allowNewest) {
   if (!data || !Array.isArray(data.jobs)) return null;
   for (var i = 0; i < data.jobs.length; i++) {
     if (data.jobs[i].job_id === jobId) return data.jobs[i];
   }
-  return data.jobs.length > 0 ? data.jobs[data.jobs.length - 1] : null;
+  if (allowNewest && data.jobs.length > 0) return data.jobs[data.jobs.length - 1];
+  return null;
 }
 
 // Cap on consecutive idle-timeout reconnects that deliver no live events —
@@ -25,6 +50,16 @@ function _findStatusJob(data, jobId) {
 var _SYNC_RECONNECT_LIMIT = 200;
 
 export function connectSyncStream(jobId) {
+  // Close-before-open (audit item 10 / M2): a previous stream may still be
+  // live — e.g. Run clicked in the window between the server's terminal
+  // status_change and end frames.  The old stream's 'end' handler would then
+  // finalize the NEW run's UI with the old summary.  Also kill any overflow
+  // poller from a cancelled run (M4) — same stale-finalize race.
+  if (state.syncEventSource) {
+    state.syncEventSource.close();
+    state.syncEventSource = null;
+  }
+  _clearSyncPoll();
   state.syncEventSource = new EventSource('/api/sync/output?job_id=' + encodeURIComponent(jobId));
 
   // Connection error / unexpected close — poll server for actual status.
@@ -39,7 +74,7 @@ export function connectSyncStream(jobId) {
         return r.json();
       })
       .then(function (data) {
-        var job = _findStatusJob(data, state.currentSyncJob.job_id);
+        var job = _findStatusJob(data, state.currentSyncJob.job_id, true); // best-effort newest fallback (M4)
         if (!job) return;
         state.currentSyncJob.status = job.status;
         // Restore the phase hint from the job record — frames already
@@ -256,7 +291,8 @@ export function connectSyncStream(jobId) {
 // Poll /api/sync/status every 2 s until the job leaves 'running', then
 // finalize. Fallback when SSE reconnects keep hitting idle timeouts.
 function _pollSyncStatusUntilDone(jobId) {
-  var interval = setInterval(function () {
+  _clearSyncPoll(); // one poller at a time — a stale poller must not finalize a newer run (M4)
+  _syncPollHandle = setInterval(function () {
     fetch('/api/sync/status')
       .then(function (r) {
         return r.json();
@@ -264,7 +300,7 @@ function _pollSyncStatusUntilDone(jobId) {
       .then(function (data) {
         var job = _findStatusJob(data, jobId);
         if (!job || job.status !== 'running') {
-          clearInterval(interval);
+          _clearSyncPoll();
           _finalizeSync(job ? job.status : 'error');
           return;
         }
@@ -281,6 +317,7 @@ function _pollSyncStatusUntilDone(jobId) {
 // Finalize a sync run: stop stream/timer, show the completion summary, and
 // refresh proposals so the New tab shows everything the server recorded.
 function _finalizeSync(status) {
+  _clearSyncPoll(); // every finalize path kills the overflow poller (M4)
   state.syncEnded = true; // MUST be set: blocks onerror reconnection race
   if (state.syncEventSource) {
     // double-check in case close() already nullified it
@@ -384,7 +421,7 @@ export function connectRetryStream(jobId) {
           hooks.setBadgeContent(badge, 'RUNNING');
         }
       }
-    } else if (data.status === 'completed' || data.status === 'error') {
+    } else if (data.status === 'completed' || data.status === 'error' || data.status === 'cancelled') {
       hooks.stopElapsedTimer();
       var header = document.querySelector('.sync-header');
       if (header) {
@@ -398,12 +435,13 @@ export function connectRetryStream(jobId) {
   });
 
   state.retryEventSource.addEventListener('end', function (e) {
-    var endStatus = '';
+    var endData = {};
     try {
-      endStatus = (JSON.parse(e.data) || {}).status || '';
+      endData = JSON.parse(e.data) || {};
     } catch (_) {
-      endStatus = '';
+      endData = {};
     }
+    var endStatus = endData.status || '';
     if (endStatus === 'running') {
       // Idle timeout mid-run: reconnect; buffered events replay on reconnect.
       if (state.retryEventSource) {
@@ -421,7 +459,9 @@ export function connectRetryStream(jobId) {
       }
       return;
     }
-    _finalizeRetry();
+    // Terminal end — or a legacy bare 'end' frame (no payload): finalize
+    // with the job's real outcome so the toast matches (M3).
+    _finalizeRetry(endStatus, endData.error);
   });
 
   state.retryEventSource.onerror = function () {
@@ -437,8 +477,12 @@ export function connectRetryStream(jobId) {
       })
       .then(function (data) {
         var job = _findStatusJob(data, jobId);
-        if (job && (job.status === 'completed' || job.status === 'error' || job.status === 'cancelled')) {
-          _finalizeRetry();
+        if (!job) {
+          // Job record gone (evicted/expired) — unrecoverable; give up
+          // instead of reconnecting into a 404 loop (M4).
+          _giveUpRetry();
+        } else if (job.status === 'completed' || job.status === 'error' || job.status === 'cancelled') {
+          _finalizeRetry(job.status, job.error);
         } else if (state.retryReconnects <= _RETRY_RECONNECT_LIMIT) {
           if (job && job.phase) {
             state.syncPhase = job.phase;
@@ -459,7 +503,7 @@ export function connectRetryStream(jobId) {
   };
 }
 
-function _finalizeRetry() {
+function _finalizeRetry(status, error) {
   if (state.retryEventSource) {
     state.retryEventSource.close();
     state.retryEventSource = null;
@@ -468,7 +512,15 @@ function _finalizeRetry() {
   hooks.renderSyncContent();
   // Refresh proposals from server to pick up any new ones
   hooks.loadProposals();
-  showToast('Journal re-sync complete', 'success');
+  // Terminal-status propagation (M3): the toast must reflect how the job
+  // really ended — a bare 'end' frame (legacy, no status) stays a success.
+  if (status === 'error') {
+    showToast('Journal re-sync failed' + (error ? ': ' + error : ''), 'error');
+  } else if (status === 'cancelled') {
+    showToast('Journal re-sync cancelled', 'warning');
+  } else {
+    showToast('Journal re-sync complete', 'success');
+  }
 }
 
 function _giveUpRetry() {
@@ -505,6 +557,7 @@ var _revertLastError = '';
 // Reset per-revert module state.  Called by revertJournal before starting a
 // new stream so a previous run's flags can't suppress the new one.
 export function resetRevertUi() {
+  _clearRevertPoll(); // kill any overflow poller from a previous revert (M4)
   if (_revertEventSource) {
     _revertEventSource.close();
     _revertEventSource = null;
@@ -516,6 +569,7 @@ export function resetRevertUi() {
 }
 
 function _finalizeRevert(status) {
+  _clearRevertPoll(); // every finalize path kills the overflow poller (M4)
   if (_revertFinished) return;
   _revertFinished = true;
   if (_revertEventSource) {
@@ -630,7 +684,11 @@ export function connectRevertStream(jobId) {
       .then(function (data) {
         if (_revertFinished) return;
         var job = _findStatusJob(data, jobId);
-        if (job && (job.status === 'completed' || job.status === 'error' || job.status === 'cancelled')) {
+        if (!job) {
+          // Job record gone (evicted/expired) — unrecoverable; finalize as
+          // error instead of reconnecting into a 404 loop (M4).
+          _finalizeRevert('error');
+        } else if (job.status === 'completed' || job.status === 'error' || job.status === 'cancelled') {
           if (job.result) _revertResult = job.result;
           if (job.error) _revertLastError = job.error;
           _finalizeRevert(job.status);
@@ -654,7 +712,8 @@ export function connectRevertStream(jobId) {
 // every 2 s until the job leaves 'running', then finalize from the job
 // record (which carries the result dict).
 function _pollRevertStatusUntilDone(jobId) {
-  var interval = setInterval(function () {
+  _clearRevertPoll(); // one poller at a time — a stale poller must not finalize a newer revert (M4)
+  _revertPollHandle = setInterval(function () {
     fetch('/api/sync/status')
       .then(function (r) {
         return r.json();
@@ -662,7 +721,7 @@ function _pollRevertStatusUntilDone(jobId) {
       .then(function (data) {
         var job = _findStatusJob(data, jobId);
         if (!job || job.status !== 'running') {
-          clearInterval(interval);
+          _clearRevertPoll();
           if (job && job.result) _revertResult = job.result;
           if (job && job.error) _revertLastError = job.error;
           _finalizeRevert(job ? job.status : 'error');

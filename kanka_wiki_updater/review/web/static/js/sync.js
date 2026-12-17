@@ -469,6 +469,13 @@ export function stopElapsedTimer() {
 
 // ── Journal retry (re-run a single journal through the pipeline; SSE stream lives in sync-stream.js) ───────────
 export async function retryJournal(journalName) {
+  // Guard (audit item 10 / M7): the main sync may still be running — its
+  // stream writes the same state.syncEntities and renders through the same
+  // hooks, so two concurrent streams fight over the panel.
+  if (state.currentSyncJob && state.currentSyncJob.status === 'running') {
+    showToast('A sync is already running — wait for it to finish before re-syncing a journal', 'warning');
+    return;
+  }
   if (!confirm('Re-run sync for "' + journalName + '"?\nThis will re-process all entities in this journal.')) return;
 
   // Close any existing retry SSE connection
@@ -541,13 +548,16 @@ export async function runSync() {
     return;
   }
 
-  // Clear previous sync state
+  var result = await apiCall('/api/sync/run', 'POST');
+  if (!result || !result.job_id) return;
+
+  // Clear previous sync state only AFTER the run actually started (M6):
+  // on failure the panel keeps the previous run's content instead of going
+  // stale-empty on the next re-render.  Ordering within this synchronous
+  // block is safe — no event handlers can interleave.
   state.syncEntities = {};
   state.syncJournalOrder = [];
   state.syncPhase = null; // fresh run: no phase until the first sync_phase frame
-
-  var result = await apiCall('/api/sync/run', 'POST');
-  if (!result || !result.job_id) return;
 
   state.currentSyncJob = { job_id: result.job_id, status: 'running', started_at: Date.now() };
   startElapsedTimer();

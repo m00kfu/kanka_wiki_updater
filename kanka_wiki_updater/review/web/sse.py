@@ -6,12 +6,19 @@ the sync_orchestrator job registry — this module keeps only what is
 web-specific.  Mutations happen under ``deps._sync_lock`` (shared with the
 apply/revert paths).
 
-Buffer tradeoff (audit item 16, accepted for now): each job's frame buffer
-is a ``deque(maxlen=500)`` — on overflow the oldest frames drop silently,
-and a reconnecting client gets a full buffer replay plus progress replay.
-Fine for a localhost single-user tool; growth beyond that (multiple
-devices, long-running jobs) would need a cursor-based event log (client
-sends ``Last-Event-ID``, server replays only what's missing).
+Buffer tradeoff (audit items 10/16, accepted for now): each job's frame
+buffer is a ``deque(maxlen=500)`` consumed DESTRUCTIVELY — frames drained
+by one generator instance are gone for good.  A reconnecting client
+therefore replays only the buffer remainder plus the orchestrator's
+entity-progress state (``set_entity_status`` state is replayed, so entity
+cards survive a reconnect); frames consumed during the gap — e.g.
+``proposal_pushed`` / ``sync_phase`` — are lost (proposals recover via
+``/api/proposals``).  On overflow the oldest frames drop silently.  The
+design also assumes a SINGLE consumer per job_id: two concurrent
+consumers split the frames between them.  Fine for a localhost
+single-user tool; growth beyond that (multiple devices, long-running
+jobs) would need a cursor-based event log (client sends ``Last-Event-ID``,
+server replays only what's missing).
 """
 
 import json
@@ -107,6 +114,30 @@ def attach_buffer(job_id):
         _sync_buffers[job_id] = deque(maxlen=500)
 
 
+def _progress_key_from_frame(line):
+    """Return the orchestrator progress key ``(journal_name, name)`` encoded
+    in a serialized ``entity_progress`` SSE frame, or None.
+
+    ``sync_orchestrator.set_entity_status`` stores progress under the
+    ``(journal_name, name)`` key, and the emitter frames produced for the
+    same transition carry both fields.  Marking drained frames' keys as
+    seen suppresses the duplicate replay that would otherwise deliver every
+    transition twice (audit item 10 / M14).  Frames lacking either field
+    (e.g. the journal-complete marker) yield None.
+    """
+    if not line.startswith('event: ' + EVENT_ENTITY_PROGRESS + '\n'):
+        return None
+    try:
+        data = json.loads(line.split('data: ', 1)[1])
+    except (IndexError, ValueError):
+        return None
+    name = data.get('name')
+    journal_name = data.get('journal_name')
+    if name and journal_name:
+        return (journal_name, name)
+    return None
+
+
 def stream_job_frames(job_id):
     """Return a generator yielding SSE frames for *job_id*.
 
@@ -115,8 +146,11 @@ def stream_job_frames(job_id):
     if the job reaches a terminal state (completed / error / cancelled),
     the stream terminates with an ``event: end`` frame so clients can
     reconnect.  A client disconnect does NOT cancel the job — the stream
-    simply closes; a reconnecting client resumes from the buffer plus
-    progress replay.
+    simply closes.  Buffer frames are consumed destructively, so a
+    reconnecting client resumes from the buffer REMAINDER (frames drained
+    by the previous connection are lost) plus a full entity-progress
+    replay — entity progress survives because ``set_entity_status`` state
+    is replayed, not because frames are retained.
     """
     buffer = _sync_buffers.setdefault(job_id, deque(maxlen=500))
 
@@ -131,12 +165,20 @@ def stream_job_frames(job_id):
             # status_change, etc.) instead of double-wrapped message events.
             while buffer:
                 line = buffer.popleft()
+                key = _progress_key_from_frame(line)
+                if key is not None:
+                    # Mark emitter-delivered transitions as seen so the
+                    # replay loop below doesn't deliver them a second time
+                    # (audit item 10 / M14).
+                    seen_progress_keys.add(key)
                 yield line
                 idle_start = time.time()  # reset on data
 
-            # Also emit any entity progress entries that haven't been sent yet.
+            # Also emit any entity progress entries that haven't been sent yet
+            # (keys marked seen in the drain loop above are skipped).
             # This handles cases where set_entity_status was called directly
-            # (e.g. in tests) rather than through the emitter.
+            # (e.g. in tests) rather than through the emitter, and keeps
+            # reconnect recovery working for entries whose frames were lost.
             prog = sync_orchestrator.get_entity_progress(job_id) or {}
             for key, entry in list(prog.items()):
                 if key not in seen_progress_keys:
