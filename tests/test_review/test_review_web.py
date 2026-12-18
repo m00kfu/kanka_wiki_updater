@@ -1034,8 +1034,9 @@ class TestSidebarScrollPreservation:
 
 class TestSidebarExpandAutoScroll:
     """Expanding a journal group near the bottom of the sidebar renders its
-    children below the fold; toggleJournalGroup must reveal them (the scroll
-    position is otherwise preserved across the re-render)."""
+    children below the fold; toggleJournalGroup must bring the group's own
+    header to the top of the list viewport so the expansion is visible
+    (the scroll position is otherwise preserved across the re-render)."""
 
     def _get_js(self, app_with_queue):
         """Helper to fetch the tree module content (the reveal helper lives there)."""
@@ -1060,15 +1061,19 @@ class TestSidebarExpandAutoScroll:
         assert 'header.dataset.journal !== journalName' in js
 
     def test_reveal_scroll_rules(self, app_with_queue):
-        """No-op when fully visible; minimum scroll when the list fits; top
-        alignment when oversized; never scroll up; clamp to the scroll range."""
+        """Header to the viewport top; no-op when the children are already
+        fully visible; never scroll up; clamp to the scroll range. The old
+        children-aligned rules (minimum reveal / oversized head alignment)
+        must be gone — they scrolled the group's own header past the top."""
         js = self._get_js(app_with_queue)
-        assert 'relBottom <= listEl.clientHeight' in js  # already visible → no jump
-        assert 'delta = relBottom - listEl.clientHeight' in js  # fits → minimum scroll
-        assert 'ul.offsetHeight > listEl.clientHeight' in js  # oversized branch
-        assert 'delta = relTop;' in js  # oversized → show the head of the list
+        assert 'relHeaderTop = headerRect.top - listRect.top' in js  # header geometry
+        assert 'relUlBottom <= listEl.clientHeight' in js  # children visible → no jump
+        assert 'var delta = relHeaderTop;' in js  # header to the viewport top
         assert 'if (delta <= 0) return;' in js  # never scroll up
-        assert 'Math.min(listEl.scrollTop + delta, maxScroll)' in js
+        assert 'Math.min(listEl.scrollTop + delta, maxScroll)' in js  # clamped
+        # Old children-aligned rules removed (they scrolled the header past).
+        assert 'delta = relBottom - listEl.clientHeight' not in js
+        assert 'ul.offsetHeight > listEl.clientHeight' not in js
 
 
 class TestAccessibility:
