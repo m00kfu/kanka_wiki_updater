@@ -3,15 +3,23 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0c0d10">
   <title>Kanka Wiki Review</title>
+  <!-- Inline SVG favicon: kills the /favicon.ico 404 console noise without
+       shipping an extra asset (amber "K" glyph on the app void color). -->
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='6'%20fill='%230c0d10'/%3E%3Cpath%20d='M10%207v18M10%2016l8-9M10%2016l8%209'%20stroke='%23c4883a'%20stroke-width='3'%20stroke-linecap='round'%20fill='none'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body>
+<noscript>
+  <p class="noscript-note">Kanka Wiki Review needs JavaScript — the queue,
+  review panel and sync stream are all client-side. Enable it and reload.</p>
+</noscript>
 <div class="app">
-  <div class="header">
+  <header class="header">
     <h1>Kanka Wiki Review</h1>
     <div class="stats" id="stats"></div>
-  </div>
+  </header>
   <div class="edit-mode-banner" id="editBanner">
     <span>Edit mode — modify the text above, then save or cancel.</span>
     <button class="btn btn-sm btn-primary" id="saveEditBtn">Save</button>
@@ -22,11 +30,11 @@
     <span class="loading-spinner"></span>
     <span id="syncIndicatorText">Sync running...</span>
   </div>
-  <div class="main">
-    <div class="sidebar" id="sidebar"></div>
-    <div class="content" id="content"></div>
-  </div>
-  <div class="action-bar-wrapper">
+  <main class="main">
+    <nav class="sidebar" id="sidebar" aria-label="Journal tree"></nav>
+    <section class="content" id="content"></section>
+  </main>
+  <footer class="action-bar-wrapper">
     <div class="action-bar" id="actionBar">
       <button class="btn btn-primary" id="approveBtn">Approve</button>
       <button class="btn btn-secondary" id="approveSynopsisBtn">Synopsis Only</button>
@@ -56,7 +64,7 @@
         <kbd>r</kbd> reject &nbsp; <kbd>esc</kbd> cancel &nbsp; <kbd>q</kbd> quit (close tab)
       </div>
     </div>
-  </div>
+  </footer>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <!-- M23: persistent SR-only live region for coarse sync announcements
        (phase hints + completion banner). The container is never removed —

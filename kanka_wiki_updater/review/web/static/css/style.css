@@ -1054,6 +1054,16 @@ ul.journal-children .proposal-item.active {
   border: 0;
 }
 
+/* Fallback message shown when JavaScript is disabled (UI audit 30) */
+.noscript-note {
+  margin: 0;
+  padding: 16px 28px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-family: var(--font-body);
+}
+
 /* Journal header row: the header button flexes to fill; the batch-approve
    sibling sits at the row's right end, clear of the count text */
 .tree-journal-row {
