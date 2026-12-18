@@ -1,32 +1,23 @@
 """Meta routes: entity autocomplete, known relation types, tree state."""
 
-import logging
-
 from flask import Blueprint, jsonify, request
 
 from kanka_wiki_updater.core import state as _state
 from kanka_wiki_updater.review import queue_manager
 from kanka_wiki_updater.review.web.deps import make_client
-
-logger = logging.getLogger(__name__)
+from kanka_wiki_updater.review.web.entity_index import _entities_list
 
 bp = Blueprint('meta', __name__)
 
 
 @bp.route('/api/entities')
 def get_entities():
-    """Return all known entities (characters, locations, organisations, creatures) for datalist autocomplete."""
-    client = make_client()
-    entities = []
-    for kind in ('character', 'location', 'organization', 'creature'):
-        try:
-            items = client.fetch_by_kind(kind)
-            for item in items or []:
-                entities.append({'id': item.get('id'), 'name': item.get('name', '')})
-        except Exception as exc:
-            # Skip this kind on failure — don't block others
-            logger.warning('Skipping entity kind %s: %s', kind, exc)
-    return jsonify({'entities': entities})
+    """Return all known entities (characters, locations, organisations, creatures) for datalist autocomplete.
+
+    Served from the TTL-cached entity list (``entity_index._entities_list``) so
+    repeated page loads don't re-trigger the paginated, throttled Kanka fetch.
+    """
+    return jsonify({'entities': _entities_list(make_client())})
 
 
 @bp.route('/api/known-relation-types')

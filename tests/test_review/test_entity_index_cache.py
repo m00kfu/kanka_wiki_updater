@@ -74,6 +74,116 @@ class TestSharedEntityIndexCache:
         assert ei._entity_index_cache is None
 
 
+# ── /api/entities datalist TTL cache (web layer, audit item 16 / M21) ────
+
+_ENTITIES_DATA = {
+    'character': [{'id': 1, 'name': 'Bob'}, {'id': 2, 'name': 'Cara'}],
+    'location': [{'id': 3, 'name': 'Hold'}],
+    'organization': [{'id': 4, 'name': 'Guild'}],
+    'creature': [{'id': 5, 'name': 'Wolf'}],
+}
+
+
+class TestEntitiesListCache:
+    """Audit item 16 / M21: ``/api/entities`` is served from a TTL cache so
+    repeated page loads don't re-trigger the paginated, throttled Kanka fetch.
+    The build loop lives in ``entity_index._entities_list``; invalidation and
+    insert-on-create mirror the shared entity-index cache."""
+
+    def _client(self):
+        c = mock.MagicMock()
+        c.fetch_by_kind.side_effect = lambda kind: list(_ENTITIES_DATA[kind])
+        return c
+
+    def test_repeated_get_builds_once(self, app_with_queue):
+        """Two GETs trigger exactly one pagination pass (one call per kind)."""
+        from kanka_wiki_updater.review.web import entity_index as ei
+
+        ei._invalidate_entity_index()
+        mock_client = self._client()
+        with mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
+            r1 = app_with_queue.get('/api/entities')
+            r2 = app_with_queue.get('/api/entities')
+        assert r1.status_code == 200 and r2.status_code == 200
+        # One pass per kind on the first build; the second GET is served from cache.
+        assert mock_client.fetch_by_kind.call_count == 4
+        assert r1.get_json() == r2.get_json()
+        assert len(r1.get_json()['entities']) == 5
+
+    def test_invalidate_clears_list_cache(self, app_with_queue):
+        """_invalidate_entity_index also drops the datalist list cache (revert hook)."""
+        from kanka_wiki_updater.review.web import entity_index as ei
+
+        ei._invalidate_entity_index()
+        mock_client = self._client()
+        with mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
+            app_with_queue.get('/api/entities')
+        assert ei._entities_list_cache is not None
+        ei._invalidate_entity_index()
+        assert ei._entities_list_cache is None
+
+    def test_register_created_entity_appends_without_rebuild(self, app_with_queue):
+        """Insert-on-create appears in a later GET with no rebuild (audit M22)."""
+        from kanka_wiki_updater.review.web import entity_index as ei
+
+        ei._invalidate_entity_index()
+        mock_client = self._client()
+        with mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
+            app_with_queue.get('/api/entities')  # warm the cache
+            assert mock_client.fetch_by_kind.call_count == 4
+            proposal = {
+                'entity_name': 'New Guy',
+                'created_entity_id': 999,
+                'created_local_id': 50,
+                'created_kind': 'character',
+                'draft_entry': '',
+            }
+            ei._register_created_entity(proposal, ({}, {}))
+            r = app_with_queue.get('/api/entities')  # served from cache
+        # No rebuild: the pagination pass still happened only once.
+        assert mock_client.fetch_by_kind.call_count == 4
+        entities = r.get_json()['entities']
+        assert {'id': 50, 'name': 'New Guy'} in entities
+
+    def test_ttl_expiry_forces_rebuild(self, app_with_queue):
+        """A cache entry older than ENTITY_INDEX_CACHE_TTL is rebuilt."""
+        import time
+
+        from kanka_wiki_updater.review.web import entity_index as ei
+
+        ei._invalidate_entity_index()
+        mock_client = self._client()
+        with mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
+            app_with_queue.get('/api/entities')  # warm, 4 calls
+            cached, _ = ei._entities_list_cache
+            # Backdate built_at beyond the TTL so the next GET rebuilds.
+            ei._entities_list_cache = (cached, time.monotonic() - ei.ENTITY_INDEX_CACHE_TTL - 1)
+            app_with_queue.get('/api/entities')  # rebuild
+        assert mock_client.fetch_by_kind.call_count == 8
+
+    def test_double_registration_does_not_duplicate(self, app_with_queue):
+        """Re-registering the same created entity (apply retry) doesn't duplicate it."""
+        from kanka_wiki_updater.review.web import entity_index as ei
+
+        ei._invalidate_entity_index()
+        mock_client = self._client()
+        with mock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client):
+            app_with_queue.get('/api/entities')  # warm
+            proposal = {
+                'entity_name': 'New Guy',
+                'created_entity_id': 999,
+                'created_local_id': 50,
+                'created_kind': 'character',
+                'draft_entry': '',
+            }
+            ei._register_created_entity(proposal, ({}, {}))
+            ei._register_created_entity(proposal, ({}, {}))  # retry re-registers
+            r = app_with_queue.get('/api/entities')
+        entities = r.get_json()['entities']
+        assert sum(1 for e in entities if e.get('id') == 50) == 1
+        assert mock_client.fetch_by_kind.call_count == 4
+
+
 # ── get_relations memoization (sync_engine layer) ─────────────────────────
 
 

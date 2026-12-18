@@ -3099,11 +3099,16 @@ class TestRegenerateQueueFailureLogging:
 
 class TestApiEntitiesSkipLogging:
     """Audit item 15: a failing entity kind is skipped and logged via
-    logging, not raw stderr prints."""
+    logging, not raw stderr prints. (Audit item 16 / M21: the skip warning
+    now lives in the TTL-cached ``entity_index._entities_list`` build.)"""
 
     def test_failed_kind_is_skipped_and_logged(self, app_with_queue, caplog):
         import logging
         from unittest import mock as umock
+
+        from kanka_wiki_updater.review.web import entity_index as ei
+
+        ei._invalidate_entity_index()  # module-global cache persists across tests
 
         def fetch(kind):
             if kind == 'character':
@@ -3115,7 +3120,7 @@ class TestApiEntitiesSkipLogging:
 
         with (
             umock.patch('kanka_wiki_updater.review.web.deps.KankaClient', return_value=mock_client),
-            caplog.at_level(logging.WARNING, logger='kanka_wiki_updater.review.web.routes_meta'),
+            caplog.at_level(logging.WARNING, logger='kanka_wiki_updater.review.web.entity_index'),
         ):
             resp = app_with_queue.get('/api/entities')
 
