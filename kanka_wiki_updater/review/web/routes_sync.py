@@ -184,7 +184,10 @@ def regenerate_entity():
     # as the retry-journal endpoint above).
     from kanka_wiki_updater.sync.synopsis_generator import regenerate_skipped_entity
 
-    client = make_client()
+    try:
+        client = make_client()
+    except Exception as e:
+        return jsonify({'ok': False, 'error': f'Failed to initialize API client: {e}'}), 500
 
     # Reuse the TTL-cached shared entity index (same as the apply/regenerate
     # paths) instead of rebuilding the whole wiki on every skipped-entity

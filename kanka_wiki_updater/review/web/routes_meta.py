@@ -17,7 +17,11 @@ def get_entities():
     Served from the TTL-cached entity list (``entity_index._entities_list``) so
     repeated page loads don't re-trigger the paginated, throttled Kanka fetch.
     """
-    return jsonify({'entities': _entities_list(make_client())})
+    try:
+        client = make_client()
+    except Exception as e:
+        return jsonify({'error': f'Failed to initialize API client: {e}'}), 500
+    return jsonify({'entities': _entities_list(client)})
 
 
 @bp.route('/api/known-relation-types')
@@ -64,6 +68,11 @@ def update_tree_state():
         ts = data['_tree_state'].setdefault('per_tab', {})
         for tab, val in body['per_tab'].items():
             if tab in ('new', 'reviewed', 'sync'):
+                # A non-dict value (e.g. a string) would pass the
+                # ``'expanded' in val`` membership/substring check below and
+                # then raise TypeError on ``val['expanded']`` — reject it.
+                if not isinstance(val, dict):
+                    continue
                 if not isinstance(ts.get(tab), dict):
                     ts[tab] = {}
                 if 'expanded' in val:

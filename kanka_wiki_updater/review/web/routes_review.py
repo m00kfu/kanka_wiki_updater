@@ -35,16 +35,7 @@ def index():
 @bp.route('/api/proposals')
 def get_proposals():
     data = queue_manager.load_queue()
-    queue = data['proposals']
-    status_filter = request.args.get('status')
-    type_filter = request.args.get('type')
-
-    if status_filter:
-        queue = [p for p in queue if p.get('status') == status_filter]
-    if type_filter:
-        queue = [p for p in queue if p.get('proposal_type') == type_filter]
-
-    return jsonify(queue)
+    return jsonify(data['proposals'])
 
 
 @bp.route('/api/proposals/<proposal_id>/status', methods=['POST'])

@@ -44,27 +44,24 @@ class TestApiProposals:
         assert data[0]['proposal_type'] == 'new_entity'
         assert data[1]['proposal_type'] == 'update'
 
-    def test_get_proposals_filtered_by_status(self, app_with_queue):
-        """GET /api/proposals?status=pending returns only pending."""
-        resp = app_with_queue.get('/api/proposals?status=pending')
+    def test_get_proposals_ignores_query_params(self, app_with_queue):
+        """The dead status/type filters were removed (UI audit 29): params ignored."""
+        resp = app_with_queue.get('/api/proposals?status=pending&type=update')
         assert resp.status_code == 200
-        data = resp.get_json()
-        assert len(data) == 2
+        assert len(resp.get_json()) == 2
 
-    def test_get_proposals_filtered_by_type(self, app_with_queue):
-        """GET /api/proposals?type=new_entity returns only new entities."""
-        resp = app_with_queue.get('/api/proposals?type=new_entity')
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert len(data) == 1
-        assert data[0]['entity_name'] == 'Vexara the Veiled'
 
-    def test_get_proposals_empty_when_no_match(self, app_with_queue):
-        """GET /api/proposals?status=applied returns empty list."""
-        resp = app_with_queue.get('/api/proposals?status=applied')
+class TestApiTreeState:
+    def test_update_tree_state_ignores_non_dict_values(self, app_with_queue):
+        """A non-dict per-tab value is skipped instead of raising TypeError (UI audit 29)."""
+        resp = app_with_queue.post(
+            '/api/tree-state',
+            json={'per_tab': {'new': 'oops', 'reviewed': {'expanded': ['pid-1']}}},
+        )
         assert resp.status_code == 200
-        data = resp.get_json()
-        assert data == []
+        saved = app_with_queue.get('/api/tree-state').get_json()['per_tab']
+        assert 'new' not in saved
+        assert saved.get('reviewed', {}).get('expanded') == ['pid-1']
 
 
 class TestApiProposalStatus:
