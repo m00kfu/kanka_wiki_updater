@@ -156,6 +156,7 @@ Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfil
 - **LLM providers:** defaults to `local` — any local OpenAI-compatible server (LM Studio, Strata, llama.cpp, ...). Set `LLM_BASE_URL` to the server's `/v1` URL (default `http://localhost:1234/v1`), `LLM_MODEL` (empty = auto-detect the loaded model from `GET /v1/models`), and optionally `LLM_API_KEY` (only if the server was started with a key). The old `lmstudio`/`strata` provider ids were merged into `local` and now fail fast with a merge hint. Set `LLM_PROVIDER=gemini` plus `GEMINI_API_KEY` + `GEMINI_MODEL` in `.env` to use Google Gemini, or set `LLM_PROVIDER=opencode` plus `OPENCODE_API_KEY` (+ optional `OPENCODE_MODEL`) for OpenCode Zen. Provider logic lives in `llm/providers.py`. If you see JSON parsing failures, try a model that's better at structured output, or lower `temperature`.
 - **Batch limit:** `JOURNAL_BATCH_LIMIT` controls how many journals are processed per sync run. Defaults to 1 when multiple journal types are configured; unset for unlimited.
 - **Journal types:** `SESSION_JOURNAL_TYPES` is comma-separated; unset/empty ingests ALL journal types (no filter). The old `SESSION_JOURNAL_TYPE` name still works as a fallback source.
+- **GitNexus index freshness:** after committing code changes (`.py`/`.js`/tests), refresh the graph with `node .gitnexus/run.cjs analyze` from the project root (~10s incremental for this repo) so `impact`/`detect_changes`/`query` reflect the new state. The analyze run also updates the symbol/relationship/flow counts in the generated GitNexus block below automatically — don't hand-edit those.
 
 ## External references
 
@@ -170,7 +171,7 @@ Repo root also holds one-off maintenance scripts under `scripts/` (e.g. `backfil
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **kanka_wiki_updater** (4218 symbols, 8149 relationships, 261 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **kanka_wiki_updater** (4354 symbols, 8432 relationships, 279 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
 > Index stale? Run `node .gitnexus/run.cjs analyze` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? `npx gitnexus analyze` (npm 11 crash → `npm i -g gitnexus`; #1939).
 
