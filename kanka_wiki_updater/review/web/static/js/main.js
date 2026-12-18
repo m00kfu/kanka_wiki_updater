@@ -321,22 +321,58 @@ function wireStaticHandlers() {
   function cancelEditGuarded() {
     if (confirmDiscardEdits()) cancelEdit();
   }
+  // M11: disable async action-bar buttons while their request is in flight —
+  // the mouse path gets the same visual feedback the keyboard path gets from
+  // the beginApply guard (state.js). Re-enable when the handler settles; early
+  // returns (confirm declined, lost apply race) settle within a microtask.
+  function wireInFlight(el, fn) {
+    el.addEventListener('click', function () {
+      el.disabled = true;
+      Promise.resolve(fn()).finally(function () {
+        el.disabled = false;
+      });
+    });
+  }
+  // [id, handler, inFlight?] — inFlight only for handlers that kick off async work.
   var wiring = [
-    ['saveEditBtn', saveEdit],
-    ['cancelEditBtn', cancelEditGuarded],
-    ['approveBtn', approveAll],
-    ['approveSynopsisBtn', approveSynopsisOnly],
-    ['regenerateBtn', regenerateProposal],
-    ['rejectBtn', rejectCurrent],
-    ['shortcutToggle', toggleShortcuts],
+    ['saveEditBtn', saveEdit, true],
+    ['cancelEditBtn', cancelEditGuarded], // synchronous local UI
+    ['approveBtn', approveAll, true],
+    ['approveSynopsisBtn', approveSynopsisOnly, true],
+    ['regenerateBtn', regenerateProposal, true],
+    ['rejectBtn', rejectCurrent, true],
+    ['shortcutToggle', toggleShortcuts], // synchronous local UI
   ];
   for (var i = 0; i < wiring.length; i++) {
     var el = document.getElementById(wiring[i][0]);
-    if (el) el.addEventListener('click', wiring[i][1]);
+    if (!el) continue;
+    if (wiring[i][2]) wireInFlight(el, wiring[i][1]);
+    else el.addEventListener('click', wiring[i][1]);
   }
 }
 
 // ── Keyboard shortcuts ────────────────────────────────────
+
+// n/p navigation, mail-client style (cf. Gmail j/k): with nothing selected
+// (or the current selection not visible in this tab) n jumps to the first
+// visible proposal and p to the last; otherwise step forward/backward within
+// the visible list. Empty visible list → no-op.  (Audit item 21: the old
+// indexOf-vs-null comparisons were dead — indexOf returns -1, never null —
+// which made n/p asymmetric.)
+function moveSelection(step) {
+  var visible = getVisibleIndices(proposals, state.currentTab);
+  if (visible.length === 0) return;
+  var pos = visible.indexOf(state.selectedIndex); // -1 when nothing selected / not visible
+  if (pos === -1) {
+    state.selectedIndex = step > 0 ? visible[0] : visible[visible.length - 1];
+  } else if (pos + step >= 0 && pos + step <= visible.length - 1) {
+    state.selectedIndex = visible[pos + step];
+  } else {
+    return; // already at the first/last visible proposal
+  }
+  renderSidebar();
+  renderContent();
+}
 
 document.addEventListener('keydown', function (e) {
   if (state.editingField || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
@@ -349,26 +385,12 @@ document.addEventListener('keydown', function (e) {
   if (e.repeat) return;
 
   switch (e.key.toLowerCase()) {
-    case 'n': {
-      var visible = getVisibleIndices(proposals, state.currentTab);
-      var pos = visible.indexOf(state.selectedIndex);
-      if (pos !== null && pos < visible.length - 1) {
-        state.selectedIndex = visible[pos + 1];
-        renderSidebar();
-        renderContent();
-      }
+    case 'n':
+      moveSelection(1);
       break;
-    }
-    case 'p': {
-      var visible2 = getVisibleIndices(proposals, state.currentTab);
-      var pos2 = visible2.indexOf(state.selectedIndex);
-      if (pos2 !== null && pos2 > 0) {
-        state.selectedIndex = visible2[pos2 - 1];
-        renderSidebar();
-        renderContent();
-      }
+    case 'p':
+      moveSelection(-1);
       break;
-    }
     case 'e':
       e.preventDefault();
       if (!state.editingField) startEdit('synopsis');

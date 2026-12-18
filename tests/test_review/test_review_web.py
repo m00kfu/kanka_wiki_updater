@@ -3259,3 +3259,85 @@ class TestFirstPaintAnimation:
         # The flag flips at the diff-container build site — early-return
         # paths (empty state, other tabs) produce no container and keep it false.
         assert js.index("var diffContainer = makeEl('div', 'diff-container'") < js.index('_firstDiffPaint = true;')
+
+
+class TestAuditFollowupSources:
+    """Frontend source assertions for UI-audit follow-ups 17, 19-21.
+
+    17: the five async-wired action-bar buttons disable while in flight
+        (wireInFlight) — the mouse path gets the in-flight feedback the
+        keyboard path gets from beginApply; the synchronous buttons stay
+        plain listeners.
+    19: the SSE placeholder-journal patcher (patchPlaceholderJournals) scans
+        ALL name matches and never clobbers a resolved placeholder.
+    20: the sync-cancel POST is silent via apiCall's callOpts — a failed
+        best-effort cancel must not pop a red error toast over the
+        optimistic cancelled state; the dead .catch chain is gone.
+    21: n/p shortcuts handle indexOf's -1 explicitly (mail-client style:
+        nothing selected → n picks the first visible, p the last); the dead
+        `pos !== null` comparisons are gone.
+
+    sync-stream.js is not in JS_MODULES (predates the sync.js split), so
+    modules are fetched individually.
+    """
+
+    def _get_js(self, app_with_queue, name):
+        resp = app_with_queue.get('/static/js/' + name)
+        assert resp.status_code == 200, f'missing frontend module: {name}'
+        return resp.data.decode()
+
+    def test_actionbar_buttons_disable_in_flight(self, app_with_queue):
+        """Item 17: async-wired buttons get the in-flight disable wrapper."""
+        js = self._get_js(app_with_queue, 'main.js')
+        assert 'function wireInFlight(el, fn)' in js
+        assert 'el.disabled = true;' in js
+        assert 'Promise.resolve(fn()).finally(function () {' in js
+        # The five async-wired buttons carry the in-flight flag.
+        for entry in (
+            "['saveEditBtn', saveEdit, true]",
+            "['approveBtn', approveAll, true]",
+            "['approveSynopsisBtn', approveSynopsisOnly, true]",
+            "['regenerateBtn', regenerateProposal, true]",
+            "['rejectBtn', rejectCurrent, true]",
+        ):
+            assert entry in js, f'missing in-flight wiring: {entry}'
+        # The synchronous buttons stay plain listeners (no request to guard).
+        assert "['cancelEditBtn', cancelEditGuarded]," in js
+        assert "['shortcutToggle', toggleShortcuts]," in js
+
+    def test_placeholder_patcher_scans_all_and_never_clobbers(self, app_with_queue):
+        """Item 19: the extracted patcher fixes every unresolved placeholder
+        and leaves resolved ones alone; the old early-break loop is gone."""
+        js = self._get_js(app_with_queue, 'sync-stream.js')
+        assert 'export function patchPlaceholderJournals(name, journalName)' in js
+        assert 'patchPlaceholderJournals(data.name, data.journal_name);' in js
+        assert "if (proposals[pi].source_journal !== 'Syncing...') continue;" in js
+        # The old first-match-only early break must stay gone.
+        assert 'if (proposals[pi].source_journal === data.journal_name) break;' not in js
+
+    def test_cancel_call_is_silent(self, app_with_queue):
+        """Item 20: apiCall grew a callOpts.silent option and the cancel POST
+        uses it instead of a dead .catch chain."""
+        api = self._get_js(app_with_queue, 'api.js')
+        assert 'export async function apiCall(url, method, body, callOpts)' in api
+        assert "if (!(callOpts && callOpts.silent)) showToast('Error: ' + e.message, 'error');" in api
+        sync = self._get_js(app_with_queue, 'sync.js')
+        assert (
+            "apiCall('/api/sync/cancel?job_id=' + encodeURIComponent(jobId), 'POST', undefined, { silent: true });"
+            in sync
+        )
+        # The dead .catch chain on the cancel call must stay gone.
+        assert "apiCall('/api/sync/cancel?job_id=' + encodeURIComponent(jobId), 'POST').catch" not in sync
+
+    def test_np_shortcuts_handle_minus_one(self, app_with_queue):
+        """Item 21: n/p share one moveSelection helper with explicit -1
+        handling; the dead !== null checks are gone."""
+        js = self._get_js(app_with_queue, 'main.js')
+        assert 'function moveSelection(step)' in js
+        assert 'if (visible.length === 0) return;' in js
+        assert 'if (pos === -1) {' in js
+        assert 'moveSelection(1);' in js
+        assert 'moveSelection(-1);' in js
+        # indexOf never returns null — the old dead checks must stay gone.
+        assert 'pos !== null' not in js
+        assert 'pos2 !== null' not in js

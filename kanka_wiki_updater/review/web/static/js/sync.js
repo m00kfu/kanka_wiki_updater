@@ -693,9 +693,9 @@ export async function runSync() {
       state.syncEventSource = null;
     }
     var jobId = state.currentSyncJob.job_id;
-    apiCall('/api/sync/cancel?job_id=' + encodeURIComponent(jobId), 'POST').catch(function () {
-      /* best-effort */
-    });
+    // Best-effort: silent — the optimistic 'cancelled' state below is the UI's
+    // source of truth; a failed cancel POST must not pop a red error toast.
+    apiCall('/api/sync/cancel?job_id=' + encodeURIComponent(jobId), 'POST', undefined, { silent: true });
     stopElapsedTimer();
     // Optimistically mark as cancelled in UI
     state.currentSyncJob.status = 'cancelled';

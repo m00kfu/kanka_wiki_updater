@@ -1,7 +1,11 @@
 // api.js — fetch wrapper for the review API.
 import { showToast } from './ui.js';
 
-export async function apiCall(url, method, body) {
+// callOpts: { silent: true } skips the error toast (for best-effort calls
+// where the caller already owns the failure UX — e.g. the sync cancel, which
+// sets an optimistic state and must not pop a red toast when the request
+// itself fails). The call still resolves to null on failure.
+export async function apiCall(url, method, body, callOpts) {
   try {
     var opts = {
       method: method,
@@ -26,7 +30,7 @@ export async function apiCall(url, method, body) {
     }
     return await res.json();
   } catch (e) {
-    showToast('Error: ' + e.message, 'error');
+    if (!(callOpts && callOpts.silent)) showToast('Error: ' + e.message, 'error');
     return null;
   }
 }

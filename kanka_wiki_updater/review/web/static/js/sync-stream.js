@@ -50,6 +50,24 @@ function _findStatusJob(data, jobId, allowNewest) {
 // beyond this we fall back to status polling instead of reopening streams.
 var _SYNC_RECONNECT_LIMIT = 200;
 
+// Patch the sidebar placeholders for an entity whose real journal just became
+// known (entity_progress event).  Audit item 19: scan ALL name-matching
+// placeholders, not just the first — an entity appearing in two journals keeps
+// two placeholders, and stopping at the first match leaves the second stale.
+// Only unresolved placeholders (source_journal === 'Syncing...') are corrected;
+// resolved placeholders keep their real journal, so an event for journal B can
+// never clobber a placeholder already resolved to journal A.  (proposal_pushed
+// dedups by name+journal, so at most one 'Syncing...' placeholder exists per
+// name in practice; the full scan is defensive regardless.)
+export function patchPlaceholderJournals(name, journalName) {
+  for (var pi = 0; pi < proposals.length; pi++) {
+    if (!proposals[pi]._sync_placeholder) continue;
+    if (proposals[pi].entity_name !== name) continue;
+    if (proposals[pi].source_journal !== 'Syncing...') continue; // resolved — leave alone
+    proposals[pi].source_journal = journalName;
+  }
+}
+
 export function connectSyncStream(jobId) {
   // Close-before-open (audit item 10 / M2): a previous stream may still be
   // live — e.g. Run clicked in the window between the server's terminal
@@ -117,16 +135,7 @@ export function connectSyncStream(jobId) {
     };
 
     // Also update matching placeholder in proposals sidebar with real journal name.
-    // Run when source_journal is 'Syncing...' OR when it's still a _sync_placeholder
-    // (idempotent — won't re-set if already correct).
-    for (var pi = 0; pi < proposals.length; pi++) {
-      if (!proposals[pi]._sync_placeholder) continue;
-      if (proposals[pi].entity_name !== data.name) continue;
-      // Only update when the journal differs from what we already have.
-      if (proposals[pi].source_journal === data.journal_name) break; // already correct
-      proposals[pi].source_journal = data.journal_name;
-      break;
-    }
+    patchPlaceholderJournals(data.name, data.journal_name);
 
     // M18: patch just this entity's card in place instead of rebuilding the
     // whole panel — keeps scroll position, expanded errors, and siblings.
