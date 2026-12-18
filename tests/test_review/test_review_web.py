@@ -1032,6 +1032,45 @@ class TestSidebarScrollPreservation:
         assert 'lastRenderedTab === state.currentTab' in js
 
 
+class TestSidebarExpandAutoScroll:
+    """Expanding a journal group near the bottom of the sidebar renders its
+    children below the fold; toggleJournalGroup must reveal them (the scroll
+    position is otherwise preserved across the re-render)."""
+
+    def _get_js(self, app_with_queue):
+        """Helper to fetch the tree module content (the reveal helper lives there)."""
+        resp = app_with_queue.get('/static/js/tree.js')
+        return resp.data.decode()
+
+    def test_expand_calls_reveal_after_render(self, app_with_queue):
+        """The toggle reveals the expanded group only after renderSidebar."""
+        js = self._get_js(app_with_queue)
+        assert 'function revealExpandedGroup(journalName)' in js
+        # Gated on the just-expanded branch (idx === -1) and ordered after the
+        # re-render inside toggleJournalGroup.
+        assert 'if (idx === -1) revealExpandedGroup(journalName);' in js
+        toggle_idx = js.index('export function toggleJournalGroup')
+        assert js.index('renderSidebar();', toggle_idx) < js.index('revealExpandedGroup(journalName);', toggle_idx)
+
+    def test_reveal_lookup_avoids_selector_injection(self, app_with_queue):
+        """The group is found by dataset comparison, not by interpolating the
+        journal name into a CSS selector (names may contain quotes)."""
+        js = self._get_js(app_with_queue)
+        assert "querySelectorAll('.tree-journal-group')" in js
+        assert 'header.dataset.journal !== journalName' in js
+
+    def test_reveal_scroll_rules(self, app_with_queue):
+        """No-op when fully visible; minimum scroll when the list fits; top
+        alignment when oversized; never scroll up; clamp to the scroll range."""
+        js = self._get_js(app_with_queue)
+        assert 'relBottom <= listEl.clientHeight' in js  # already visible → no jump
+        assert 'delta = relBottom - listEl.clientHeight' in js  # fits → minimum scroll
+        assert 'ul.offsetHeight > listEl.clientHeight' in js  # oversized branch
+        assert 'delta = relTop;' in js  # oversized → show the head of the list
+        assert 'if (delta <= 0) return;' in js  # never scroll up
+        assert 'Math.min(listEl.scrollTop + delta, maxScroll)' in js
+
+
 class TestAccessibility:
     """M23 full accessibility pass — source-level assertions for the ARIA /
     keyboard markup added across the frontend modules and index.html.

@@ -85,6 +85,54 @@ export function toggleJournalGroup(journalName) {
   }
   saveTreeState();
   renderSidebar();
+  // Expanding a group near the bottom of the sidebar renders its children
+  // below the fold — reveal them so the expansion is actually visible.
+  if (idx === -1) revealExpandedGroup(journalName);
+}
+
+// Scroll the sidebar list so a just-expanded group's children are visible.
+// renderSidebar restores the previous scrollTop, so without this a group at
+// the bottom of the list (e.g. the last journal) expands out of sight. Rules:
+// no-op when the children are already fully inside the list viewport (no
+// scroll jump); when they fit, scroll the minimum so the list's bottom edge
+// aligns with the viewport bottom; when the list is taller than the viewport,
+// align its top with the viewport top so the head of the list is shown.
+// Never scrolls up; the final scrollTop is clamped to [0, maxScroll].
+function revealExpandedGroup(journalName) {
+  var sidebar = document.getElementById('sidebar');
+  var listEl = sidebar ? sidebar.querySelector('.sidebar-list') : null;
+  if (!listEl) return;
+
+  // Linear scan by dataset — no CSS-selector construction from the journal
+  // name (names may contain quotes; same pattern as the focus restoration in
+  // renderSidebar).
+  var groups = listEl.querySelectorAll('.tree-journal-group');
+  for (var i = 0; i < groups.length; i++) {
+    var header = groups[i].querySelector('.tree-journal-header');
+    if (!header || header.dataset.journal !== journalName) continue;
+    var ul = groups[i].querySelector('ul.journal-children');
+    if (!ul) return; // no children rendered — nothing to reveal
+
+    // Geometry relative to the list viewport (rect-relative math avoids
+    // offsetTop/offsetParent pitfalls with nested static elements).
+    var ulRect = ul.getBoundingClientRect();
+    var listRect = listEl.getBoundingClientRect();
+    var relTop = ulRect.top - listRect.top;
+    var relBottom = ulRect.bottom - listRect.top;
+    if (relBottom <= listEl.clientHeight) return; // already fully visible
+
+    var delta;
+    if (ul.offsetHeight > listEl.clientHeight) {
+      delta = relTop; // oversized list: show its head
+    } else {
+      delta = relBottom - listEl.clientHeight; // fits: minimum scroll to reveal
+    }
+    if (delta <= 0) return; // never scroll up
+
+    var maxScroll = listEl.scrollHeight - listEl.clientHeight;
+    listEl.scrollTop = Math.max(0, Math.min(listEl.scrollTop + delta, maxScroll));
+    return;
+  }
 }
 
 export function updateStats() {
