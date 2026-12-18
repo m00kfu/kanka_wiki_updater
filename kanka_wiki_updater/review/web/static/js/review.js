@@ -140,8 +140,7 @@ export function renderContent() {
   var h2 = makeEl('h2');
   if (p.proposal_type === 'new_entity') {
     h2.appendChild(document.createTextNode('New '));
-    var typeSpan = makeEl('span', '', p.suggested_type || '');
-    typeSpan.style.cssText = 'font-weight:400;color:var(--text-dim);font-size:16px';
+    var typeSpan = makeEl('span', 'rel-meta-label', p.suggested_type || '');
     h2.appendChild(typeSpan);
     h2.appendChild(document.createTextNode(': '));
     var nameSpan = makeEl('span');
@@ -150,12 +149,10 @@ export function renderContent() {
     h2.appendChild(nameSpan);
   } else {
     if (p.status === 'applied') {
-      var okIcon = makeEl('span', '', '\u2713');
-      okIcon.style.cssText = 'color:var(--green);font-weight:700;';
+      var okIcon = makeEl('span', 'status-icon-ok', '\u2713');
       h2.appendChild(okIcon);
     } else if (p.status === 'rejected') {
-      var noIcon = makeEl('span', '', '\u2717');
-      noIcon.style.cssText = 'color:var(--red);font-weight:700;';
+      var noIcon = makeEl('span', 'status-icon-no', '\u2717');
       h2.appendChild(noIcon);
     } else {
       h2.appendChild(document.createTextNode('\u25cb'));
@@ -163,8 +160,7 @@ export function renderContent() {
     h2.appendChild(document.createTextNode(' '));
     appendTextWithBreaks(h2, p.entity_name);
     h2.appendChild(document.createTextNode(' '));
-    var kindSpan = makeEl('span');
-    kindSpan.style.cssText = 'font-weight:400;color:var(--text-dim);font-size:16px';
+    var kindSpan = makeEl('span', 'rel-meta-label');
     appendTextWithBreaks(kindSpan, '(' + (p.entity_kind || '') + ')');
     h2.appendChild(kindSpan);
   }
@@ -181,11 +177,9 @@ export function renderContent() {
   // Regenerate button for update proposals — sibling of the header div,
   // matching the original layout.
   if (p.proposal_type !== 'new_entity') {
-    var regenWrap = makeEl('div');
-    regenWrap.style.cssText = 'padding:8px 0';
-    var regenProposalBtn = makeEl('button', 'btn', '\u21bb Regenerate Proposal');
+    var regenWrap = makeEl('div', 'regen-wrap');
+    var regenProposalBtn = makeEl('button', 'btn btn-sm', '\u21bb Regenerate Proposal');
     regenProposalBtn.dataset.action = 'regenerate';
-    regenProposalBtn.style.cssText = 'font-size:12px;padding:4px 12px;';
     regenWrap.appendChild(regenProposalBtn);
     frag.appendChild(regenWrap);
   }
@@ -218,9 +212,8 @@ export function renderContent() {
         '\u26a0 This proposal may be truncated — the LLM hit its token limit and output was cut off. ',
       ),
     );
-    var truncBtn = makeEl('button', 'btn', 'Regenerate (higher max_tokens)');
+    var truncBtn = makeEl('button', 'btn btn-sm btn-sm-gap', 'Regenerate (higher max_tokens)');
     truncBtn.dataset.action = 'regenerate';
-    truncBtn.style.cssText = 'padding:4px 12px;font-size:12px;margin-left:12px;';
     truncWarn.appendChild(truncBtn);
     frag.appendChild(truncWarn);
   } else if (isTruncated && p.proposal_type === 'new_entity') {
@@ -257,13 +250,10 @@ export function renderContent() {
     errWarn.appendChild(
       document.createTextNode('\u26a0 LLM call failed for this entity. The proposal could not be generated. '),
     );
-    var retryBtn = makeEl('button', 'btn', 'Retry (regenerate)');
+    var retryBtn = makeEl('button', 'btn btn-sm btn-sm-gap', 'Retry (regenerate)');
     retryBtn.dataset.action = 'regenerate';
-    retryBtn.style.cssText = 'padding:4px 12px;font-size:12px;margin-left:12px;';
     errWarn.appendChild(retryBtn);
-    var errDetail = makeEl('div');
-    errDetail.style.cssText =
-      'margin-top:8px;padding:8px;background:var(--bg);border-radius:4px;font-family:monospace;font-size:11px;white-space:pre-wrap;word-break:break-word;';
+    var errDetail = makeEl('div', 'llm-error-detail');
     errDetail.textContent = p._llm_error;
     errWarn.appendChild(errDetail);
     frag.appendChild(errWarn);
@@ -305,22 +295,19 @@ export function renderContent() {
     // M23: native button — keyboard-operable edit target. The visible hint
     // stays in the DOM and is referenced via aria-describedby so screen
     // readers announce the draft text plus the edit affordance.
-    var draftLine = makeEl('button', 'diff-line');
+    var draftLine = makeEl('button', 'diff-line draft-line');
     draftLine.type = 'button';
-    draftLine.style.cssText = 'cursor:pointer;padding:16px;min-height:60px;';
     draftLine.dataset.action = 'edit';
     draftLine.dataset.field = 'synopsis';
     appendTextWithBreaks(draftLine, hasDraft ? p.draft_entry : '(none)');
     diffContainer.appendChild(draftLine);
     if (!hasDraft) {
-      var genBtn = makeEl('button', 'btn', '\u21bb Generate Synopsis');
+      var genBtn = makeEl('button', 'btn btn-sm btn-sm-top', '\u21bb Generate Synopsis');
       genBtn.dataset.action = 'regenerate';
-      genBtn.style.cssText = 'font-size:11px;padding:4px 12px;margin-top:8px;';
       diffContainer.appendChild(genBtn);
     }
-    var clickHint = makeEl('div', '', 'Click to edit');
+    var clickHint = makeEl('div', 'click-hint', 'Click to edit');
     clickHint.id = 'draftEditHint';
-    clickHint.style.cssText = 'padding:4px 14px;font-size:11px;color:var(--text-dim)';
     diffContainer.appendChild(clickHint);
     draftLine.setAttribute('aria-describedby', 'draftEditHint');
   } else if (state.diffViewMode === 'side-by-side') {
@@ -364,7 +351,6 @@ export function renderContent() {
       targetSpan.appendChild(typeInput);
       if (rc._type_status === 'new_suggested') {
         var newBadge = makeEl('span', 'badge-new-type', 'NEW');
-        newBadge.style.cssText = 'margin-left:4px;';
         targetSpan.appendChild(newBadge);
       }
       targetSpan.appendChild(document.createTextNode('--> '));
@@ -379,19 +365,17 @@ export function renderContent() {
 
       var saveBtn = makeEl('button', 'btn rel-save-btn', 'Save');
       saveBtn.dataset.index = String(rcIdx);
-      saveBtn.style.cssText = 'display:none;padding:2px 8px;font-size:11px;';
+      saveBtn.hidden = true;
       relHeader.appendChild(saveBtn);
 
-      var deleteBtn = makeEl('button', 'btn', 'Delete');
+      var deleteBtn = makeEl('button', 'btn rel-delete-btn', 'Delete');
       deleteBtn.dataset.action = 'delete-relation';
       deleteBtn.dataset.index = String(rcIdx);
-      deleteBtn.style.cssText = 'padding:2px 8px;font-size:11px;margin-left:auto;';
       relHeader.appendChild(deleteBtn);
 
       card.appendChild(relHeader);
 
-      var attitudeDiv = makeEl('div');
-      attitudeDiv.style.cssText = 'font-size:12px;color:var(--text-dim)';
+      var attitudeDiv = makeEl('div', 'attitude-label');
       appendTextWithBreaks(attitudeDiv, 'Attitude: ' + (rc.attitude || 'N/A'));
       card.appendChild(attitudeDiv);
 
@@ -446,10 +430,10 @@ export function renderContent() {
 
   // ── Status indicator ──────────────────────────────────────
   if (p.status !== 'pending') {
-    var statusColor = p.status === 'applied' ? 'var(--green)' : 'var(--red)';
-    var statusDiv = makeEl('div');
-    statusDiv.style.cssText =
-      'text-align:center;padding:16px;color:' + statusColor + ';font-weight:600;font-size:14px';
+    var statusDiv = makeEl(
+      'div',
+      'proposal-status ' + (p.status === 'applied' ? 'proposal-status-applied' : 'proposal-status-rejected'),
+    );
     statusDiv.textContent = 'Status: ' + p.status.toUpperCase();
     frag.appendChild(statusDiv);
   }
@@ -457,7 +441,7 @@ export function renderContent() {
   // Show/hide regenerate button for update proposals
   var regenBtn = document.getElementById('regenerateBtn');
   if (regenBtn) {
-    regenBtn.style.display = p.proposal_type === 'update' ? '' : 'none';
+    regenBtn.hidden = p.proposal_type !== 'update';
   }
 
   // Disable Approve / Synopsis Only for LLM-error stubs whose synopsis was
@@ -495,7 +479,7 @@ export function renderContent() {
           hasChanges = hasChanges || curTarget !== origTarget;
         }
 
-        saveBtn.style.display = hasChanges ? '' : 'none';
+        saveBtn.hidden = !hasChanges;
       }
 
       input.addEventListener('input', checkChanges);

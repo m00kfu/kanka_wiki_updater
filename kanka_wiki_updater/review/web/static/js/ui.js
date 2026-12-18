@@ -142,9 +142,8 @@ export function showCompletionSummary(total, done, skipped, errors, proposals) {
   var summaryText = 'Sync complete \u2014 ' + parts.join(', ');
   var banner = makeEl('div', 'sync-summary-banner');
   banner.appendChild(makeEl('span', 'sync-summary-text', '\u2713 ' + summaryText));
-  var reviewBtn = makeEl('button', 'btn btn-primary', 'Review New Proposals \u2192');
+  var reviewBtn = makeEl('button', 'btn btn-primary btn-sm-gap', 'Review New Proposals \u2192');
   reviewBtn.dataset.action = 'review-new';
-  reviewBtn.style.cssText = 'margin-left:12px;';
   banner.appendChild(reviewBtn);
 
   var container = content.querySelector('.sync-progress-container');
@@ -161,7 +160,8 @@ export function showCompletionSummary(total, done, skipped, errors, proposals) {
 export function updateSyncIndicator() {
   var indicator = document.getElementById('syncIndicator');
   if (!indicator) return;
-  if (state.currentSyncJob && state.currentSyncJob.status === 'running') {
+  var running = !!(state.currentSyncJob && state.currentSyncJob.status === 'running');
+  if (running) {
     var statusText = 'Sync: Running';
     // Count entities in sync state for the header bar
     var entityCount = 0;
@@ -172,8 +172,6 @@ export function updateSyncIndicator() {
       statusText += ' — ' + entityCount + ' entities';
     }
     document.getElementById('syncIndicatorText').textContent = statusText;
-    indicator.style.display = 'flex';
-  } else {
-    indicator.style.display = 'none';
   }
+  indicator.classList.toggle('visible', running);
 }

@@ -42,7 +42,7 @@ function buildEntityCard(ent, journalName) {
     indicator.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
     card.appendChild(indicator);
     var detail = makeEl('div', 'error-detail');
-    detail.style.display = isExpanded ? 'block' : 'none';
+    detail.hidden = !isExpanded;
     appendTextWithBreaks(detail, ent.error_message);
     detail.appendChild(document.createTextNode(' '));
     var closeBtn = makeEl('button', 'error-close', '\u2717');
@@ -50,7 +50,6 @@ function buildEntityCard(ent, journalName) {
     closeBtn.dataset.action = 'close-error';
     closeBtn.dataset.key = key;
     closeBtn.setAttribute('aria-label', 'Close error details');
-    closeBtn.style.cssText = 'cursor:pointer;margin-left:8px;color:var(--text-dim);';
     detail.appendChild(closeBtn);
     card.appendChild(detail);
   }
@@ -118,11 +117,9 @@ function renderSyncContent(content) {
   container.appendChild(header);
 
   if (jobStatus === 'idle') {
-    var idleHint = makeEl('div');
-    idleHint.style.cssText = 'padding:40px 20px;text-align:center;color:var(--text-dim);font-size:13px;';
+    var idleHint = makeEl('div', 'sync-idle-hint');
     idleHint.appendChild(makeEl('p', '', 'Run the sync pipeline to scan journal entries and extract entity updates.'));
-    var idleHint2 = makeEl('p', '', 'Entities will appear here in real-time as they are processed.');
-    idleHint2.style.cssText = 'margin-top:8px;font-size:12px;';
+    var idleHint2 = makeEl('p', 'sync-idle-sub', 'Entities will appear here in real-time as they are processed.');
     idleHint.appendChild(idleHint2);
     container.appendChild(idleHint);
     container.appendChild(skippedEntitiesSection());
@@ -562,8 +559,8 @@ export function toggleErrorDetail(indicator) {
   var detail = card.querySelector('.error-detail');
   if (!detail) return;
   var key = indicator.dataset.key;
-  var nowOpen = detail.style.display === 'none';
-  detail.style.display = nowOpen ? 'block' : 'none';
+  var nowOpen = detail.hidden;
+  detail.hidden = !nowOpen;
   if (nowOpen) state.expandedErrors[key] = true;
   else delete state.expandedErrors[key];
   // M23: keep the button's accessible state in sync with the expanded state.
@@ -579,7 +576,7 @@ export function closeErrorDetail(key) {
   for (var i = 0; i < cards.length; i++) {
     if (cards[i].dataset.key === key) {
       var detail = cards[i].querySelector('.error-detail');
-      if (detail) detail.style.display = 'none';
+      if (detail) detail.hidden = true;
       // M23: the close button disappears with the detail — return focus to
       // the card's indicator button so keyboard users don't lose it to body.
       var indicator = cards[i].querySelector('.error-indicator');

@@ -74,8 +74,7 @@ export function renderUnifiedDiff(prevText, newText) {
   for (var i = 0; i < ops.length; i++) {
     var line;
     if (ops[i].type === 'keep') {
-      line = makeEl('div', 'diff-line');
-      line.style.cssText = 'padding-left:20px;color:var(--text-dim)';
+      line = makeEl('div', 'diff-line diff-indent-line');
     } else if (ops[i].type === 'del') {
       line = makeEl('div', 'diff-line diff-del');
     } else {

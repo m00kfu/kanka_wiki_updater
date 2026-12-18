@@ -246,12 +246,10 @@ export function renderSidebar() {
         nameDiv.appendChild(makeEl('span', 'badge ' + (isNew ? 'badge-new' : 'badge-upd'), isNew ? 'NEW' : 'UPD'));
         appendTextWithBreaks(nameDiv, p.entity_name);
         if (p.status === 'applied') {
-          var okBadge = makeEl('span', '', '\u2713');
-          okBadge.style.cssText = 'color:var(--green);font-weight:700;';
+          var okBadge = makeEl('span', 'status-icon-ok', '\u2713');
           nameDiv.appendChild(okBadge);
         } else if (p.status === 'rejected') {
-          var noBadge = makeEl('span', '', '\u2717');
-          noBadge.style.cssText = 'color:var(--red);font-weight:700;';
+          var noBadge = makeEl('span', 'status-icon-no', '\u2717');
           nameDiv.appendChild(noBadge);
         }
         li.appendChild(nameDiv);
@@ -268,8 +266,7 @@ export function renderSidebar() {
   }
 
   if (visibleIndices.length === 0) {
-    var empty = makeEl('div', 'empty-state', 'No proposals in this tab.');
-    empty.style.cssText = 'padding:40px 16px;text-align:center;color:var(--text-dim);';
+    var empty = makeEl('div', 'empty-state tree-empty', 'No proposals in this tab.');
     list.appendChild(empty);
   }
 

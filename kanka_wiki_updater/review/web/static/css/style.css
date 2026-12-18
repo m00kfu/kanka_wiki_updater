@@ -1,4 +1,27 @@
-@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Source+Sans+3:wght@400;500;600;700&display=swap');
+/* Kanka Wiki Updater — review UI stylesheet.
+   Desktop-only by design: no @media queries. The review UI is a desktop tool;
+   responsive layouts were evaluated and deliberately not implemented
+   (see docs/plans/2026-12-17-design-tokens-fonts-responsive.md, step 6). */
+
+/* Self-hosted fonts (latin subset, variable weight axis) — no external requests.
+   Provenance + license: static/fonts/README.md, static/fonts/OFL.txt (SIL OFL 1.1).
+   Non-latin text falls through to the --font-display / --font-body fallback stacks. */
+@font-face {
+  font-family: 'Playfair Display';
+  font-style: normal;
+  font-weight: 400 900; /* file's real wght axis; UI uses 600/700 */
+  font-display: swap;
+  src: url('../fonts/playfair-display-latin-var.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Source Sans 3';
+  font-style: normal;
+  font-weight: 200 900; /* file's real wght axis; UI uses 400/500/600/700 */
+  font-display: swap;
+  src: url('../fonts/source-sans-3-latin-var.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 
 :root {
   /* ── Backgrounds ─────────────────────────────────────── */
@@ -6,6 +29,7 @@
   --surface: #131519;   /* panel surfaces */
   --surface-hover: #181b21;       /* hover states */
   --border: #2a2d37;    /* subtle dividers */
+  --bg-deep: #0a0b0e;   /* sunken surfaces: inputs, diff views */
 
   /* ── Typography ──────────────────────────────────────── */
   --text: #e6dcc8;      /* warm parchment */
@@ -14,17 +38,24 @@
 
   /* ── Accent palette ──────────────────────────────────── */
   --amber: #c4883a;       /* primary accent — warm gold-amber */
-  --amber-dim: rgba(196,136,58,.12);   /* amber tinted backgrounds */
+  --amber-dim: color-mix(in srgb, var(--amber) 12%, transparent);   /* amber tinted backgrounds */
   --green: #6aab73;       /* muted sage green */
   --red: #d4605a;         /* warm coral red */
   --yellow: #c9a240;      /* amber-tinged warning yellow */
+  --amber-light: #d4a256; /* lighter amber — progress-bar gradient stop */
 
   /* ── Typography tokens — Major Third scale (1.25) ─── */
   --fs-xs:   0.75rem;    /* ~12px captions, error text */
   --fs-sm:   0.875rem;   /* ~14px body copy, summaries */
   --fs-base: 1rem;       /* ~16px default body */
-  --fs-md:   1.25rem;    /* ~20px sub-headings */
-  --fs-lg:   1.563rem;   /* ~25px page headings */
+  --fs-lg:   1.563rem;   /* ~25px page headings (ceiling of .proposal-header h2 clamp) */
+
+  /* ── Fluid type tokens — repeated clamp() strings (vw-scaled) ── */
+  --fs-fluid-sm:      clamp(0.813rem, 0.75rem + 0.2vw, var(--fs-sm));  /* ~13–14px body copy */
+  --fs-fluid-body:    clamp(0.875rem, 0.8rem + 0.2vw, var(--fs-base)); /* ~14–16px content */
+  --fs-fluid-label:   clamp(0.625rem, 0.55rem + 0.3vw, var(--fs-xs));  /* ~10–12px badges/labels */
+  --fs-fluid-control: clamp(0.688rem, 0.6rem + 0.3vw, var(--fs-xs));   /* ~11–12px controls/kbd */
+  --fs-fluid-lg:      clamp(1.125rem, 1.05rem + 0.4vw, 1.375rem);      /* ~18–22px headings */
 
   /* ── Line-height tokens ─────────────────────────────── */
   --lh-tight:   1.2;     /* badges, compact labels */
@@ -64,14 +95,14 @@ body {
 }
 .header h1 {
   font-family: var(--font-display);
-  font-size: clamp(1.125rem, 1.05rem + 0.4vw, 1.375rem); /* ~18–22px fluid */
+  font-size: var(--fs-fluid-lg); /* ~18–22px fluid */
   line-height: var(--lh-tight);
   font-weight: 700;
   color: var(--amber);
   letter-spacing: -0.3px;
 }
 .header .stats {
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
   font-weight: 500;
   color: var(--text-dim);
 }
@@ -102,7 +133,7 @@ body {
   border: none;
   color: var(--text-dim);
   font-family: var(--font-body);
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.8px;
@@ -127,11 +158,11 @@ body {
 }
 .proposal-item:hover { background: var(--surface-hover); }
 .proposal-item.active {
-  background: rgba(196,136,58,.07);
+  background: color-mix(in srgb, var(--amber) 7%, transparent);
   border-left: 3px solid var(--amber);
 }
 .proposal-item .name {
-  font-size: clamp(0.875rem, 0.8rem + 0.2vw, var(--fs-base)); /* ~14–16px fluid */
+  font-size: var(--fs-fluid-body); /* ~14–16px fluid */
   font-weight: 500;
   margin-bottom: 4px;
   display: flex;
@@ -148,14 +179,14 @@ body {
   display: inline-block;
   padding: 2px 7px;
   border-radius: 3px;
-  font-size: clamp(0.625rem, 0.55rem + 0.3vw, var(--fs-xs)); /* ~10–12px fluid */
+  font-size: var(--fs-fluid-label); /* ~10–12px fluid */
   line-height: var(--lh-tight);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
 .badge-new { background: var(--amber-dim); color: var(--amber); }
-.badge-upd { background: rgba(106,171,115,.12); color: var(--green); }
+.badge-upd { background: color-mix(in srgb, var(--green) 12%, transparent); color: var(--green); }
 
 /* ── Content area ──────────────────────────────────────── */
 .content { flex: 1; overflow-y: auto; padding: 28px 32px; }
@@ -169,11 +200,11 @@ body {
   margin-bottom: 6px;
 }
 .proposal-header .source {
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
   color: var(--text-dim);
 }
 .proposal-header .summary {
-  font-size: clamp(0.875rem, 0.8rem + 0.2vw, var(--fs-base)); /* ~14–16px fluid */
+  font-size: var(--fs-fluid-body); /* ~14–16px fluid */
   color: var(--text);
   margin-top: 10px;
   padding: 10px 14px;
@@ -181,6 +212,14 @@ body {
   border-radius: 6px;
   border-left: 3px solid var(--amber);
 }
+/* Promoted from inline styles (M27) */
+.rel-meta-label { font-weight: 400; color: var(--text-dim); font-size: var(--fs-base); }
+.status-icon-ok { color: var(--green); font-weight: 700; }
+.status-icon-no { color: var(--red); font-weight: 700; }
+.regen-wrap { padding: 8px 0; }
+.proposal-status { text-align: center; padding: 16px; font-weight: 600; font-size: var(--fs-sm); }
+.proposal-status-applied { color: var(--green); }
+.proposal-status-rejected { color: var(--red); }
 
 /* ── Diff viewer ───────────────────────────────────────── */
 .diff-section { margin-bottom: 28px; }
@@ -200,7 +239,7 @@ body {
   background: none;
   border: 1px solid var(--border);
   color: var(--text-dim);
-  font-size: clamp(0.688rem, 0.6rem + 0.3vw, var(--fs-xs)); /* ~11–12px fluid */
+  font-size: var(--fs-fluid-control); /* ~11–12px fluid */
   line-height: var(--lh-tight);
   padding: 2px 8px;
   border-radius: 4px;
@@ -214,7 +253,7 @@ body {
   background: var(--amber-dim);
 }
 .diff-container {
-  background: #0a0b0e;
+  background: var(--bg-deep);
   border: 1px solid var(--border);
   border-radius: 8px;
   overflow: hidden;
@@ -222,13 +261,13 @@ body {
 .diff-line {
   padding: 4px 14px;
   font-family: var(--font-mono);
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
   line-height: var(--lh-relaxed);
   white-space: pre-wrap;
   word-break: break-word;
 }
-.diff-add { background: rgba(106,171,115,.08); color: var(--green); border-left: 3px solid var(--green); }
-.diff-del { background: rgba(212,96,90,.08);   color: var(--red);   border-left: 3px solid var(--red); }
+.diff-add { background: color-mix(in srgb, var(--green) 8%, transparent); color: var(--green); border-left: 3px solid var(--green); }
+.diff-del { background: color-mix(in srgb, var(--red) 8%, transparent);   color: var(--red);   border-left: 3px solid var(--red); }
 /* .diff-keep (diff.js) is intentionally unstyled — unchanged lines render as
    default text; no rule needed here. */
 
@@ -247,7 +286,7 @@ body {
   border-right: 2px solid var(--border);
 }
 .diff-col-header {
-  font-size: clamp(0.625rem, 0.55rem + 0.3vw, var(--fs-xs)); /* ~10–12px fluid */
+  font-size: var(--fs-fluid-label); /* ~10–12px fluid */
   line-height: var(--lh-tight);
   font-weight: 700;
   text-transform: uppercase;
@@ -256,7 +295,7 @@ body {
   padding: 6px 14px;
   position: sticky;
   top: 0;
-  background: #0a0b0e;
+  background: var(--bg-deep);
   border-bottom: 1px solid var(--border);
   z-index: 2;
 }
@@ -264,13 +303,17 @@ body {
   visibility: hidden;
   min-height: calc(1em * 1.7);
 }
+/* Promoted from inline styles (M27) — must follow .diff-line so the
+   padding wins on equal specificity. */
+.diff-indent-line { padding-left: 20px; color: var(--text-dim); }
+.draft-line { cursor: pointer; padding: 16px; min-height: 60px; }
 
 /* ── Empty diff state ─────────────────────────────────── */
 .empty-diff {
   padding: 20px;
   text-align: center;
   color: var(--text-muted);
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
 }
 
 /* ── Relation changes ─────────────────────────────────── */
@@ -288,7 +331,7 @@ body {
   margin-bottom: 4px;
 }
 .rel-action {
-  font-size: clamp(0.625rem, 0.55rem + 0.3vw, var(--fs-xs)); /* ~10–12px fluid */
+  font-size: var(--fs-fluid-label); /* ~10–12px fluid */
   line-height: var(--lh-tight);
   font-weight: 700;
   padding: 2px 8px;
@@ -296,9 +339,9 @@ body {
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
-.rel-create { background: rgba(106,171,115,.12); color: var(--green); }
-.rel-update { background: rgba(201,162,64,.12);   color: var(--yellow); }
-.rel-delete { background: rgba(212,96,90,.12);     color: var(--red); }
+.rel-create { background: color-mix(in srgb, var(--green) 12%, transparent); color: var(--green); }
+.rel-update { background: color-mix(in srgb, var(--yellow) 12%, transparent);   color: var(--yellow); }
+.rel-delete { background: color-mix(in srgb, var(--red) 12%, transparent);     color: var(--red); }
 .relation-card .rel-target {
   font-size: var(--fs-sm);
   font-weight: 500;
@@ -321,7 +364,7 @@ body {
 .rel-target .rel-target-input:focus {
   border-color: var(--green);
   outline: none;
-  background: #0a0b0e;
+  background: var(--bg-deep);
 }
 
 /* ── Inline editable relation target input ───────────── */
@@ -339,11 +382,11 @@ body {
 
 /* Save button (hidden by default, shown on change) */
 .relation-card .rel-save-btn {
-  padding: 2px 10px !important;
-  font-size: 11px !important;
+  padding: 2px 10px; /* no !important needed: 0,2,0 specificity outranks .btn */
+  font-size: var(--fs-xs);
   cursor: pointer;
   background: var(--green);
-  color: #0c0d10;
+  color: var(--bg);
   border: none;
   font-weight: 600;
   border-radius: 4px;
@@ -352,13 +395,19 @@ body {
 .relation-card .rel-save-btn:hover {
   opacity: 0.85;
 }
+.relation-card .rel-delete-btn {
+  padding: 2px 10px; /* mirrors .rel-save-btn sizing so the pair looks even */
+  font-size: var(--fs-xs);
+  margin-left: auto;
+}
 .relation-card .rel-reason {
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
   color: var(--text-dim);
   margin-top: 6px;
   padding-top: 6px;
   border-top: 1px solid var(--border);
 }
+.attitude-label { font-size: var(--fs-xs); color: var(--text-dim); } /* was inline (M27) */
 .badge-new-type {
   font-size: clamp(0.563rem, 0.5rem + 0.2vw, var(--fs-xs)); /* ~9–11px fluid */
   line-height: var(--lh-tight);
@@ -367,23 +416,24 @@ body {
   border-radius: 3px;
   text-transform: uppercase;
   letter-spacing: 0.4px;
-  background: rgba(255,183,60,.15);
+  background: color-mix(in srgb, var(--amber) 15%, transparent);
   color: var(--amber);
   vertical-align: middle;
+  margin-left: 4px; /* was inline on the single use site (review.js) */
 }
 
 /* ── Warnings ─────────────────────────────────────────── */
 .warning {
-  background: rgba(201,162,64,.08);
+  background: color-mix(in srgb, var(--yellow) 8%, transparent);
   border: 1px solid var(--yellow);
   border-radius: 8px;
   padding: 12px 16px;
   margin-bottom: 16px;
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
   color: var(--yellow);
 }
 .warning.critical {
-  background: rgba(212,96,90,.08);
+  background: color-mix(in srgb, var(--red) 8%, transparent);
   border-color: var(--red);
   color: var(--red);
 }
@@ -393,12 +443,12 @@ textarea.synopsis-editor {
   width: 100%;
   min-height: 200px;
   max-height: 50vh;
-  background: #0a0b0e;
+  background: var(--bg-deep);
   border: 1px solid var(--border);
   border-radius: 8px;
   color: var(--text);
   font-family: inherit;
-  font-size: clamp(0.875rem, 0.8rem + 0.2vw, var(--fs-base)); /* ~14–16px fluid */
+  font-size: var(--fs-fluid-body); /* ~14–16px fluid */
   line-height: var(--lh-relaxed);
   padding: 14px;
   resize: vertical;
@@ -408,14 +458,15 @@ textarea.synopsis-editor {
 textarea.synopsis-editor:focus {
   outline: none;
   border-color: var(--amber);
-  box-shadow: 0 0 0 3px rgba(196,136,58,.12);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 12%, transparent);
 }
+.click-hint { padding: 4px 14px; font-size: var(--fs-fluid-control); color: var(--text-dim); } /* was inline (M27) */
 
 /* ── Action bar — frosted glass ───────────────────────── */
 .action-bar {
   position: sticky;
   bottom: 0;
-  background: rgba(19,21,25,.92);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
   backdrop-filter: blur(12px);
   border-top: 1px solid var(--border);
   padding: 14px 28px;
@@ -426,10 +477,11 @@ textarea.synopsis-editor:focus {
 .action-bar-wrapper {
   position: relative;
 }
+.action-bar-spacer { flex: 1; } /* was <div style="flex:1"> in index.html */
 .btn {
   padding: 8px 16px;
   border-radius: 6px;
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
   font-weight: 500;
   cursor: pointer;
   border: 1px solid var(--border);
@@ -451,7 +503,7 @@ textarea.synopsis-editor:focus {
 }
 .btn-primary {
   background: var(--amber);
-  color: #0c0d10;
+  color: var(--bg);
   border-color: var(--amber);
   font-weight: 600;
 }
@@ -461,6 +513,16 @@ textarea.synopsis-editor:focus {
   border-color: var(--red);
   font-weight: 600;
 }
+/* Small-button variant — edit-banner Save/Cancel + proposal sub-actions
+   (M27: replaces inline padding/font-size styles). Placed after .btn and the
+   color variants so it wins on equal specificity; #fff on .btn-danger stays
+   raw — deliberate white-on-red contrast, no white token exists. */
+.btn-sm {
+  padding: 4px 12px;
+  font-size: var(--fs-xs);
+}
+.btn-sm-gap { margin-left: 12px; }
+.btn-sm-top { margin-top: 8px; }
 
 /* ── Toast ─────────────────────────────────────────────── */
 .toast {
@@ -470,42 +532,43 @@ textarea.synopsis-editor:focus {
   transform: translateX(-50%) translateY(100px);
   padding: 12px 24px;
   border-radius: 8px;
-  font-size: clamp(0.875rem, 0.8rem + 0.2vw, var(--fs-base)); /* ~14–16px fluid */
+  font-size: var(--fs-fluid-body); /* ~14–16px fluid */
   font-weight: 500;
   opacity: 0;
   transition: all 0.3s ease;
   z-index: 100;
 }
 .toast.show { transform: translateX(-50%) translateY(0); opacity: 1; }
-.toast-success { background: var(--green); color: #0c0d10; }
+.toast-success { background: var(--green); color: var(--bg); }
 .toast-error   { background: var(--red);   color: #fff; }
-.toast-warning { background: var(--yellow); color: #0c0d10; }
+.toast-warning { background: var(--yellow); color: var(--bg); }
 
 /* ── Empty state ──────────────────────────────────────── */
 .empty-state { text-align: center; padding: 80px 20px; color: var(--text-dim); }
 .empty-state h3 {
-  font-size: clamp(1.125rem, 1.05rem + 0.4vw, 1.375rem); /* ~18–22px fluid */
+  font-size: var(--fs-fluid-lg); /* ~18–22px fluid */
   line-height: var(--lh-tight);
   margin-bottom: 8px;
   color: var(--text);
   font-weight: 600;
 }
+.tree-empty { padding: 40px 16px; } /* sidebar empty state — tighter than .empty-state; was inline (M27) */
 
 /* ── Progress bar ─────────────────────────────────────── */
 .progress-bar { height: 3px; background: var(--border); position: relative; }
 .progress-fill {
   height: 100%;
   width: 0%;
-  background: linear-gradient(90deg, var(--amber), #d4a256);
+  background: linear-gradient(90deg, var(--amber), var(--amber-light));
   transition: width 0.4s ease;
 }
 
 /* ── Edit mode banner ─────────────────────────────────── */
 .edit-mode-banner {
-  background: rgba(196,136,58,.08);
+  background: color-mix(in srgb, var(--amber) 8%, transparent);
   border-bottom: 1px solid var(--amber);
   padding: 8px 24px;
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
   color: var(--amber);
   display: none;
 }
@@ -518,7 +581,7 @@ kbd {
   padding: 2px 8px;
   border-radius: 5px;
   font-family: var(--font-mono);
-  font-size: clamp(0.688rem, 0.6rem + 0.3vw, var(--fs-xs)); /* ~11–12px fluid */
+  font-size: var(--fs-fluid-control); /* ~11–12px fluid */
   line-height: var(--lh-tight);
   color: var(--text-dim);
 }
@@ -558,7 +621,7 @@ kbd {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 14px 18px;
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
   color: var(--text-dim);
   line-height: var(--lh-base);
   display: none;
@@ -574,7 +637,7 @@ kbd {
   margin-bottom: 0;
 }
 .shortcut-label {
-  font-size: clamp(0.625rem, 0.55rem + 0.3vw, var(--fs-xs)); /* ~10–12px fluid */
+  font-size: var(--fs-fluid-label); /* ~10–12px fluid */
   line-height: var(--lh-tight);
   font-weight: 700;
   text-transform: uppercase;
@@ -588,7 +651,7 @@ kbd {
 .loading-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(12,13,16,.88);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
   display: none;
   align-items: center;
   justify-content: center;
@@ -605,11 +668,25 @@ kbd {
   animation: spin 0.7s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-.loading-text   { color: var(--text); font-size: clamp(0.875rem, 0.8rem + 0.2vw, var(--fs-base)); font-weight: 500; text-align: center; max-width: 400px; line-height: var(--lh-base); }
+.loading-text   { color: var(--text); font-size: var(--fs-fluid-body); font-weight: 500; text-align: center; max-width: 400px; line-height: var(--lh-base); }
 .loading-detail { color: var(--text-dim); font-size: var(--fs-xs); margin-top: -8px; }
 
 /* ── Sync indicator (header bar) ─────────────────────── */
-#syncIndicator .loading-spinner { animation-duration: 0.6s; border-left-color: var(--amber); border-top-color: transparent; }
+.sync-indicator {
+  display: none; /* toggled via .visible by ui.js updateSyncIndicator() */
+  background: color-mix(in srgb, var(--amber) 7%, transparent);
+  border-bottom: 1px solid var(--amber);
+  padding: 6px 24px;
+  font-size: var(--fs-xs);
+  color: var(--amber);
+  align-items: center;
+  gap: 8px;
+}
+.sync-indicator.visible { display: flex; }
+.sync-indicator .loading-spinner {
+  width: 14px; height: 14px; border-width: 2px; /* size override, was inline in index.html */
+  animation-duration: 0.6s; border-left-color: var(--amber); border-top-color: transparent;
+}
 
 /* ── Add relation form ────────────────────────────────── */
 .add-relation-form {
@@ -624,12 +701,12 @@ kbd {
   flex-wrap: wrap;
 }
 .add-relation-form input, .add-relation-form select {
-  background: #0a0b0e;
+  background: var(--bg-deep);
   border: 1px solid var(--border);
   color: var(--text);
   padding: 6px 10px;
   border-radius: 6px;
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
 }
 .add-relation-form button {
   padding: 5px 14px;
@@ -637,13 +714,15 @@ kbd {
   font-size: var(--fs-xs); /* 12px */
   cursor: pointer;
   background: var(--green);
-  color: #0c0d10;
+  color: var(--bg);
   border: none;
   font-weight: 600;
 }
 
 /* ── Sync progress dashboard ─────────────────────────── */
 .sync-progress-container { display: flex; flex-direction: column; gap: 0; height: 100%; overflow-y: auto; }
+.sync-idle-hint { padding: 40px 20px; text-align: center; color: var(--text-dim); font-size: var(--fs-fluid-sm); } /* was inline (M27) */
+.sync-idle-sub { margin-top: 8px; font-size: var(--fs-xs); } /* was inline (M27) */
 .sync-header {
   display: flex; align-items: center; gap: 12px;
   padding: 16px 0 8px; border-bottom: 1px solid var(--border);
@@ -652,7 +731,7 @@ kbd {
 
 /* Status badges */
 .sync-status-badge {
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
   font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;
   display: flex; align-items: center; gap: 8px; color: var(--text);
 }
@@ -668,7 +747,7 @@ kbd {
 }
 
 .sync-elapsed {
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
   color: var(--amber);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -676,12 +755,12 @@ kbd {
   text-align: center;
 }
 
-.sync-count-summary { font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */ color: var(--text-dim); margin-left: auto; }
+.sync-count-summary { font-size: var(--fs-fluid-sm); /* ~13–14px fluid */ color: var(--text-dim); margin-left: auto; }
 
 /* Journal groups */
 .journal-group { border-bottom: 1px solid var(--border); padding: 10px 0; }
 .journal-group-header {
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
   font-weight: 600; color: var(--text);
   display: flex; align-items: center; gap: 6px;
 }
@@ -690,7 +769,7 @@ kbd {
 /* Applied-changes / journal revert section (Sync tab) */
 .applied-changes { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border); }
 .applied-changes-header {
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
   font-weight: 600; color: var(--text); margin-bottom: 8px;
   display: flex; align-items: center; gap: 6px;
 }
@@ -711,7 +790,7 @@ kbd {
 /* Entity cards */
 .entity-cards { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; padding-left: 8px; border-left: 2px solid var(--border); }
 .entity-card {
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
   padding: 5px 10px; border-radius: 4px;
   display: flex; align-items: center; gap: 6px;
   transition: background 0.12s; cursor: default;
@@ -737,7 +816,7 @@ kbd {
   line-height: 1;
 }
 .btn-retry-entity:hover {
-  background: rgba(212,96,90,.12);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
   transform: scale(1.1);
 }
 
@@ -753,7 +832,7 @@ kbd {
   line-height: 1;
 }
 .btn-retry-journal:hover {
-  background: rgba(196,136,58,.12);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
 }
 
 .btn-batch-approve {
@@ -769,7 +848,7 @@ kbd {
   flex-shrink: 0;
 }
 .btn-batch-approve:hover {
-  background: rgba(106,171,115,.12);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
   transform: none; /* keep the tree-header height stable */
 }
 
@@ -784,27 +863,40 @@ kbd {
   transition: background 0.12s;
 }
 .error-indicator:hover {
-  background: rgba(212,96,90,.1);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
 }
 .error-detail {
   font-size: var(--fs-xs); /* 12px */
   color: var(--red);
   padding: 4px 8px 4px 26px;
   margin-left: 8px;
-  background: rgba(212,96,90,.05);
+  background: color-mix(in srgb, var(--red) 5%, transparent);
   border-radius: 4px;
   line-height: var(--lh-base);
   word-break: break-word;
 }
+/* LLM-error detail in the review proposal banner (.error-detail above is the
+   sync-tab variant — different geometry, so a separate class; M27 promoted
+   this from inline styles). */
+.llm-error-detail {
+  margin-top: 8px;
+  padding: 8px;
+  background: var(--bg);
+  border-radius: 4px;
+  font-family: monospace;
+  font-size: var(--fs-fluid-control); /* ~11–12px fluid; was fixed 11px inline */
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .error-close {
-  font-size: clamp(0.688rem, 0.6rem + 0.3vw, var(--fs-xs)); /* ~11–12px fluid */
+  font-size: var(--fs-fluid-control); /* ~11–12px fluid */
 }
 
 /* Sync-placeholder styling for proposals in sidebar */
 .proposal-item.sync-placeholder { border-left-color: var(--amber); }
 
 /* Empty sync state */
-.sync-empty-hint { color: var(--text-dim); font-size: clamp(0.813rem, 0.75rem + 0.2vw, 0.875rem); /* ~13–14px fluid */ padding: 8px 0; text-align: center; }
+.sync-empty-hint { color: var(--text-dim); font-size: var(--fs-fluid-sm); /* ~13–14px fluid */ padding: 8px 0; text-align: center; }
 
 /* Completion summary banner */
 .sync-summary-banner {
@@ -812,13 +904,13 @@ kbd {
   align-items: center;
   gap: 12px;
   padding: 14px 16px;
-  background: rgba(106,171,115,.08);
+  background: color-mix(in srgb, var(--green) 8%, transparent);
   border: 1px solid var(--green);
   border-radius: 8px;
   margin-bottom: 12px;
 }
 .sync-summary-text {
-  font-size: clamp(0.875rem, 0.8rem + 0.2vw, var(--fs-base)); /* ~14–16px fluid */
+  font-size: var(--fs-fluid-body); /* ~14–16px fluid */
   color: var(--green);
   font-weight: 600;
 }
@@ -871,7 +963,7 @@ kbd {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 600;
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, var(--fs-sm)); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
 }
 
 .group-count {
@@ -902,7 +994,7 @@ ul.journal-children {
 ul.journal-children .proposal-item {
   padding-left: 28px !important;
   border-left-width: 1px;
-  font-size: clamp(0.813rem, 0.75rem + 0.2vw, var(--fs-sm)); /* ~13–14px fluid */
+  font-size: var(--fs-fluid-sm); /* ~13–14px fluid */
 }
 
 /* Subtle vertical guide line for nested items */
@@ -920,7 +1012,7 @@ ul.journal-children .proposal-item::before {
 /* Active state for selected item inside a group */
 ul.journal-children .proposal-item.active {
   border-left-color: var(--amber);
-  background: rgba(196,136,58,.06);
+  background: color-mix(in srgb, var(--amber) 6%, transparent);
 }
 
 /* ── Skipped entities / regenerate (Sync tab) ─────────────── */
@@ -1000,6 +1092,9 @@ button.diff-line {
   background: none;
   border: none;
   font-family: inherit;
+  cursor: pointer;
+  margin-left: 8px;
+  color: var(--text-dim); /* was inline on the close button (M27) */
 }
 
 /* Row/inline focusables — inset outline so it isn't clipped by overflow */

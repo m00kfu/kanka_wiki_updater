@@ -164,6 +164,9 @@ to size the max-tokens setting; `finish_reason=length` means the cap is too low.
 - **Rate limits**: Kanka allows ~30 requests/minute (~90/minute for subscribers). The client paces
   requests with a shared token bucket by default; adjust the interval/burst settings in `.env` if
   you're under either limit.
+- **The review web UI is desktop-only**: it uses no `@media` queries by design. Responsive
+  (mobile/tablet) layouts were evaluated and intentionally not implemented — see
+  `docs/plans/2026-12-17-design-tokens-fonts-responsive.md` if you want to revisit this.
 
 ## Development
 

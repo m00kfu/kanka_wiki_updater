@@ -1188,7 +1188,8 @@ class TestAccessibility:
     def test_draft_line_is_button_with_describedby(self, app_with_queue):
         """Draft line is a native button; the hint is referenced via aria-describedby."""
         js = self._get_js(app_with_queue, 'review.js')
-        assert "makeEl('button', 'diff-line')" in js
+        # M27: the draft-line inline styles moved to a .draft-line class.
+        assert "makeEl('button', 'diff-line draft-line')" in js
         assert "clickHint.id = 'draftEditHint'" in js
         assert "draftLine.setAttribute('aria-describedby', 'draftEditHint')" in js
 
@@ -3155,8 +3156,9 @@ class TestSyncPanelIncrementalUpdates:
         js = self._get_js(app_with_queue, 'sync.js')
         # M23: the indicator/close became buttons; the initial display still
         # reads state.expandedErrors (now via the isExpanded local).
+        # M27: the show/hide mechanism moved from style.display to the hidden property.
         assert 'var isExpanded = Boolean(state.expandedErrors[key]);' in js
-        assert "detail.style.display = isExpanded ? 'block' : 'none';" in js
+        assert 'detail.hidden = !isExpanded;' in js
         assert 'if (nowOpen) state.expandedErrors[key] = true;' in js
         assert 'else delete state.expandedErrors[key];' in js
         # Toggle resolves the detail via the closest card; close iterates by key.
