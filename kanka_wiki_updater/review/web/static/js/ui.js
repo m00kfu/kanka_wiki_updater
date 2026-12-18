@@ -46,6 +46,18 @@ export function showToast(message, type) {
 
 var _loadingRefreshInterval = null;
 
+// Consecutive-failure limit for the status poller: after this many back-to-
+// back fetch/parse failures (≈5 s at 1 Hz) we stop polling and surface the
+// problem in the overlay detail line instead of freezing silently.
+var _POLL_FAILURE_LIMIT = 5;
+
+function _stopLoadingPoller() {
+  if (_loadingRefreshInterval) {
+    clearInterval(_loadingRefreshInterval);
+    _loadingRefreshInterval = null;
+  }
+}
+
 export function showLoading(message, detail, pollStatus) {
   var overlay = document.getElementById('loadingOverlay');
   var textEl = document.getElementById('loadingText');
@@ -54,8 +66,7 @@ export function showLoading(message, detail, pollStatus) {
   if (textEl) textEl.textContent = message || 'Processing...';
   if (detailEl) detailEl.textContent = detail || '';
 
-  if (_loadingRefreshInterval) clearInterval(_loadingRefreshInterval);
-  _loadingRefreshInterval = null;
+  _stopLoadingPoller();
 
   // pollStatus defaults to true: the generic server-status refresher keeps
   // the detail line current.  Callers that drive their own live updates
@@ -65,15 +76,22 @@ export function showLoading(message, detail, pollStatus) {
   if (pollStatus === false) return;
 
   // Auto-refresh the loading status from server while sync is running
+  var pollFailures = 0;
   _loadingRefreshInterval = setInterval(function () {
     fetch('/api/sync/status')
       .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       })
       .then(function (data) {
+        pollFailures = 0;
         if (data && data.active && data.jobs && data.jobs.length > 0) {
           var job = data.jobs[0];
-          var statusText = 'Status: ' + job.status.toUpperCase();
+          // Guard: a malformed job without a status must not throw every
+          // tick (the old job.status.toUpperCase() did, and the empty catch
+          // froze the detail line silently).
+          var status = job.status ? String(job.status) : '';
+          var statusText = 'Status: ' + (status ? status.toUpperCase() : 'unknown');
           if (job.output_lines_count > 0) {
             statusText += ' — ' + job.output_lines_count + ' lines';
           }
@@ -81,21 +99,25 @@ export function showLoading(message, detail, pollStatus) {
           // inside the role="status" overlay → redundant SR announcements.
           if (detailEl && detailEl.textContent !== statusText) detailEl.textContent = statusText;
         } else {
-          clearInterval(_loadingRefreshInterval);
-          _loadingRefreshInterval = null;
+          _stopLoadingPoller();
         }
       })
-      .catch(function () {});
+      .catch(function () {
+        // Surface repeated failures: stop polling and say so in the detail
+        // line. The overlay itself stays up — callers own hideLoading().
+        pollFailures++;
+        if (pollFailures >= _POLL_FAILURE_LIMIT) {
+          _stopLoadingPoller();
+          if (detailEl) detailEl.textContent = 'Status unavailable — polling stopped after repeated failures';
+        }
+      });
   }, 1000);
 }
 
 export function hideLoading() {
   var overlay = document.getElementById('loadingOverlay');
   overlay.classList.remove('visible');
-  if (_loadingRefreshInterval) {
-    clearInterval(_loadingRefreshInterval);
-    _loadingRefreshInterval = null;
-  }
+  _stopLoadingPoller();
 }
 
 // Update the overlay text in place — used by streams that render their own

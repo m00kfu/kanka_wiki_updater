@@ -462,12 +462,12 @@ textarea.synopsis-editor:focus {
 }
 .click-hint { padding: 4px 14px; font-size: var(--fs-fluid-control); color: var(--text-dim); } /* was inline (M27) */
 
-/* ── Action bar — frosted glass ───────────────────────── */
+/* ── Action bar ────────────────────────────────────────── */
+/* No position:sticky / backdrop-filter here: the bar is a flex child of
+   .app OUTSIDE the scrolling container (.content scrolls, .main clips),
+   so it never moves and nothing scrolls behind it to blur. */
 .action-bar {
-  position: sticky;
-  bottom: 0;
   background: color-mix(in srgb, var(--surface) 92%, transparent);
-  backdrop-filter: blur(12px);
   border-top: 1px solid var(--border);
   padding: 14px 28px;
   display: flex;
@@ -536,7 +536,9 @@ textarea.synopsis-editor:focus {
   font-weight: 500;
   opacity: 0;
   transition: all 0.3s ease;
-  z-index: 100;
+  /* Above .loading-overlay (z-index 999) so toasts fired during approve/
+     revert loading stay visible. */
+  z-index: 1000;
 }
 .toast.show { transform: translateX(-50%) translateY(0); opacity: 1; }
 .toast-success { background: var(--green); color: var(--bg); }

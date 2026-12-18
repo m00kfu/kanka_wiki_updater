@@ -86,6 +86,40 @@ export function renderUnifiedDiff(prevText, newText) {
   return frag;
 }
 
+export function groupDiffRows(ops) {
+  // Group diff ops into side-by-side rows: each row holds at most one old
+  // line and one new line. 'keep' ops become aligned rows; every contiguous
+  // run of del/add ops is zipped positionally — the k-th del shares a row
+  // with the k-th add, padding the shorter side with null. This keeps
+  // multi-line block changes (del A, del B, add C, add D) aligned as
+  // (A,C), (B,D) instead of pairing unrelated adjacent lines.
+  var rows = [];
+  var i = 0;
+  while (i < ops.length) {
+    if (ops[i].type === 'keep') {
+      rows.push({ left: ops[i].line, right: ops[i].line });
+      i++;
+      continue;
+    }
+    // Collect the whole del/add run, then zip by position.
+    var dels = [];
+    var adds = [];
+    while (i < ops.length && ops[i].type !== 'keep') {
+      if (ops[i].type === 'del') dels.push(ops[i].line);
+      else adds.push(ops[i].line);
+      i++;
+    }
+    var rowCount = Math.max(dels.length, adds.length);
+    for (var k = 0; k < rowCount; k++) {
+      rows.push({
+        left: k < dels.length ? dels[k] : null,
+        right: k < adds.length ? adds[k] : null,
+      });
+    }
+  }
+  return rows;
+}
+
 export function renderSideBySideDiff(prevText, newText) {
   var prevLines = normalizeDiffLines(prevText);
   var newLines = normalizeDiffLines(newText);
@@ -103,21 +137,7 @@ export function renderSideBySideDiff(prevText, newText) {
     return makeEl('div', 'empty-diff', 'No changes');
   }
 
-  // Group operations into rows: each row has at most one old-line and one new-line
-  var rows = [];
-  for (var i = 0; i < ops.length; i++) {
-    if (ops[i].type === 'keep') {
-      rows.push({ left: ops[i].line, right: ops[i].line });
-    } else if (ops[i].type === 'del' && i + 1 < ops.length && ops[i + 1].type === 'add') {
-      // Paired change — show old and new on same row
-      rows.push({ left: ops[i].line, right: ops[i + 1].line });
-      i++;
-    } else if (ops[i].type === 'del') {
-      rows.push({ left: ops[i].line, right: null });
-    } else {
-      rows.push({ left: null, right: ops[i].line });
-    }
-  }
+  var rows = groupDiffRows(ops);
 
   var wrap = makeEl('div', 'diff-columns');
 
