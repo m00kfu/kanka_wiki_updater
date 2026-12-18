@@ -16,7 +16,7 @@ asserts against (SSE schema contract + ``create_app``).
 
 import os
 
-from flask import Flask
+from flask import Flask, abort, request
 
 from kanka_wiki_updater.core import db as _db
 from kanka_wiki_updater.review.web.routes_meta import bp as meta_bp
@@ -32,6 +32,28 @@ from kanka_wiki_updater.sync.sync_events import EVENT_SYNC_COMPLETE as EVENT_SYN
 from kanka_wiki_updater.sync.sync_events import EVENT_SYNC_PHASE as EVENT_SYNC_PHASE
 from kanka_wiki_updater.sync.sync_events import EVENT_SYNC_START as EVENT_SYNC_START
 
+# Hostnames allowed in the Host header (DNS-rebinding defense: an attacker page
+# can reach 127.0.0.1 but sends its own Host header, which we reject).
+# Port is ignored — Flask's test client sends `localhost` without one.
+_ALLOWED_HOSTS = {'127.0.0.1', 'localhost'}
+
+# Content-Security-Policy for the review UI:
+# - script-src 'unsafe-inline' is required by the inline <script> in index.html
+#   that seeds window.APP_DATA (Flask's tojson escaping is the XSS guard there).
+# - style-src 'self': the only JS-set style is a CSSOM write (tree.js element.style.width),
+#   which CSP does not block.
+# - connect-src 'self' covers fetch('/api/...') and the EventSource sync stream.
+# - img-src data: covers the inline SVG favicon.
+CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self'; "
+    "connect-src 'self'; "
+    "img-src 'self' data:; "
+    "frame-ancestors 'none'; "
+    "base-uri 'none'"
+)
+
 
 def create_app():
     """Create and configure the Flask application."""
@@ -42,6 +64,22 @@ def create_app():
     app.register_blueprint(sync_bp)
     app.register_blueprint(revert_bp)
     app.register_blueprint(meta_bp)
+
+    @app.before_request
+    def _check_host():
+        """Reject requests whose Host header is not a loopback hostname."""
+        host = request.host.rsplit(':', 1)[0].lower()
+        if host not in _ALLOWED_HOSTS:
+            abort(403)
+
+    @app.after_request
+    def _security_headers(resp):
+        """Harden responses against clickjacking, MIME sniffing and injection."""
+        resp.headers['X-Frame-Options'] = 'DENY'
+        resp.headers['X-Content-Type-Options'] = 'nosniff'
+        resp.headers['Content-Security-Policy'] = CSP
+        return resp
+
     return app
 
 

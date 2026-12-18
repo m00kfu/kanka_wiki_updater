@@ -3338,3 +3338,45 @@ class TestAuditFollowupSources:
         # indexOf never returns null — the old dead checks must stay gone.
         assert 'pos !== null' not in js
         assert 'pos2 !== null' not in js
+
+
+class TestSecurityHeaders:
+    """Item 35: localhost hardening — Host allowlist + security headers."""
+
+    def test_security_headers_present_on_index(self, app_with_queue):
+        resp = app_with_queue.get('/')
+        assert resp.status_code == 200
+        assert resp.headers['X-Frame-Options'] == 'DENY'
+        assert resp.headers['X-Content-Type-Options'] == 'nosniff'
+        csp = resp.headers['Content-Security-Policy']
+        assert "script-src 'self' 'unsafe-inline'" in csp
+        assert "style-src 'self'" in csp
+        assert "connect-src 'self'" in csp
+        assert "img-src 'self' data:" in csp
+        assert "frame-ancestors 'none'" in csp
+        assert "base-uri 'none'" in csp
+
+    def test_security_headers_present_on_api(self, app_with_queue):
+        resp = app_with_queue.get('/api/proposals')
+        assert resp.status_code == 200
+        assert resp.headers['X-Frame-Options'] == 'DENY'
+        assert resp.headers['X-Content-Type-Options'] == 'nosniff'
+        assert 'Content-Security-Policy' in resp.headers
+
+    def test_evil_host_rejected(self, app_with_queue):
+        """DNS-rebinding defense: a foreign Host header gets 403."""
+        resp = app_with_queue.get('/', headers={'Host': 'evil.example'})
+        assert resp.status_code == 403
+
+    def test_localhost_and_loopback_allowed(self, app_with_queue):
+        """Port-agnostic allowlist: localhost and 127.0.0.1 pass with or without port."""
+        for host in ('localhost', 'localhost:5555', '127.0.0.1', '127.0.0.1:5555'):
+            resp = app_with_queue.get('/', headers={'Host': host})
+            assert resp.status_code == 200, f'expected 200 for Host: {host}'
+
+    def test_sse_route_still_streams(self, app_with_queue):
+        """The EventSource sync route must not be broken by the headers hook."""
+        resp = app_with_queue.get('/api/sync/output?job_id=nonexistent')
+        # Unknown job → 404 (route logic untouched), but headers still applied.
+        assert resp.status_code == 404
+        assert resp.headers['X-Frame-Options'] == 'DENY'
