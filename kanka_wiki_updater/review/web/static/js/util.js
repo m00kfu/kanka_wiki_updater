@@ -3,8 +3,10 @@
 // The HTML-escape helpers (escapeHtml/escapeJsHtml/escapeAttr) were deleted in
 // C3 of the ES-module refactor: every render target now builds DOM nodes and
 // assigns text via textContent, so there is no HTML string-injection surface
-// left to escape. stripHtml survives (diff normalization parses server-
-// provided HTML); isSafeJournalUrl gates journal anchors (https-only).
+// left to escape. stripHtml is the one deliberate HTML-parsing survivor (diff
+// normalization + proposal text may carry server-provided HTML) — it parses
+// via DOMParser, which is inert: no subresource fetches, no script execution.
+// isSafeJournalUrl gates journal anchors (https-only).
 
 // Tiny DOM builder: createElement + optional class + optional textContent.
 export function makeEl(tag, className, text) {
@@ -25,10 +27,13 @@ export function appendTextWithBreaks(el, text) {
   }
 }
 
+// Strip server-provided HTML down to its text. Parses via DOMParser rather
+// than a detached div's innerHTML: a detached div still loads subresources
+// (<img src>, iframes, …) and can trigger engine side effects, while a
+// DOMParser document is inert — nothing is fetched, executed, or laid out.
 export function stripHtml(html) {
-  var tmp = document.createElement('div');
-  tmp.innerHTML = html || '';
-  return tmp.textContent || tmp.innerText || '';
+  var doc = new DOMParser().parseFromString(String(html == null ? '' : html), 'text/html');
+  return (doc.body && doc.body.textContent) || '';
 }
 
 // Pure https-only check behind the journal-link anchor builder (R-N2): only

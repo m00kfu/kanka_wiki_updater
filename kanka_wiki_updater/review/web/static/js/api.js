@@ -1,6 +1,11 @@
 // api.js — fetch wrapper for the review API.
 import { showToast } from './ui.js';
 
+// Contract: apiCall NEVER rejects. It resolves to the parsed JSON response
+// on success, or null on any failure (network error, non-2xx status, or a
+// body that isn't JSON). Callers must check for null instead of attaching
+// .catch handlers — a .catch on an apiCall promise is dead code.
+//
 // callOpts: { silent: true } skips the error toast (for best-effort calls
 // where the caller already owns the failure UX — e.g. the sync cancel, which
 // sets an optimistic state and must not pop a red toast when the request
@@ -9,8 +14,15 @@ export async function apiCall(url, method, body, callOpts) {
   try {
     var opts = {
       method: method,
-      headers: { 'Content-Type': 'application/json' },
     };
+    // Only declare a JSON request for methods that carry one — a
+    // Content-Type: application/json header on a bodyless GET is
+    // meaningless and can trigger CORS preflights on cross-origin
+    // setups. Non-GET methods keep the header even when bodyless
+    // (Flask's request.get_json() keys off it).
+    if (method !== 'GET' && method !== 'HEAD') {
+      opts.headers = { 'Content-Type': 'application/json' };
+    }
     if (body !== undefined && body !== null) {
       opts.body = JSON.stringify(body);
     }

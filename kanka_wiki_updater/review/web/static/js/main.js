@@ -66,7 +66,10 @@ export function switchTab(tab) {
 
 export function loadProposals() {
   if (!beginProposalsLoad()) return; // coalesce overlapping calls (M1)
-  flushTreeState() // persist pending tree-state before the refetch (H5)
+  // Returns the load chain (resolves after the queue is fetched, merged and
+  // re-rendered; never rejects) so boot code can await a real ordering point.
+  // When coalesced the first caller's in-flight chain owns the reload.
+  return flushTreeState() // persist pending tree-state before the refetch (H5)
     .then(function () {
       return Promise.all([
         fetch('/api/proposals').then(function (r) {
@@ -228,7 +231,7 @@ export function loadProposals() {
       showToast('Could not refresh the proposal queue: ' + (e && e.message ? e.message : e), 'error');
     })
     .then(function () {
-      if (endProposalsLoad()) loadProposals(); // trailing coalesced reload
+      if (endProposalsLoad()) return loadProposals(); // trailing coalesced reload
     });
 }
 
@@ -408,7 +411,12 @@ document.addEventListener('keydown', function (e) {
       regenerateProposal();
       break;
     case 'q':
+      // window.close() only works on script-opened tabs; in a tab the user
+      // opened directly it's a silent no-op. If the close succeeded the page
+      // is gone and this toast is never seen — otherwise say why nothing
+      // happened instead of leaving the keypress unexplained (UI audit 31).
       window.close();
+      showToast('Close blocked by the browser — this tab wasn\u2019t opened by the app, so close it manually.', 'warning');
       break;
   }
 });
@@ -442,26 +450,32 @@ window.addEventListener('beforeunload', function (e) {
 // ── Init ──────────────────────────────────────────────────
 
 // Wire cross-module callbacks (breaks import cycles; see state.js hooks).
-hooks.loadProposals = loadProposals;
-hooks.renderSyncContent = _renderSyncContent;
-hooks.addJournalGroup = _addJournalGroup;
-hooks.setBadgeContent = setBadgeContent;
-hooks.stopElapsedTimer = stopElapsedTimer;
-hooks.loadSkippedEntities = loadSkippedEntities;
-hooks.loadAppliedJournals = loadAppliedJournals;
-hooks.updateSyncEntityCard = updateSyncEntityCard;
-hooks.updateSyncPhaseHint = updateSyncPhaseHint;
+// Called once at boot, first thing in initApp, so every hooks.* assignment
+// lands before any render or event handler can invoke them — the ~25 call
+// sites in sync-stream.js/sync.js/actions.js/review.js stay unguarded.
+function wireHooks() {
+  hooks.loadProposals = loadProposals;
+  hooks.renderSyncContent = _renderSyncContent;
+  hooks.addJournalGroup = _addJournalGroup;
+  hooks.setBadgeContent = setBadgeContent;
+  hooks.stopElapsedTimer = stopElapsedTimer;
+  hooks.loadSkippedEntities = loadSkippedEntities;
+  hooks.loadAppliedJournals = loadAppliedJournals;
+  hooks.updateSyncEntityCard = updateSyncEntityCard;
+  hooks.updateSyncPhaseHint = updateSyncPhaseHint;
+}
 
 async function initApp() {
+  wireHooks(); // must run before any render/handler can call hooks.*
   wireStaticHandlers();
+  // loadProposals returns its chain (or undefined when coalesced behind an
+  // in-flight load — await treats that as already-settled), so this await
+  // really waits for the first queue render instead of resolving instantly.
   await Promise.all([
     loadKnownTypes().catch(function () {
       /* empty datalist is fine */
     }),
-    new Promise(function (resolve) {
-      loadProposals();
-      resolve();
-    }),
+    loadProposals(),
   ]);
   loadEntities(); // fire-and-forget, parallel with loadKnownTypes
   reattachIfSyncRunning(); // M17b: fire-and-forget — adopt a sync/retry job still running after a reload
@@ -473,6 +487,9 @@ initApp();
 // sync indicator — updateSyncIndicator previously had zero callers, so the
 // header spinner/bar never appeared or hid on its own.
 setInterval(function () {
+  // Nothing is visible while the tab is backgrounded — skip the DOM churn
+  // entirely; the next visible tick (≤5 s later) refreshes both (UI audit 31).
+  if (document.hidden) return;
   updateStats();
   updateSyncIndicator();
 }, 5000);

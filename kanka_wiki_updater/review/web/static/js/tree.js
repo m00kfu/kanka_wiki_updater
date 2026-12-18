@@ -53,10 +53,9 @@ export function flushTreeState() {
   var save = pendingSave;
   if (!save) return Promise.resolve();
   pendingSave = null;
-  return postTreeState(save).then(
-    function () {},
-    function () {}
-  );
+  // apiCall never rejects (see api.js contract), so no error handler is
+  // needed here — a .then/no-op .catch pair would be dead code.
+  return postTreeState(save);
 }
 
 // Merge a /api/tree-state response into state.treeState instead of replacing
